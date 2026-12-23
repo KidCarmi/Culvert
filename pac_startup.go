@@ -70,7 +70,9 @@ func loadPAC(cfg pacStartupConfig) error {
 		// Governance metadata is NODE-LOCAL operator state, not serving-critical
 		// config. A corrupt file self-quarantines and starts empty in Load;
 		// treat any load error as a warning (never fatal).
+		pacExceptionsLoadFailedAtBoot.Store(false)
 		if err := pacExceptions.Load(cfg.ExceptionsPath); err != nil {
+			pacExceptionsLoadFailedAtBoot.Store(true)
 			logger.Printf("PAC exception governance WARNING: %v", err)
 		}
 	}

@@ -1,0 +1,463 @@
+// Command compliancecheck runs the Legal Compliance Gate.
+//
+//	compliancecheck verify
+//	    Tree level: validate the registry under compliance/ and check it
+//	    against the product go.mod files and the hosts shipped files name.
+//	    The same checks run as ordinary tests in internal/compliance.
+//
+//	compliancecheck egress
+//	    Print every host a shipped file names, with one sighting each.
+//
+//	compliancecheck licenses [-modcache dir]
+//	    Deep level: read the license text of the exact version of every
+//	    declared module from the module cache and compare it with the
+//	    declaration.
+//
+//	compliancecheck propose [-modcache dir]
+//	    Print a go-modules.yaml entry for every required module that has
+//	    none, with the license its text reads as. A proposal is a starting
+//	    point for review, not a decision: UNKNOWN stays UNKNOWN.
+//
+//	compliancecheck binary <file>...
+//	    Artifact level: refuse a built binary that links an undeclared module
+//	    or one whose license the policy does not allow.
+//
+//	compliancecheck notices -binary <file> [-name n] [-o out] [-modcache dir]
+//	    Write the third-party notices for a built binary.
+//
+//	compliancecheck verify-notices -binary <file> -notices <file>
+//	    Refuse a notices file that does not cover every module the binary
+//	    links at the linked version.
+//
+//	compliancecheck packages -declared <file> -actual <file>
+//	    Distribution level: refuse an image or appliance guest whose package
+//	    inventory (one package name per line) differs from the declared one.
+//
+//	compliancecheck release -profile <id> [-json out] [-artifact file=sha256]...
+//	    Release level: refuse a distribution profile while a supplier it
+//	    conveys has no established commercial right, and refuse an artifact
+//	    whose digest is not the one being released.
+//
+// Run from the repository root. Exit 1 on a finding, 2 on a usage error. See
+// compliance/README.md.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/KidCarmi/Culvert/internal/compliance"
+)
+
+const registryDir = "compliance"
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: compliancecheck verify | egress | licenses | propose | binary | notices | verify-notices | packages | release")
+		os.Exit(2)
+	}
+	if err := run(os.Args[1], os.Args[2:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "compliancecheck:", err)
+		os.Exit(1)
+	}
+}
+
+func run(cmd string, args []string, out io.Writer) error {
+	reg, err := compliance.Load(os.DirFS(registryDir))
+	if err != nil {
+		return err
+	}
+	switch cmd {
+	case "verify":
+		return runVerify(reg, out)
+	case "egress":
+		return runEgress(reg, out)
+	case "licenses":
+		return runLicenses(reg, args, out)
+	case "propose":
+		return runPropose(reg, args, out)
+	case "binary":
+		return runBinary(reg, args, out)
+	case "notices":
+		return runNotices(reg, args, out)
+	case "verify-notices":
+		return runVerifyNotices(reg, args, out)
+	case "packages":
+		return runPackages(args, out)
+	case "release":
+		return runRelease(reg, args, out)
+	}
+	return fmt.Errorf("unknown command %q", cmd)
+}
+
+func report(what string, problems []string) error {
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s: %d problem(s):\n  - %s", what, len(problems), strings.Join(problems, "\n  - "))
+}
+
+func runVerify(reg *compliance.Registry, out io.Writer) error {
+	root := os.DirFS(".")
+	problems := compliance.Validate(reg, time.Now().UTC())
+	mods, err := compliance.CheckModules(reg, root)
+	if err != nil {
+		return err
+	}
+	problems = append(problems, mods...)
+	sightings, err := compliance.ScanEgress(&reg.Policy.Egress, root)
+	if err != nil {
+		return err
+	}
+	problems = append(problems, compliance.CheckEgress(reg, sightings, root)...)
+	images, err := compliance.CheckImages(reg, root)
+	if err != nil {
+		return err
+	}
+	problems = append(problems, images...)
+	if err := report("legal compliance gate", problems); err != nil {
+		return err
+	}
+	say(out, "legal compliance gate: %d modules, %d suppliers, %d hosts, %d exceptions, %d findings: ok\n",
+		len(reg.Modules.Modules), len(reg.Suppliers.Suppliers), len(reg.Egress.Hosts),
+		len(reg.Exceptions.Exceptions), len(reg.Findings.Findings))
+	return nil
+}
+
+func runEgress(reg *compliance.Registry, out io.Writer) error {
+	sightings, err := compliance.ScanEgress(&reg.Policy.Egress, os.DirFS("."))
+	if err != nil {
+		return err
+	}
+	seen := map[string]int{}
+	for _, s := range sightings {
+		seen[s.Host]++
+	}
+	done := map[string]bool{}
+	for _, s := range sightings {
+		if !done[s.Host] {
+			done[s.Host] = true
+			say(out, "%s\t%d\t%s:%d\n", s.Host, seen[s.Host], s.File, s.Line)
+		}
+	}
+	return nil
+}
+
+func goEnv(key string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "go", "env", key).Output() // #nosec G204 -- fixed program, key is a constant at every call site
+	if err != nil {
+		return "", fmt.Errorf("go env %s: %w", key, err)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func modCacheFlag(fs *flag.FlagSet) *string {
+	return fs.String("modcache", "", "module cache directory (default: go env GOMODCACHE)")
+}
+
+func resolveModCache(v string) (string, error) {
+	if v != "" {
+		return v, nil
+	}
+	return goEnv("GOMODCACHE")
+}
+
+// runLicenses re-reads the license text of every module the product go.mod
+// files require, at the required version, and compares it with the
+// declaration. A module absent from the cache is an error, never a skip: a
+// check that silently covers less than it claims is worse than none.
+func runLicenses(reg *compliance.Registry, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("licenses", flag.ContinueOnError)
+	mc := modCacheFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	modCache, err := resolveModCache(*mc)
+	if err != nil {
+		return err
+	}
+	declared := map[string]compliance.Module{}
+	for _, m := range reg.Modules.Modules {
+		declared[m.Path] = m
+	}
+	var problems []string
+	checked := 0
+	for _, root := range reg.Policy.ModuleRoots {
+		if !root.Product {
+			continue
+		}
+		data, err := os.ReadFile(root.Path)
+		if err != nil {
+			return err
+		}
+		reqs, err := compliance.Requirements(root.Path, data)
+		if err != nil {
+			return err
+		}
+		for _, q := range reqs {
+			m, ok := declared[q.Path]
+			if !ok {
+				problems = append(problems, fmt.Sprintf("%s requires %s, which is not declared", root.Path, q.Path))
+				continue
+			}
+			dir := compliance.BinaryModule{Path: q.Path, Version: q.Version}
+			if q.Replace != "" {
+				dir.Dir = filepath.Join(filepath.Dir(root.Path), q.Replace)
+			}
+			got, err := compliance.ModuleLicense(dir, modCache, ".")
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("%s %s: %v", q.Path, q.Version, err))
+				continue
+			}
+			checked++
+			if !strings.Contains(m.License, got) {
+				problems = append(problems, fmt.Sprintf("%s %s: the license text reads as %s, the declaration says %s", q.Path, q.Version, got, m.License))
+			}
+		}
+	}
+	if err := report("license texts", problems); err != nil {
+		return err
+	}
+	say(out, "license texts: %d module versions match their declarations\n", checked)
+	return nil
+}
+
+func runBinary(reg *compliance.Registry, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return fmt.Errorf("binary: name at least one built binary")
+	}
+	for _, path := range args {
+		bi, err := compliance.ReadBinary(path)
+		if err != nil {
+			return err
+		}
+		if err := report(path, compliance.CheckBinary(reg, bi)); err != nil {
+			return err
+		}
+		say(out, "%s: %s, %d linked modules, all declared and allowed\n", path, bi.GoVersion, len(bi.Deps))
+	}
+	return nil
+}
+
+func runNotices(reg *compliance.Registry, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("notices", flag.ContinueOnError)
+	bin := fs.String("binary", "", "built binary to describe")
+	name := fs.String("name", "", "product name for the preamble (default: the binary's file name)")
+	dest := fs.String("o", "", "output file (default: stdout)")
+	mc := modCacheFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *bin == "" {
+		return fmt.Errorf("notices: -binary is required")
+	}
+	bi, err := compliance.ReadBinary(*bin)
+	if err != nil {
+		return err
+	}
+	modCache, err := resolveModCache(*mc)
+	if err != nil {
+		return err
+	}
+	goRoot, err := goEnv("GOROOT")
+	if err != nil {
+		return err
+	}
+	if *name == "" {
+		*name = filepath.Base(*bin)
+	}
+	text, err := compliance.GenerateNotices(reg, bi, *name, modCache, goRoot, ".")
+	if err != nil {
+		return err
+	}
+	if *dest == "" {
+		_, err = io.WriteString(out, text)
+		return err
+	}
+	return os.WriteFile(*dest, []byte(text), 0o644) // #nosec G306 -- a public notices file
+}
+
+func runVerifyNotices(reg *compliance.Registry, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("verify-notices", flag.ContinueOnError)
+	bin := fs.String("binary", "", "built binary")
+	notices := fs.String("notices", "", "notices file shipped with it")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *bin == "" || *notices == "" {
+		return fmt.Errorf("verify-notices: -binary and -notices are required")
+	}
+	bi, err := compliance.ReadBinary(*bin)
+	if err != nil {
+		return err
+	}
+	text, err := os.ReadFile(*notices)
+	if err != nil {
+		return err
+	}
+	if err := report(*notices, compliance.VerifyNotices(reg, string(text), bi)); err != nil {
+		return err
+	}
+	say(out, "%s covers all %d modules %s links\n", *notices, len(bi.Deps), *bin)
+	return nil
+}
+
+// releaseResult is the machine-readable release verdict.
+type releaseResult struct {
+	Profile  string   `json:"profile"`
+	Eligible bool     `json:"eligible"`
+	Blockers []string `json:"blockers"`
+	Checked  string   `json:"checked"`
+}
+
+func runRelease(reg *compliance.Registry, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("release", flag.ContinueOnError)
+	profile := fs.String("profile", "", "distribution profile from compliance/policy.yaml")
+	jsonOut := fs.String("json", "", "also write the verdict as JSON to this file")
+	var artifacts multiFlag
+	fs.Var(&artifacts, "artifact", "file=sha256 of an artifact being released (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *profile == "" {
+		return fmt.Errorf("release: -profile is required")
+	}
+	for _, a := range artifacts {
+		path, want, ok := strings.Cut(a, "=")
+		if !ok {
+			return fmt.Errorf("release: -artifact wants file=sha256, got %q", a)
+		}
+		if err := compliance.CheckDigest(path, want); err != nil {
+			return err
+		}
+	}
+	now := time.Now().UTC()
+	if err := report("registry", compliance.Validate(reg, now)); err != nil {
+		return err
+	}
+	blockers, err := compliance.ReleaseBlockers(reg, *profile)
+	if err != nil {
+		return err
+	}
+	res := releaseResult{Profile: *profile, Eligible: len(blockers) == 0, Blockers: []string{}, Checked: now.Format(time.RFC3339)}
+	for _, b := range blockers {
+		res.Blockers = append(res.Blockers, b.String())
+	}
+	if *jsonOut != "" {
+		data, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(*jsonOut, append(data, '\n'), 0o644); err != nil { // #nosec G306 -- a public report
+			return err
+		}
+	}
+	if !res.Eligible {
+		return report("profile "+*profile+" is NOT eligible for release", res.Blockers)
+	}
+	say(out, "profile %s: no supplier blocks release\n", *profile)
+	return nil
+}
+
+func runPropose(reg *compliance.Registry, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("propose", flag.ContinueOnError)
+	mc := modCacheFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	modCache, err := resolveModCache(*mc)
+	if err != nil {
+		return err
+	}
+	declared := map[string]bool{}
+	for _, m := range reg.Modules.Modules {
+		declared[m.Path] = true
+	}
+	for _, root := range reg.Policy.ModuleRoots {
+		if !root.Product {
+			continue
+		}
+		data, err := os.ReadFile(root.Path)
+		if err != nil {
+			return err
+		}
+		reqs, err := compliance.Requirements(root.Path, data)
+		if err != nil {
+			return err
+		}
+		for _, q := range reqs {
+			if declared[q.Path] {
+				continue
+			}
+			declared[q.Path] = true
+			d := compliance.BinaryModule{Path: q.Path, Version: q.Version}
+			if q.Replace != "" {
+				d.Dir = filepath.Join(filepath.Dir(root.Path), q.Replace)
+			}
+			lic, err := compliance.ModuleLicense(d, modCache, ".")
+			if err != nil {
+				lic = "UNKNOWN"
+				say(out, "  # %s %s: %v\n", q.Path, q.Version, err)
+			}
+			say(out, "  - path: %s\n    license: %s\n", q.Path, lic)
+		}
+	}
+	return nil
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+func runPackages(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("packages", flag.ContinueOnError)
+	declared := fs.String("declared", "", "declared package inventory")
+	actual := fs.String("actual", "", "inventory read from the artifact")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *declared == "" || *actual == "" {
+		return fmt.Errorf("packages: -declared and -actual are required")
+	}
+	read := func(path string) (map[string]bool, error) {
+		f, err := os.Open(path) // #nosec G304 -- an inventory path the operator names
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close() //nolint:errcheck // read-only
+		return compliance.ReadPackageList(f)
+	}
+	want, err := read(*declared)
+	if err != nil {
+		return err
+	}
+	got, err := read(*actual)
+	if err != nil {
+		return err
+	}
+	if len(got) == 0 {
+		return fmt.Errorf("packages: %s lists no package: the artifact was not inspected", *actual)
+	}
+	if err := report("package inventory", compliance.CheckPackages(want, got)); err != nil {
+		return err
+	}
+	say(out, "package inventory: %d packages, all declared\n", len(got))
+	return nil
+}
+
+// say writes one line of the report. A failed write to the report stream has
+// no better place to be reported than the stream itself.
+func say(out io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(out, format, args...)
+}

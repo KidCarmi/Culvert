@@ -207,6 +207,10 @@ func apiStats(w http.ResponseWriter, r *http.Request) {
 		// on the Dashboard instead of requiring the admin to know to check
 		// the Governance nav item.
 		"c2Mode": c2Mode(),
+		// CFG-001: true on an enrolled data plane, where the ownership gate
+		// refuses local changes to control-plane settings. The console says so
+		// on the affected views before an admin edits a form.
+		"managedDataPlane": isManagedDataPlane(),
 		// Cluster config-publish freeze (empty = healthy).
 		"configPublishRejected":   publishRejected,
 		"configPublishRejectedAt": publishRejectedAt,

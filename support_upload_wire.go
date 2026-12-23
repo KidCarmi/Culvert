@@ -124,7 +124,7 @@ func handleBundleUploadConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !tacTrustConfigured() {
-		http.Error(w, "no TAC recipient trust key configured — encrypt-to-TAC unavailable", http.StatusConflict)
+		http.Error(w, tacTrustUnavailableMessage(), http.StatusConflict)
 		return
 	}
 	if readBundleState(id).State != bundleStateReady {

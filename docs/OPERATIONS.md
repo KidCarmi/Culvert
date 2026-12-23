@@ -256,6 +256,20 @@ for example, `policy_loaded` is **informational** in `/ready`
   replaces a log-only warning; the message names no paths (the startup log
   has them). It is a boot-time fact and clears at the next restart after the
   files are reconciled.
+* **`pac_exceptions_load_failed`.** `warn` row, present only when startup could
+  not load the PAC DIRECT-exception governance store (`pac_exceptions.json`
+  unreadable, or corrupt and quarantined to `pac_exceptions.json.corrupt`). The
+  store then starts empty, so DIRECT-capable profiles read `ungoverned`. It
+  replaces a log-only warning and names no paths or record contents; the served
+  PAC is unaffected. It is a boot-time fact and clears at the next start that
+  loads the store cleanly.
+* **`data_epoch_unreadable` / `data_epoch_newer`.** `warn` rows, present only
+  when startup could not read the data epoch marker (`.data-epoch`), or read
+  one written by a newer build than this one reads. An unreadable marker makes
+  the maintenance agent's runtime recovery treat the data as of unknown
+  compatibility, so it will not restore an earlier image onto it; newer data
+  means the node runs a downgraded image. They replace log-only warnings, name
+  no paths (the startup log has the read error) and clear at the next start.
 * **What `storage_path` does and does not check.** The `storage_path`
   row reports the result of a **one-shot writability probe** that runs
   once at startup against the configured data directory. The probe
@@ -376,7 +390,9 @@ for example, `policy_loaded` is **informational** in `/ready`
   `last_good_version` stays below its `config_version` enforces a version
   it would not restart on: check that node's `dp_last_known_good_config`
   and `config_store_durability` diagnostics rows. Neither field changes
-  `converged`, which still means "applied the Control Plane's version".
+  `converged`, which still means "applied the Control Plane's version". The
+  Cluster panel's Config Sync Convergence table shows the same reading in
+  its Restart column (hover for the diagnostics row to check).
 * **HA standby bundle (`ha_standby_config_snapshot.json`).** A standby
   writes the leader bundle it applied to this file in `dataDir` (0600; it
   carries the IdP secrets, like the data plane's last-known-good file). The

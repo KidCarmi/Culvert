@@ -7,11 +7,102 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Added
+
+- **More problems are visible in the console instead of only in the log.**
+  Diagnostics lists IP filter entries in `security.ip_list` that startup could
+  not parse, and counts enrolled CDR instances left out of the scan pool instead
+  of reporting CDR as healthy. The HA panel and `GET /api/cluster/ha`
+  (`auto_promote_listener_blocked`) say when a standby will not take over
+  automatically because its own Control Plane listener is down. **Support → TAC
+  trust keys** and the upload error say when `CULVERT_TAC_ACTIVE_KEY_ID` names no
+  trusted key. No enforcement changes.
+- **Diagnostics names the cause when saved request history cannot be opened
+  because of its encryption.** When "Save logs to disk" is on but the history
+  store will not open, the `request_history` row now says why if the cause is
+  one Culvert recognises. A missing or damaged `.salt` sidecar gets a "restore
+  the sidecar from a backup" action, which recovers all history. A history
+  passphrase (`CULVERT_LOG_PASSPHRASE`) that does not open the store gets a
+  "restore the original passphrase, or purge" action. Previously the row told
+  every admin to check the volume and read the server logs. Store behaviour is
+  unchanged.
+- **The console says which settings a managed data plane does not own.** On an
+  enrolled data plane, each view that shows control-plane settings now states
+  which ones can only be changed on the control plane and what is still this
+  node's own. Before, the forms looked editable and the 409 came only on save.
+  `GET /api/stats` gains the additive boolean `managedDataPlane`. No refusal
+  changes.
+
 ### Fixed
 
-- **An IP address on the blocklist is blocked however it is written.** Entries
+- **Diagnostics now warns when an internal fault was recently contained
+  (Product Experience).** A recovered panic is counted
+  (`culvert_crash_records_total{component}`), logged, written to the audit
+  ring as `panic_recovered` and — only if a webhook already subscribes to
+  "Contained panic" — alerted. The diagnostics report said nothing, so a node
+  whose feed sync, HA round or request handler had just crashed read healthy
+  to an administrator with no metrics scrape and no webhook, and a fault in
+  the alert-delivery plane itself (which cannot page) had no on-appliance
+  signal at all. A new report-only `contained_panic_recent` WARN row gives
+  the count since startup, how long ago the latest one happened (on the
+  monotonic clock), and the component and crash id of the latest recorded
+  one; it points at the `panic_recovered` audit filter, the support bundle
+  and the webhook event, and clears 24h after the last one. It names only
+  what the audit log already shows a viewer — never the panic value or the
+  stack. No row when nothing was contained. Containment, throttling, the
+  alert latch and every request outcome are unchanged.
+
+- **Diagnostics reports a data epoch marker startup could not read, or data a
+  newer build wrote (Product Experience).** Both were one startup log line.
+  Infrastructure → Diagnostics now shows `data_epoch_unreadable` (the maintenance agent's
+  runtime recovery treats such data as of unknown compatibility and will not
+  restore an earlier image onto it) or `data_epoch_newer` (this build is
+  running on data it was not built to read), as `warn` rows that name no path
+  and clear at the next start. Report-only: the marker and the boot are
+  unchanged.
+
+- **Diagnostics reports saved settings that startup refused.** When the saved
+  decryption auto-exclusion tunables or support-bundle retention caps are
+  outside the allowed range, startup still refuses them and runs the defaults,
+  but the Diagnostics report now carries an `admin_settings_refused` warning
+  naming the setting and the panel to fix it on, instead of a log line only.
+  Saving the setting clears the warning.
+
+- **The Cluster panel's Config Sync Convergence table shows each data
+  plane's restart durability.** A new Restart column reads the
+  `durability_reported`, `last_good_version` and `stores_durable` fields
+  `GET /api/cluster/convergence` already returns: Durable, Would revert to
+  vN, Not durable, or Unknown for a build that does not report them. Display
+  only; the API, `converged` and every enforcement path are unchanged.
+
+- **Diagnostics now warns when CDR has recently skipped oversize documents
+  (Product Experience).** A document larger than the per-file cap
+  (`cdr.max_file_size_mb`, at most 50 MB, or the Sluice profile's lower
+  limit) skips CDR and continues unsanitized under either `fail_mode`; DPI
+  and antivirus still run after it. That is not a fail-mode event, so the
+  `cdr` and `cdr_fail_open_recent` rows stayed quiet and no request-log row
+  was written: the only signals were `culvert_cdr_oversize_skipped_total` on
+  `/metrics` and a log line. A new report-only `cdr_oversize_skipped_recent`
+  WARN row gives the count since startup, the effective cap and how long ago
+  the latest skip happened (monotonic clock), and clears 24h after the last
+  one. No row while CDR is off or before any skip; no cap or outcome changes.
+
+- **Diagnostics reports a refused config-file reload (`config_file_reload`).**
+  A SIGHUP reload whose `config.yaml` could not be opened, parsed or validated
+  keeps the running configuration, and used to say so only in the log, so an
+  operator saw unchanged values in the GUI with no hint the file was rejected.
+  The row now warns with the time and class of the refusal (never the loader's
+  error text, which can quote file content), also warns when SIGHUP reaches a
+  process started without `-config`, and names the settings an accepted file
+  sets that the reload did not apply (saved in the GUI, governed by the control
+  plane, held while HA leadership is unconfirmed, or an unloadable policy or
+  blocklist file). It returns to OK when a reload applies everything.
+
+- **A blocked IP address stays blocked however the client writes it.** Entries
   were matched as text, so `::ffff:192.0.2.7` reached a blocked `192.0.2.7`.
-  Blocklist exceptions and allow-list mode follow the same rule.
+  Blocklist exceptions and allow-list mode follow the same rule. Enter addresses
+  in their standard spelling: an entry stored as `::ffff:192.0.2.7` still matches
+  only that spelling, and adding one now returns a warning naming the form to use.
 
 - **A misspelled `sslAction` or schedule is refused instead of saved.** A rule
   with `"sslAction": "inspect"` was accepted and never inspected; a schedule
@@ -958,6 +1049,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   older binaries read it unchanged. **Upgrade:** an older data plane ignores
   the field; an upgraded data plane whose last-known-good configuration lacks
   it fetches the full configuration on its first poll.
+- **Adding a blocklist exception now says when it will not unblock anything.**
+  `POST /api/blocklist/exceptions` stored a pasted URL, a `host:port` or an
+  entry with spaces, which can never equal a destination hostname, dropped an
+  over-length entry with only a log line, and noted an exception covering a
+  whole top-level domain (`com`, `*.com`) only in the process log. The
+  Exceptions panel reported each one as "Exception added". The response now
+  carries additive `skipped`/`skipped_count` and `warnings`/`warning_count`
+  fields, with the same shape as `POST /api/blocklist`, and the panel shows a
+  warning or error toast with the reason. What is accepted, stored and matched
+  is unchanged.
 
 - **A graceful stop no longer loses the rule hit counts.** The hit-counter
   saver made its final save in its own goroutine when shutdown began, and
@@ -1055,6 +1156,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     `trusted_proxy_cidrs_saved` from `admin_settings.json`.
 
 ### Added
+
+- **Diagnostics says when PAC exception governance records were lost at startup
+  (Product Experience).** A corrupt or unreadable `pac_exceptions.json` made the
+  governance store start empty, so every DIRECT bypass suddenly read
+  `ungoverned` with only a server-log line explaining why. The new
+  `pac_exceptions_load_failed` warn row on Infrastructure → Diagnostics states
+  it and points to re-entering governance from the DIRECT Bypass Inventory card.
+  Report-only; the served PAC and the store's load behavior are unchanged.
 
 - **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
   value other than exactly `culvert-managed` or `imported` (for example
