@@ -271,7 +271,7 @@ type reconRig struct {
 	rt    *ReconcileTracker
 	opts  Options       // to build the next agent process's server (restart)
 	ready *atomic.Bool  // what /ready answers
-	body  *atomic.Value // the /ready body while ready (string; empty: none)
+	body  *atomic.Value // the /ready body, ready or not (string; empty: none)
 }
 
 // restart models the next agent start on the same state_dir, audit log and
@@ -321,6 +321,11 @@ func newReconRig(t *testing.T, ready bool) *reconRig {
 	hs := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		if !rdy.Load() {
 			rw.WriteHeader(http.StatusServiceUnavailable)
+			// The body of a REFUSAL matters too (CHAOS-132): its failing
+			// critical rows and their scopes are what an autonomous image
+			// change is attributed to. Empty, as every test before that
+			// one left it, is a 503 judged by its code alone.
+			_, _ = rw.Write([]byte(body.Load().(string)))
 			return
 		}
 		rw.WriteHeader(http.StatusOK)

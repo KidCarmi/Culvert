@@ -80,7 +80,9 @@ Culvert exposes two endpoints for "is this node healthy". They have
 #### `/ready` checks map
 
 Each row in the `checks` object has the shape `{"status":"ok"|"fail",
-"detail":"...","class":"critical"|"degraded"|"advisory"}`. A row is included
+"detail":"...","class":"critical"|"degraded"|"advisory"}`, and a **critical**
+row additionally carries `"scope":"image"|"environment"` (see "Fault scope"
+below). A row is included
 only when the relevant subsystem is configured (e.g. `clamav` is absent when
 ClamAV is not configured). The `class` field (contract UPG-901) says what a
 `fail` means; it is set on every row and comes from one table in the code
@@ -100,11 +102,11 @@ unaffected.
 
 | Check                       | Class     | Behaviour                                                                 |
 |-----------------------------|-----------|---------------------------------------------------------------------------|
-| `session_secret`            | critical  | `ok` when the admin session HMAC key is initialised; `fail` triggers `503` because signed admin cookies cannot be issued without it. |
-| `config_snapshot_validator` | critical  | `ok` when `validateConfigSnapshot` accepts the empty baseline (its identity contract); `fail` triggers `503` because the cluster control-plane apply path is unsafe. |
-| `shutdown`                  | critical  | Absent on a serving node. Present as `fail` (detail `shutting down`) from the moment the process accepts SIGINT/SIGTERM: the proxy port keeps answering until the listener closes later in the shutdown sequence, and `/ready` must not answer 200 for a process that is on its way out. |
-| `startup`                   | critical  | Absent for an unmanaged process. `fail` (`starting: <phase>`) until the lifecycle reaches its ready phase (ADR-0065); before that the process is live (`/health` answers) and `/ready` answers `503`, whatever listener is already bound. |
-| `clamav`                    | critical  | When ClamAV is configured, `fail` if the daemon is unreachable, including before the first observation (fail-closed, CHAOS-116). The detail is a fixed string pointing at Security Scanning status in the admin UI — the AV daemon's address/port is not disclosed on this unauthenticated row. |
+| `session_secret`            | critical, scope `image` | `ok` when the admin session HMAC key is initialised; `fail` triggers `503` because signed admin cookies cannot be issued without it. |
+| `config_snapshot_validator` | critical, scope `image` | `ok` when `validateConfigSnapshot` accepts the empty baseline (its identity contract); `fail` triggers `503` because the cluster control-plane apply path is unsafe. |
+| `shutdown`                  | critical, scope `image` | Absent on a serving node. Present as `fail` (detail `shutting down`) from the moment the process accepts SIGINT/SIGTERM: the proxy port keeps answering until the listener closes later in the shutdown sequence, and `/ready` must not answer 200 for a process that is on its way out. |
+| `startup`                   | critical, scope `image` | Absent for an unmanaged process. `fail` (`starting: <phase>`) until the lifecycle reaches its ready phase (ADR-0065); before that the process is live (`/health` answers) and `/ready` answers `503`, whatever listener is already bound. |
+| `clamav`                    | critical, scope `environment` | When ClamAV is configured, `fail` if the daemon is unreachable, including before the first observation (fail-closed, CHAOS-116). The detail is a fixed string pointing at Security Scanning status in the admin UI — the AV daemon's address/port is not disclosed on this unauthenticated row. The only `environment`-scoped critical row: clamd is a separate container, so the agent will not change the proxy image over it (CHAOS-132). |
 | `ca`                        | degraded  | Absent if no CA is configured (the proxy still works as a plain forward proxy). Otherwise `ok`, or `fail` for either of two distinct causes: the configured bundle failed to load/persist, or a loaded CA is outside its own validity window (expired/not-yet-valid) and can no longer sign a leaf any client accepts. Both `fail` details are fixed, cause-free strings by design (`/ready` is unauthenticated on the proxy port) — see the server log or the `ca_load_failed` alert for the real cause. **Not** `/api/diagnostics`: its `root_ca` check only inspects `certMgr.Ready()`/`Usable()`, so a load failure that still leaves an in-memory CA ready (e.g. generation succeeded but the persist write failed) can report `ok` there while `/ready` correctly shows `ca: fail`. |
 | `cluster_ca`                | degraded  | Present when a cluster CA is loaded; `fail` when it is not usable. A rotation that is failing stays `ok`. |
 | `state_file_<kind>`         | degraded  | One row per detected state-file corruption (e.g. `state_file_admin_settings`, `state_file_ui_users`, `state_file_cluster`); present when that store's file failed to parse at load and the node fell back to an empty store. The corrupt file is normally quarantined aside (renamed to `<path>.corrupt.<ts>`); if the rename itself also fails, the row still appears but the corrupt file is left in place, exposed to being overwritten by the next save. Absent when nothing is corrupt. |
@@ -128,6 +130,34 @@ works. Making one of them fail maintenance would make every data-plane upgrade
 fail during a control-plane outage, and runtime recovery roll back an image
 that is not at fault.
 
+##### Fault scope (CHAOS-132)
+
+The same reasoning applies to one **critical** row, so each critical row also
+says where its fault lives. `session_secret`, `config_snapshot_validator`,
+`shutdown` and `startup` are `image` — the image, or state only it writes.
+`clamav` is `environment`: the daemon is a separate container reached over TCP
+(`-clamav-addr tcp:clamav:3310`), with its own restart policy, its own OOM and
+a ~250 MB signature load, none of which the proxy image can cause or cure.
+
+The scope changes **nothing** about a verdict:
+
+* `/ready` still answers `503` whenever a critical row fails, so a node that
+  cannot reach ClamAV is still held out of rotation and never serves unscanned
+  traffic;
+* every maintenance **gate** an operator asked for — upgrade, image rollback,
+  restore and data-rollback health check — still refuses to pass a failing
+  critical row, whatever its scope. A refusal with a clear reason is the right
+  answer to "we could not verify this".
+
+It is read only where **no operator is in the loop**: the runtime recovery's
+trigger and the startup reconcile's resumed gate, both of which replace the
+running image by themselves. Those two now need an answer that implicates the
+image. Anything the agent cannot attribute entirely to the environment — a
+transport failure, a body that is not the readiness JSON, a critical row with
+no `scope` (a proxy image older than this), an unknown scope, or any
+`image`-scoped failing critical row — behaves exactly as it did before scopes
+existed.
+
 #### How each consumer uses readiness
 
 | Consumer | Probes | Passes when | Degraded rows | Advisory rows |
@@ -136,11 +166,31 @@ that is not at fault.
 | Docker `HEALTHCHECK` and compose `healthcheck:` | `/health` | process alive | n/a: liveness only, never readiness | n/a |
 | Maintenance agent: upgrade health gate, image rollback gate, restore and data-rollback health check | `/ready`, polled up to 30 s | `2xx` and no critical row `fail` in the body | the operation completes; the warning (`WARNING degraded: <rows>`) is in the stage output, the operation log and the result's health summary | listed, no warning |
 | Maintenance agent: startup reconcile (converge) and resumed gates | `/ready` | as above | the record completes; the warning (`readiness degraded: <rows>`) is in that record's `warnings`, in the `reconcile.startup` operation's result and in `GET /v1/status` `reconcile.records`, and in the agent log | listed, no warning |
-| Maintenance agent: runtime health observer and runtime recovery (AGT-010) | `/ready` | as above; a sample that does not pass is `not_ready` | the sample is ready: a degraded row never counts toward recovery | ignored |
+| Maintenance agent: runtime health observer and runtime recovery (AGT-010) | `/ready` | as above; a sample that does not pass is `not_ready`, or `not_ready_environment` when every failing critical row is `environment`-scoped | the sample is ready: a degraded row never counts toward recovery | ignored |
 
 A `2xx` whose body nevertheless lists a failing critical row does not pass any
 maintenance gate. A proxy image older than the classes sends rows without a
 `class`; the agent then treats a failing row in a `200` as a warning.
+
+**Where fault scope changes the outcome.** Only the two paths that change an
+image with nobody asking:
+
+* **Runtime recovery** (`runtime_recovery = restore_last_gated`, off by
+  default) acts after 3 consecutive `not_ready` samples. A sample recorded
+  `not_ready_environment` is still `unhealthy` — the state, the log line and
+  `GET /v1/status` are unchanged — but it counts toward no streak and breaks
+  one. A ClamAV outage therefore no longer puts back the previous proxy image,
+  which could not have started the daemon anyway.
+* **A resumed gate** (`resume_interrupted_gate`, on by default under
+  converge) arms a rollback durably when it fails. On that same answer it now
+  arms nothing, calls no Docker and keeps the record, reporting
+  `recovery_required` / `resumed_gate_environment_not_ready`. The target is
+  **not** adopted: the gate did not pass, and an operator still has to gate it
+  once the dependency is back. This matters most after a host reboot, because
+  Docker's restart policy does not honour the compose file's
+  `depends_on: clamav: condition: service_healthy` — only `compose up` does —
+  so the proxy answers while clamd is still loading the signatures the compose
+  healthcheck allows `start_period: 300s` for, against a probe budget of 30 s.
 
 #### Opt-in strict verdict: `/ready?strict=1`
 
