@@ -48,7 +48,8 @@ findings:
     component: "frontend/dist"
     severity: "P1"
     confidence: "high"
-    disposition: "CONFIRMED"
+    disposition: "ENGINEERING_REMEDIATED"
+    pr: "2493"
     evidence:
       - "frontend/dist/assets/index-*.js contains no copyright or license string"
       - "frontend/package-lock.json: react, react-dom, react-router, @tanstack/react-query and transitives are MIT"
