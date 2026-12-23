@@ -9,6 +9,203 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **An unreadable HA config no longer erases the synced-standby record
+  (CHAOS-148).** Saving the leader's HA config while `ha_config.json` could not
+  be read (permission or I/O error, truncated file) silently cleared
+  `standby_synced`, so a later restart could resume leadership beside a standby
+  that had taken over. That save is now refused. Enabling HA, a promotion and a
+  demotion still reach the disk under the same fault. Failed HA config writes
+  are logged and counted: `haConfigWriteErrors` on `/healthz` and
+  `culvert_ha_config_write_errors_total`.
+- **A node certificate the control plane could not record is no longer issued
+  (`CHAOS-131`).** `RenewCert` signed the CSR, advanced the enrolled node to
+  the new serial in memory, and treated the durable write as advisory: it
+  logged the failure and returned the certificate anyway. The data plane does
+  not treat the reply as advisory — it writes the new certificate over its own
+  and rewrites its private key from the fresh keypair — so honouring the reply
+  destroyed the only copy of the credential the control plane still pinned.
+  Nothing looked wrong while the process lived, because the in-memory serial
+  matched. At the next control-plane restart the store reloaded the last serial
+  it had durably recorded and refused the node on a cert-serial mismatch, and
+  from there every exit was closed by the same check: it could not renew
+  (renewal verifies first), could not heartbeat, held no copy of the pinned
+  certificate, and could not re-enroll while its *stored* expiry was still in
+  the future — which it always is, because renewal runs before expiry. The
+  recovery window opened only when the superseded certificate would have
+  expired on its own, and throughout it the node kept proxying on its last-good
+  configuration: a gateway that had silently stopped receiving policy,
+  blocklist, threat-feed and revocation updates while still serving traffic.
+  Disk full, a read-only remount, a quota or an EIO on the control plane is the
+  whole trigger. A failed write is now terminal: the record is rolled back to
+  the certificate the node still holds, the renewal is refused with
+  `Unavailable` so the poller retries when storage recovers, and the signed-but-
+  unrecorded serial is logged with its remediation. Two siblings in the same
+  shape are fixed with it — `RegisterNode` returned no error at all, so
+  enrollment could not fail closed on a registration it failed to persist (the
+  token write already guarded the common case, which is now pinned by a test),
+  and the expired-node re-enrollment audit entry asserted "old serial added to
+  CRL" even on the branch where that write had failed.
+- **The restrictive edge of a policy-posture change now leads it
+  (CHAOS-135).** A configuration rollback and a control-plane snapshot each
+  move two separately published values — the ordered rulebase and the default
+  action for traffic no rule matches — and the request path reads them
+  independently, so the interval between the two publications was a window in
+  which traffic was judged by a mix of the outgoing and incoming
+  configurations. That interval contains the rulebase's own durable write
+  (fsync), measured at 1.5 ms for one rule and 7-10 ms for two thousand on a
+  fast filesystem and unbounded on a loaded one.
+  - The two paths had opposite orders, each safe only in the direction the
+    other was unsafe in. A rollback published the rulebase first, so rolling
+    back TO a hardened configuration kept allowing everything the restored
+    rules did not name for the width of that write — the posture the operator
+    had just revoked. A snapshot published the default action first, so a push
+    that relaxed it allowed exactly what the incoming rules were about to
+    deny, on every data plane the push reached.
+  - Both paths now publish through one chokepoint that chooses the order by
+    direction: a deny-ward default action is published BEFORE the rulebase
+    swap and its write, an allow-ward one AFTER, so the window's posture is
+    deny whenever either side's is. Every value that enforces deny — including
+    an empty, legacy `block` or miscapitalised value — is treated as
+    deny-ward.
+  - **Operator-visible:** a rollback or push that RELAXES the default action
+    now denies unmatched traffic for the width of one durable write, where it
+    previously allowed it an instant early. A rollback that does not change
+    the default action is unaffected and costs no availability.
+  - The SIGHUP configuration reload keeps the earlier ordering: a refused
+    policy file must keep both the running rules and the running default
+    action (POL-005), so the default action's publication depends on the
+    outcome of the rule load and cannot precede it.
+- **The memory backstop read the wrong cgroup, so on a whole class of hosts it
+  never engaged and said so as OK (CHAOS-138).** The GOMEMLIMIT soft limit that
+  turns a large configuration apply into GC pressure instead of an OOM kill
+  derived its cap from the cgroup MOUNT ROOT. Docker on a cgroup-v1 host and
+  Kubernetes do not virtualize that mount: the container sees the host
+  hierarchy, the root reports the kernel's "unlimited" sentinel, and the real
+  cap sits on the nested path named by `/proc/self/cgroup`. The limit was
+  therefore reported as absent, `debug.SetMemoryLimit` was never called, and
+  the Diagnostics `memory_backstop` row reported that posture as `ok`.
+  Measured on a live cgroup-v1 container: a real 13.35 GiB cap on the
+  process's own cgroup, an unlimited sentinel at the root the code read, no
+  backstop installed, row `ok`. The probe now resolves this process's own
+  cgroup and walks it up to the root, taking the TIGHTEST finite limit — which
+  is the effective one, because an ancestor's limit binds its descendants,
+  where the root is the loosest point of that path. The mount-root files stay
+  in the candidate set, so the cgroup-namespaced layout that already worked is
+  unchanged. A readable hierarchy with no cap stays an honest `ok`; a
+  hierarchy that could not be read at all is now a distinct `warn` naming
+  `GOMEMLIMIT` as the remedy, instead of sharing the `ok` arm with it. Every
+  row and boot line that reports a limit now names the cgroup file it was read
+  from, so the number can be checked with one `cat`.
+- **`--reset-password` no longer crashes when the admin roster is absent.** The
+  one-shot runs before the application logger exists, and the roster loader
+  logs when the file is missing and when a quarantined `.corrupt.*` sibling sits
+  beside it, so the break-glass panicked on a nil logger in exactly the states
+  it exists to repair: a fresh volume, and a roster that a prior corrupt load
+  moved aside. It now falls back to a stderr logger, as `bootstrap-resolve`
+  already does. An intact roster, and the refusal to overwrite a roster that is
+  present but unreadable, behave as before.
+
+- **An unreadable admin roster no longer reopens the unauthenticated first-run
+  setup window (CHAOS-139).** The first-run window grants unauthenticated
+  administrator access to every admin API, and it closes when the durable admin
+  roster records a completed setup. That check had two answers where it needs
+  three: it reported "no setup has completed" both when it had **established**
+  that and when it simply **could not find out** — and the second is the
+  permissive answer. So a roster the node could not read or parse reopened the
+  unauthenticated admin control plane on a gateway that had been configured for
+  a year, while startup logged the load failure and carried on. Three ordinary
+  storage faults reached it: the roster file unreadable (wrong ownership after
+  an image upgrade changes the container user, an I/O error, or the roster path
+  resolving to a directory because a bind-mount source did not exist), the file
+  truncated by a power loss on a volume that could not sync, and the file
+  quarantined by a prior corrupt load — which leaves the real accounts in a
+  `.corrupt.*` sibling beside an absent path. Measured in all three states, an
+  unauthenticated request was granted the administrator role, and in two of them
+  an unauthenticated `POST /api/setup/complete` succeeded and created an
+  account — in one case over the only surviving copy of the roster, password
+  hashes, roles and TOTP enrollments. The window now opens only on a
+  **positively established** fresh install: an affirmatively absent roster with
+  no quarantine beside it, or a well-formed roster that records no account (a
+  genuine first run, and a rolled-back setup, both of which stay retryable).
+  Anything the node cannot establish holds the window **closed** for the life of
+  the process. Because a held-closed window means nobody can sign in, it is
+  reported as a failing `setup_window_sealed` diagnostics row naming the cause
+  and the `--reset-password` break-glass, and as the
+  `culvert_setup_window_sealed` and `culvert_setup_window_seal_reason` metrics,
+  both established at startup rather than on the first admin request.
+  **Operator-visible change:** a node whose admin roster cannot be read is now
+  unadministrable from the network until the roster is restored (or
+  `--reset-password` is used) and the node restarts, where it was previously
+  administrable by anyone who connected.
+
+- **A read fault on the CDR enable marker is no longer read as "never enabled"
+  (CHAOS-143).** The marker that records a GUI CDR enable was checked with a
+  test that treated *every* failure to read it as the operator's decision to
+  leave CDR off — a permission error after a volume remount, an I/O or stale
+  handle error on a sick mount, or a bind mount that puts a file where the data
+  directory belongs. That marker is the only durable record of the choice (the
+  toggle writes no configuration version by design, and CDR is not in
+  `admin_settings.json`), so the node booted with CDR **off** and no log line,
+  because that is the ordinary path for a node whose admin never wanted CDR.
+  Worse, `cdr.fail_mode: closed` is conditioned on CDR being enabled, so the
+  one setting that exists for "CDR cannot run" could not engage, and every
+  document was forwarded **unsanitized** — while the diagnostics `cdr` row
+  reported **OK, "disabled"**. The marker check now distinguishes *absent* from
+  *unreadable*: an unreadable marker is reported exactly as an unreadable
+  `admin_settings.json` already was — a loud startup log line, an authenticated
+  `state_file_cdr_enabled` diagnostics row and a `state_file_corrupt` alert —
+  and the marker itself is never moved or modified. The `cdr` row no longer
+  reports OK when the node could not tell whether CDR was enabled. A deployment
+  that genuinely never asked for CDR is unchanged on every surface.
+
+- **A data plane stranded on a demoted control plane no longer reports healthy
+  (CHAOS-144).** A data plane correctly refuses configuration from a control
+  plane whose fencing epoch says it lost leadership — but that refusal left no
+  machine-readable trace anywhere on the node. The CP-poll health flag is
+  cleared on the transport success that *delivers* the refused payload, so a
+  demoted control plane that still answers every poll held it green; and the
+  fence is deliberately excluded from the snapshot-apply marker, on the recorded
+  grounds that it is "already observable via the HA lease/fencing surface" — a
+  control-plane surface a data plane is not on. The result was a node reporting
+  `control plane polling healthy` and `last config snapshot/delta applied
+  successfully`, with a green readiness probe and a green top-level diagnostics
+  verdict, while it sat **permanently** on stale policy and auth: the node does
+  not fail over either, because failover is charged only by a transport error
+  and a control plane that answers polls never charges one. The only artifact
+  was one log line per poll. The data plane now has its own view of the fence,
+  reported as `dp_config_fenced` on `/api/diagnostics` — a warning on the first
+  refusal, escalating to a failure once the fence has been up past the grace
+  window, naming why and what to do — plus `culvert_dp_config_fenced` (alert on
+  this) and `culvert_dp_config_fence_refusals_total` (size the incident with
+  this). Nothing about what is accepted or refused changes, and the signal
+  clears by itself the moment the node reaches the control plane that actually
+  holds the lease. The fence's exclusion from the apply marker stands: this
+  supplies the surface that exclusion always assumed existed.
+
+- **A fenced-out control plane can no longer make a data plane decode the
+  snapshot it is about to refuse (CHAOS-142).** The data plane's epoch fence
+  reads a field *of the decoded snapshot*, so it could not run until the whole
+  `ConfigSnapshot` had already been built — and building it is the expensive
+  part. The fence's integrity job was always correct; nothing on that path was
+  guarding the *cost*. A demoted control plane keeps answering config polls
+  (that RPC checks only whether it has a servable config, never whether it
+  leads), and a stale-epoch refusal is not an RPC failure, so the node had
+  already recorded the poll as healthy and did not back off or move to another
+  address. It therefore repaid the decode **on every poll, indefinitely**, while
+  reporting a healthy control-plane poll and receiving no configuration at all.
+  Measured, a 4 MiB reply of a million blocked hosts cost **84 MiB of
+  allocation** — about 20x the bytes on the wire — against a 128 MiB frame
+  ceiling. The node now reads the epoch from the cheap scalar pass it already
+  performs before the full decode, and refuses a fenced stamp there: the same
+  reply costs 0.01 MiB. Accepted snapshots are unaffected — no snapshot that
+  applied before is refused now, and the epoch ratchet is still advanced only
+  after validation, so a refused snapshot still cannot move it. One
+  operator-visible reclassification: a snapshot that is both fenced *and*
+  over-cap is now recorded as fenced rather than as a bad-content rejection,
+  which is the separation the apply-health surface already documents — a
+  fencing refusal is a leadership condition, not a verdict on the
+  configuration's contents.
+
 - **A support-evidence upload whose outcome could not be written to disk no
   longer destroys the evidence or claims a delivery it cannot prove.** The
   upload drain persisted the result of an attempt, logged a persist failure and

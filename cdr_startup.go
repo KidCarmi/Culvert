@@ -24,8 +24,37 @@ import "context"
 //     (15s cached snapshot so /api/cdr/health is cheap).
 func loadCDR(cfg cdrStartupConfig, ctx context.Context) {
 	cdrCfg := cfg.CDR
-	if cdrRuntimeEnabled() {
+	switch state, serr := cdrRuntimeEnableState(); state {
+	case cdrEnablePresent:
 		cdrCfg.Enabled = true
+	case cdrEnableUndetermined:
+		// CHAOS-143: the stat failed for a reason that is NOT "does not
+		// exist", so this node cannot tell whether the operator enabled
+		// CDR. Before this, the error was discarded and the boot
+		// continued down the ordinary disabled path — no log line, and
+		// checkCDR reporting OK/"disabled" — even though the sentinel is
+		// the ONLY durable record of a GUI enable (apiCDRConfigToggle
+		// writes no config version by design and CDR is absent from
+		// admin_settings.json), and even though cfg.Enabled is the
+		// load-bearing half of cdrUnavailableFailsClosed, so the
+		// operator's fail_mode: closed cannot engage either.
+		//
+		// Surfaced exactly as LoadAdminSettings surfaces the same fault on
+		// the same volume (admin_settings.go): a loud log line plus
+		// noteStateFileUnreadable, which contributes the authenticated
+		// state_file_cdr_enabled diagnostics row and the deferred
+		// state_file_corrupt alert, and deliberately does NOT quarantine —
+		// a rename could move a healthy file aside on a transient blip.
+		// The consequence depends on the configuration: the sentinel only
+		// ever ADDS an enable, so a node enabled by YAML or -cdr-enabled
+		// runs CDR regardless and must not be reported as unsanitized.
+		consequence := "it is booting with CDR OFF, so documents are NOT being sanitized and cdr.fail_mode has no effect until the file is readable and the node is restarted"
+		if cdrCfg.Enabled {
+			consequence = "CDR stays ON because the configuration enables it"
+		}
+		logger.Printf("CDR: cannot determine the runtime-enable sentinel %q (%v) — this node cannot tell whether an admin enabled CDR; %s",
+			sanitizeLog(cdrRuntimeEnabledPath), serr, consequence)
+		noteStateFileUnreadable(cdrEnableStateKind, cdrRuntimeEnabledPath)
 	}
 
 	if err := cdrInstances.Load(cfg.InstancesPath); err != nil {

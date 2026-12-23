@@ -186,6 +186,7 @@ func buildOperatorContract() OperatorContract {
 		checkClusterPosture(),
 		checkDPLastGoodConfigSnapshot(),
 		checkConfigSnapshotApply(),
+		checkDPConfigFence(),
 		checkSAMLStatePosture(),
 		checkSAMLBaseURLPosture(),
 		accessCIDRAdmin,
@@ -248,6 +249,9 @@ func buildOperatorContract() OperatorContract {
 	// Single-writer data-directory lock overridden or not established at boot.
 	// Contributes nothing when this process holds the lock.
 	checks = append(checks, checkDataDirWriterPosture()...)
+	// First-run setup window held CLOSED because the durable roster anchor could
+	// not be established (CHAOS-139). Contributes nothing when the roster loaded.
+	checks = append(checks, checkBootstrapWindowSealed()...)
 	// Break-glass release-catalog signature mode (permissive/disabled).
 	// Contributes nothing in enforce mode or when release management is not
 	// composed on this node.
@@ -449,6 +453,80 @@ func checkConfigSnapshotApply() OperatorContractCheck {
 		Code:    "dp_config_snapshot_apply",
 		Status:  diagOK,
 		Message: "last config snapshot/delta applied successfully",
+	}
+}
+
+// checkDPConfigFence covers the one rejection point the two rows above cannot
+// see between them: this node is REFUSING configuration from its control plane
+// because that CP's fencing epoch says it lost leadership (dpObserveEpoch,
+// ha_fencing.go).
+//
+// CHAOS-144. Both neighbours report ok in exactly this state, and neither is
+// wrong on its own terms:
+//
+//   - dp_last_known_good_config keys on dpControlPlanePollFailing, which
+//     pollConfig clears on every GetConfig that returns BYTES — before the
+//     reply is parsed, validated, fenced or applied. A demoted CP that still
+//     answers every poll is, as far as that row is concerned, a reachable
+//     control plane, and the row says "control plane polling healthy".
+//   - dp_config_snapshot_apply keys on configSnapshotApplyFailing, from which
+//     the fence is DELIBERATELY excluded (configsnapshot_apply_health.go): a
+//     fencing refusal is a leadership/epoch-topology condition, not a verdict
+//     on whether the config CONTENT is valid, and folding it in would conflate
+//     two failure domains behind one signal. That exclusion stands; this row
+//     is the surface its justification assumes exists.
+//
+// Without this row the compound state reads as a fully healthy node while it
+// sits permanently on stale policy and auth — permanently because failover is
+// charged only by a TRANSPORT error (pollConfig's c.failCount) and a CP that
+// answers healthily never charges one, so nothing moves the node off the
+// zombie and nothing times the condition out.
+//
+// warn immediately, fail past dpConfigFenceGrace: the operator should see a
+// refusal on the first poll, but only a SUSTAINED fence is evidence that this
+// is a stranded node rather than the handful of polls between a demotion and
+// the new CP address list arriving.
+func checkDPConfigFence() OperatorContractCheck {
+	if !audit.DPMode() {
+		return OperatorContractCheck{
+			Code:    "dp_config_fenced",
+			Status:  diagOK,
+			Message: "not running as a data plane",
+		}
+	}
+	fenced, since, refusals, reason := dpConfigFenceState()
+	if !fenced {
+		if refusals > 0 {
+			return OperatorContractCheck{
+				Code:    "dp_config_fenced",
+				Status:  diagOK,
+				Message: "accepting config from the control plane; earlier fencing refusals have stopped",
+			}
+		}
+		return OperatorContractCheck{
+			Code:    "dp_config_fenced",
+			Status:  diagOK,
+			Message: "accepting config from the control plane",
+		}
+	}
+	msg := "this node is REFUSING config from its control plane: the control plane's fencing epoch says it lost leadership (" + reason + ")"
+	action := "This DP is still serving its last applied config and is not receiving policy/auth updates, and it will not move off this " +
+		"control plane on its own — a control plane that answers polls is never failed over. Confirm which control plane holds the HA " +
+		"lease, then point this node at it (or restart it so it re-reads the CP address list). Data plane logs carry the observed and " +
+		"expected epochs on every refusal (\"DataPlane: REJECTED config snapshot\")."
+	if since >= dpConfigFenceGrace {
+		return OperatorContractCheck{
+			Code:           "dp_config_fenced",
+			Status:         diagFail,
+			Message:        msg + " and has been for over " + dpConfigFenceGrace.String(),
+			OperatorAction: action,
+		}
+	}
+	return OperatorContractCheck{
+		Code:           "dp_config_fenced",
+		Status:         diagWarn,
+		Message:        msg,
+		OperatorAction: action,
 	}
 }
 
@@ -2050,6 +2128,23 @@ func checkSyslogFeed() OperatorContractCheck {
 func checkCDR() OperatorContractCheck {
 	cfg := cdrActiveConfig()
 	if !cfg.Enabled {
+		// CHAOS-143: "disabled" is an ASSERTION, and this plane may only
+		// make it when the node actually knows. When the runtime-enable
+		// sentinel could not be read this boot, CDR is off because the
+		// node could not tell — not because an operator chose it — and
+		// the operator's fail_mode cannot engage either. Reporting diagOK
+		// there told an admin checking the CDR row that nothing was wrong
+		// while sanitization was off. Path-free, like every other row on
+		// this viewer-role surface; the log line and the
+		// state_file_cdr_enabled row carry the path.
+		if cdrEnablementUndetermined() {
+			return OperatorContractCheck{
+				Code:           "cdr",
+				Status:         diagFail,
+				Message:        "enablement-undetermined: the CDR runtime-enable marker could not be read this boot, so this node cannot tell whether CDR was enabled; it is running with CDR OFF, documents are not sanitized and cdr.fail_mode has no effect",
+				OperatorAction: "Fix the permissions or the volume error on this node's data volume (the marker was not changed), then restart. Until then treat this node as not sanitizing documents.",
+			}
+		}
 		return OperatorContractCheck{
 			Code:    "cdr",
 			Status:  diagOK,
