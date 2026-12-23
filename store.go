@@ -27,6 +27,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/identcache"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
+	"github.com/KidCarmi/Culvert/internal/secscan"
 	"github.com/KidCarmi/Culvert/internal/totp"
 )
 
@@ -362,6 +363,13 @@ type AuthLogFields struct {
 	// never "unauthenticated" (that is "unauth").
 	// Maps to LogEntry.AuthSource (omitempty ⇒ wire byte-identical when empty).
 	AuthSource string
+	// Inspection is the content-inspection outcome for the response body this
+	// row describes (secscan.Outcome; F-018). Set ONLY by a recorder that runs
+	// after the body-scan stage — the scan-stage block rows and the inspected
+	// inner-request row. The zero value leaves the wire byte-identical. It
+	// rides this carrier, like RuleID and Dec, so no recorder gains a
+	// positional parameter. Maps to LogEntry.Inspection.
+	Inspection secscan.Outcome
 }
 
 // applyTo copies the auth observability fields onto a log entry. It never touches
@@ -375,6 +383,7 @@ func (a AuthLogFields) applyTo(e *LogEntry) {
 	e.RuleID = a.RuleID
 	e.Dec = a.Dec // nil ⇒ no dec block (byte-identical); set only on the decryption decision path
 	e.AuthSource = a.AuthSource
+	e.Inspection = string(a.Inspection)
 }
 
 // The request-log engine (ring + persistent JSONL layer + TTL read cache +

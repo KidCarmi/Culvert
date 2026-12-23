@@ -92,3 +92,34 @@ export const TRAFFIC_STATUS_FILTERS: readonly string[] = [
   "CDR_ERROR",
   "DECRYPT_FAILED",
 ];
+
+// Content-inspection outcome of a request-log row (the row's `inspection`
+// field). The proxy stamps it only on a row written after the body-scan stage;
+// this table EXPLAINS that recorded outcome and decides nothing. An absent
+// value means the row does not record one (it was written before the body was
+// fetched, or predates the field) — it is never presented as "clean". A value
+// this table does not know is shown verbatim with no invented meaning.
+const TRAFFIC_INSPECTION: Readonly<Record<string, string>> = {
+  scanned_clean: "Scanned — no engine matched",
+  scanned_partial:
+    "Partly scanned — the scan window was clean; the rest of the body was forwarded unscanned",
+  blocked: "Blocked by content inspection",
+  failed_closed:
+    "Refused — the scan did not finish (time budget or scanner capacity)",
+  failed_open:
+    "Forwarded unscanned — a scan engine was unavailable (fail-open)",
+  skipped_size: "Forwarded unscanned — larger than the scan window",
+  skipped_type:
+    "Forwarded unscanned — no enabled engine inspects this content type",
+  skipped_disabled: "Forwarded unscanned — body scanning is not enabled",
+  skipped_excluded:
+    "Forwarded unscanned — host or content hash is on the scan allowlist",
+  not_applicable: "No response body to inspect",
+};
+
+/** Row-detail text for a recorded inspection outcome; "" when none is recorded. */
+export function trafficInspectionMeaning(inspection: string): string {
+  if (inspection === "") return "";
+  const known = TRAFFIC_INSPECTION[inspection];
+  return known === undefined ? inspection : `${known} (${inspection})`;
+}

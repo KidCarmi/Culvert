@@ -14,6 +14,7 @@ import {
 } from "../api/ops";
 import { DecodeError } from "../api/decode";
 import { resolveWindow, isTimePreset } from "../features/monitor/timeRange";
+import { trafficInspectionMeaning } from "../features/monitor/trafficStatus";
 import { governanceHealthBadgeStatus } from "../features/governance/health";
 
 const omit = (o: Record<string, unknown>, k: string): Record<string, unknown> =>
@@ -54,6 +55,63 @@ describe("decodeTrafficEntry", () => {
 
   it("fails closed on a missing required field", () => {
     expect(() => decodeTrafficEntry(omit(entry, "host"))).toThrow(DecodeError);
+  });
+
+  // The inspection outcome is optional on the wire: a row written before the
+  // body was fetched, and every record older than the field, carries no key.
+  // Absent must decode to "" (none recorded), never to a scanned value.
+  it("decodes the inspection outcome, and absent stays empty", () => {
+    expect(decodeTrafficEntry(entry).inspection).toBe("");
+    expect(
+      decodeTrafficEntry({ ...entry, inspection: "failed_open" }).inspection,
+    ).toBe("failed_open");
+    expect(() => decodeTrafficEntry({ ...entry, inspection: 7 })).toThrow(
+      DecodeError,
+    );
+  });
+});
+
+describe("trafficInspectionMeaning", () => {
+  it("shows nothing when no outcome is recorded", () => {
+    expect(trafficInspectionMeaning("")).toBe("");
+  });
+
+  it("explains every outcome the proxy records and keeps the raw value", () => {
+    for (const v of [
+      "scanned_clean",
+      "scanned_partial",
+      "blocked",
+      "failed_closed",
+      "failed_open",
+      "skipped_size",
+      "skipped_type",
+      "skipped_disabled",
+      "skipped_excluded",
+      "not_applicable",
+    ]) {
+      const text = trafficInspectionMeaning(v);
+      expect(text, v).toContain(`(${v})`);
+      expect(text.length, v).toBeGreaterThan(v.length + 3);
+    }
+  });
+
+  it("says unscanned for every outcome that forwarded a body without a verdict", () => {
+    for (const v of [
+      "failed_open",
+      "skipped_size",
+      "skipped_type",
+      "skipped_disabled",
+      "skipped_excluded",
+    ]) {
+      expect(trafficInspectionMeaning(v), v).toContain("unscanned");
+    }
+    expect(trafficInspectionMeaning("scanned_clean")).not.toContain(
+      "unscanned",
+    );
+  });
+
+  it("shows an unknown value verbatim without inventing a meaning", () => {
+    expect(trafficInspectionMeaning("something_new")).toBe("something_new");
   });
 });
 

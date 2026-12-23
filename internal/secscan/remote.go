@@ -299,10 +299,22 @@ const maxRemoteScanResponse = 4096
 //     changes is that it is now reached
 //     only by an actual fault.
 func (rs *RemoteScanner) ScanBody(data []byte, contentType string) *Result {
+	result, _ := rs.ScanBodyOutcome(data, contentType)
+	return result
+}
+
+// ScanBodyOutcome is ScanBody plus what the scan actually did with the body
+// (see Outcome). Posture, counters and alerts are exactly ScanBody's; the
+// Outcome names the branch of the switch below that was taken.
+//
+// Unlike the local path it does not special-case an empty body: this function
+// has always sent one to the sidecar, and reporting it as not-applicable
+// without scanning it would be a behaviour change.
+func (rs *RemoteScanner) ScanBodyOutcome(data []byte, contentType string) (*Result, Outcome) {
 	rs.mu.RLock()
 	if !rs.enabled.Load() {
 		rs.mu.RUnlock()
-		return nil
+		return nil, OutcomeSkippedDisabled
 	}
 	baseURL := rs.baseURL
 	client := rs.client
@@ -315,7 +327,7 @@ func (rs *RemoteScanner) ScanBody(data []byte, contentType string) *Result {
 	// merely buggy sidecar name any object it liked in the operator's UI.
 	hash := hashcache.SHA256Hex(data)
 	if excl != nil && excl.IsHashExcluded(hash) {
-		return nil
+		return nil, OutcomeSkippedExcluded
 	}
 
 	// One budget for both scanning back ends. scanBodyTimeout() is the same
@@ -330,18 +342,23 @@ func (rs *RemoteScanner) ScanBody(data []byte, contentType string) *Result {
 	result, class, cause := rs.scanOnce(ctx, client, baseURL, data, contentType, hash)
 	switch class {
 	case remoteOutcomeVerdict:
-		return result
+		if result != nil {
+			// The sidecar's own Source is passed through, so a block it
+			// attributes to its scan budget classifies as it does locally.
+			return result, outcomeOfResult(result)
+		}
+		return nil, OutcomeScannedClean
 	case remoteOutcomeBudget:
-		return remoteScanRefused(hash, remoteOutcomeBudget)
+		return remoteScanRefused(hash, remoteOutcomeBudget), OutcomeFailedClosed
 	case remoteOutcomeCapacity:
 		atomic.AddInt64(&statRemoteScanSaturated, 1)
-		return remoteScanRefused(hash, remoteOutcomeCapacity)
+		return remoteScanRefused(hash, remoteOutcomeCapacity), OutcomeFailedClosed
 	case remoteOutcomeOversize:
 		remoteScanOversize()
-		return nil // fail-open, counted as scan-skipped (Finding 4.2 posture)
+		return nil, OutcomeSkippedSize // fail-open, counted as scan-skipped (Finding 4.2 posture)
 	default:
 		remoteScanFail(class, cause)
-		return nil // fail-open (WK-2b)
+		return nil, OutcomeFailedOpen // fail-open (WK-2b)
 	}
 }
 

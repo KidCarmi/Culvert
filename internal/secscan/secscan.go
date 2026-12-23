@@ -1497,29 +1497,45 @@ func readCapped(r io.Reader, limit int64) ([]byte, error) {
 // Results are cached by SHA-256 to avoid redundant work.
 // The entire scan is bounded by ScanBodyTimeout (fail-closed: blocks on timeout).
 // Returns nil when the content is clean (or no scanner is enabled).
+//
+// nil therefore does NOT mean "scanned": use ScanBodyOutcome where the
+// difference has to be recorded.
 func (ss *Scanner) ScanBody(data []byte) *Result {
-	if !ss.BodyScanEnabled() || len(data) == 0 {
-		return nil
+	result, _ := ss.ScanBodyOutcome(data)
+	return result
+}
+
+// ScanBodyOutcome is ScanBody plus what the scan actually did with the body
+// (see Outcome). The Result and every side effect — counters, cache writes,
+// alerts, the budget — are exactly ScanBody's: the Outcome is a constant named
+// on the branch the scan takes anyway.
+func (ss *Scanner) ScanBodyOutcome(data []byte) (*Result, Outcome) {
+	if !ss.BodyScanEnabled() {
+		return nil, OutcomeSkippedDisabled
+	}
+	if len(data) == 0 {
+		return nil, OutcomeNotApplicable
 	}
 	hash := hashcache.SHA256Hex(data)
 
 	// Tier 3.3: admin-managed hash allowlist. If the content hash is
 	// explicitly trusted, skip all scanning.
 	if excl := ss.excl; excl != nil && excl.IsHashExcluded(hash) {
-		return nil
+		return nil, OutcomeSkippedExcluded
 	}
 
 	// Cache hit?
 	if cached, ok := ss.cache.Get(hash); ok {
 		if !cached.Clean {
-			return &Result{
+			r := &Result{
 				Blocked: true,
 				Reason:  cached.Reason,
 				Source:  cached.Source,
 				Hash:    hash,
 			}
+			return r, outcomeOfResult(r)
 		}
-		return nil // cached clean
+		return nil, OutcomeScannedClean // cached clean
 	}
 
 	// Run all scanners under a single timeout.
@@ -1535,20 +1551,55 @@ func (ss *Scanner) ScanBody(data []byte) *Result {
 	ctx, cancel := context.WithTimeout(context.Background(), scanBodyTimeout())
 	defer cancel()
 
-	var abandoned atomic.Bool
+	// run is the state this scan shares with its worker. It is one small
+	// heap object where the abandonment flag alone used to be, so recording
+	// what the engine legs did (for ScanBodyOutcome) adds no allocation and
+	// leaves the result channel carrying a bare pointer, as before.
+	var run scanRun
 	ch := make(chan *Result, 1)
 	scanInflight.Add(1)
 	go func() {
 		defer scanInflight.Add(-1)
-		ch <- ss.scanBodyInner(ctx, data, hash, &abandoned)
+		result, legs := ss.scanBodyInner(ctx, data, hash, &run.abandoned)
+		// Written before the send, read only after the receive: the channel
+		// orders them, so the fields need no synchronisation of their own.
+		run.failedOpen = legs == OutcomeFailedOpen
+		run.noEngine = legs == OutcomeSkippedDisabled
+		ch <- result
 	}()
 
 	select {
 	case result := <-ch:
-		return ss.completeScan(result, hash)
+		result = ss.completeScan(result, hash)
+		if result != nil {
+			return result, outcomeOfResult(result)
+		}
+		return nil, run.legs()
 	case <-ctx.Done():
-		abandoned.Store(true)
-		return ss.noteScanTimeout(hash)
+		run.abandoned.Store(true)
+		return ss.noteScanTimeout(hash), OutcomeFailedClosed
+	}
+}
+
+// scanRun is the per-scan state ScanBody shares with its worker goroutine.
+type scanRun struct {
+	// abandoned is set by ScanBody when it stops waiting (see verdictSink).
+	abandoned atomic.Bool
+	// failedOpen and noEngine qualify a nil Result from the worker: the ClamAV
+	// leg errored, or no engine read the body at all. Neither set means every
+	// configured engine answered clean.
+	failedOpen, noEngine bool
+}
+
+// legs is the Outcome for a scan whose worker delivered a nil Result.
+func (r *scanRun) legs() Outcome {
+	switch {
+	case r.failedOpen:
+		return OutcomeFailedOpen
+	case r.noEngine:
+		return OutcomeSkippedDisabled
+	default:
+		return OutcomeScannedClean
 	}
 }
 
@@ -1836,7 +1887,14 @@ func degradedLogAllowed(last *atomic.Int64) bool {
 // scanBodyInner runs ClamAV + YARA sequentially. Called from ScanBody under
 // ctx, which carries the scan budget; abandoned reports whether the caller has
 // already given up and returned the fail-closed verdict.
-func (ss *Scanner) scanBodyInner(ctx context.Context, data []byte, hash string, abandoned *atomic.Bool) *Result {
+//
+// The Outcome qualifies a nil Result, which on its own says only "nothing
+// blocked": OutcomeScannedClean when every configured engine answered,
+// OutcomeFailedOpen when the ClamAV leg errored and the body goes on without
+// its verdict, OutcomeSkippedDisabled when no engine ran at all (no ClamAV
+// client and YARA switched off at runtime — BodyScanEnabled keys on rules
+// being LOADED, the YARA leg on the toggle).
+func (ss *Scanner) scanBodyInner(ctx context.Context, data []byte, hash string, abandoned *atomic.Bool) (*Result, Outcome) {
 	ss.mu.RLock()
 	clam := ss.clam
 	cache := ss.cache
@@ -1855,6 +1913,7 @@ func (ss *Scanner) scanBodyInner(ctx context.Context, data []byte, hash string, 
 	// is never cached: a "clean" computed while ClamAV was dark would otherwise
 	// keep admitting the same content by hash long after the daemon recovers.
 	clamDark := false
+	legs := OutcomeSkippedDisabled // until an engine actually answers
 	if clam != nil {
 		name, found, err := runClam(ctx, clam, data)
 		switch {
@@ -1864,7 +1923,9 @@ func (ss *Scanner) scanBodyInner(ctx context.Context, data []byte, hash string, 
 		case found:
 			atomic.AddInt64(&statClamBlocked, 1)
 			ss.publishVerdict(sink, hash, hashcache.ScanCacheResult{Clean: false, Reason: name, Source: "clamav"})
-			return &Result{Blocked: true, Reason: name, Source: "clamav", Hash: hash}
+			return &Result{Blocked: true, Reason: name, Source: "clamav", Hash: hash}, OutcomeBlocked
+		default:
+			legs = OutcomeScannedClean
 		}
 	}
 
@@ -1874,8 +1935,9 @@ func (ss *Scanner) scanBodyInner(ctx context.Context, data []byte, hash string, 
 			reason := strings.Join(matches, ", ")
 			atomic.AddInt64(&statYARABlocked, 1)
 			ss.publishVerdict(sink, hash, hashcache.ScanCacheResult{Clean: false, Reason: reason, Source: "yara"})
-			return &Result{Blocked: true, Reason: reason, Source: "yara", Hash: hash}
+			return &Result{Blocked: true, Reason: reason, Source: "yara", Hash: hash}, OutcomeBlocked
 		}
+		legs = OutcomeScannedClean
 	}
 
 	// The budget is enforced from BOTH sides. ScanBody's select can observe a
@@ -1885,15 +1947,18 @@ func (ss *Scanner) scanBodyInner(ctx context.Context, data []byte, hash string, 
 	// budget returns the same fail-closed refusal its caller would have.
 	if ctx.Err() != nil {
 		noteLateCleanDiscarded(hash)
-		return &Result{Blocked: true, Reason: "scan timeout", Source: "timeout", Hash: hash}
+		return &Result{Blocked: true, Reason: "scan timeout", Source: "timeout", Hash: hash}, OutcomeFailedClosed
 	}
 
 	// Content is clean — cache the negative result, unless ClamAV errored:
 	// a partial scan is not a clean verdict (the next occurrence rescans).
 	if !clamDark {
 		ss.publishVerdict(sink, hash, hashcache.ScanCacheResult{Clean: true, Source: "clean"})
+		return nil, legs
 	}
-	return nil
+	// The ClamAV leg errored and the body is forwarded without its verdict,
+	// whatever YARA said about it.
+	return nil, OutcomeFailedOpen
 }
 
 // recordClamFailure classifies a failed ClamAV leg. The three causes need
