@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -606,6 +607,36 @@ func (c *DataPlaneClient) pollConfig(ctx context.Context) (raw json.RawMessage, 
 	return raw, true
 }
 
+// configReplyProbe is the DP's single cheap pass over a GetConfig reply. It is
+// decoded BEFORE the full ConfigSnapshot unmarshal and carries only scalars, so
+// it allocates nothing regardless of how large the reply is (measured: 0 bytes
+// of live-heap growth against 244 MiB for the full decode of the same 64 MiB
+// document). encoding/json still SCANS the whole document to find these keys —
+// that cost is unavoidable and already paid today — but it never materializes
+// the snapshot's slices.
+//
+// It is deliberately a DP-side type rather than a reuse of configUnchangedReply
+// (controlplane.go): that type is the CP's reply CONTRACT, and the DP probes
+// for fields the CP's unchanged reply does not send (epoch) while also probing
+// a full snapshot, which is a different message shape entirely. Keeping them
+// apart means a DP gate cannot drift the CP's wire contract. The json keys must
+// stay identical to the corresponding ConfigSnapshot / configUnchangedReply
+// keys; TestChaos142_ProbeKeysMatchTheSnapshot pins that.
+type configReplyProbe struct {
+	// ConfigUnchanged is the CP's tiny sentinel (P0-3).
+	ConfigUnchanged bool `json:"config_unchanged"`
+	// Epoch is the issuing CP's fencing stamp (ADR-0005 S3). Gating on it here
+	// is what lets a fenced-out CP's reply be refused before it is decoded.
+	//
+	// The snapshot's VERSION is deliberately NOT probed. Short-circuiting the
+	// "snap.Version <= lastVersion" ratchet here would skip dpObserveEpoch,
+	// and a reply that carries a stale version but a NEW epoch must still
+	// deliver that epoch advance — so the version check stays where it is,
+	// after the fence. Only the fence is safe to ask early, because only the
+	// fence's rejection is both pure and monotonic.
+	Epoch int64 `json:"epoch,omitempty"`
+}
+
 func (c *DataPlaneClient) fetchAndApply(ctx context.Context) {
 	// CHAOS-91: a CP address list deferred by a failed redial is retried at the
 	// top of EVERY cycle — before the delta fast path, which returns early on
@@ -637,15 +668,59 @@ func (c *DataPlaneClient) fetchAndApply(ctx context.Context) {
 	// P0-3: detect the CP's "unchanged" sentinel before attempting a full
 	// snapshot unmarshal. On an unchanged poll (the common case) this is a tiny
 	// response and we skip the ~60 MiB unmarshal + validate + apply entirely.
-	// Probing into a one-field struct also cheaply ignores a full snapshot
+	// Probing into a small struct also cheaply ignores a full snapshot
 	// response (config_unchanged absent → false) without allocating its slices.
-	var probe configUnchangedReply
+	var probe configReplyProbe
 	if err := json.Unmarshal(raw, &probe); err == nil && probe.ConfigUnchanged {
 		return // CP confirmed our version is current; nothing to do
 	}
 	// A full snapshot: record its size so the next poll's deadline is budgeted
 	// for a transfer this large even if that poll turns out to be unchanged.
 	dpLastFullSnapshotBytes.Store(int64(len(raw)))
+	// CHAOS-142: FENCE THE STAMP BEFORE MATERIALIZING WHAT IT STAMPS.
+	//
+	// The authoritative dpObserveEpoch below reads snap.Epoch — a field of the
+	// DECODED snapshot — so it cannot run until the full unmarshal has already
+	// happened, and the unmarshal is the expensive step: measured ~20x the wire
+	// bytes ALLOCATED during the decode (~3.8x still live once its intermediate
+	// garbage is collected), so a reply at the maxClusterGRPCMsgSize frame
+	// ceiling costs on the order of a gigabyte. A fenced-out zombie CP
+	// still SERVES GetConfig (controlplane_server.go gates on ServableConfig,
+	// never on leadership), a stale-epoch rejection is not an RPC failure (so
+	// pollConfig has already called resetBackoff and dpMarkCPPollHealthy), and
+	// the DP keeps selecting that address — so without this gate the DP repays
+	// that heap and CPU on EVERY poll, indefinitely, while reporting a healthy
+	// control-plane poll and receiving no config.
+	//
+	// probe.Epoch comes from the SAME zero-allocation pass that already read
+	// the unchanged sentinel, so this gate is free: it adds no scan.
+	//
+	// Guarded by the pure predicate so this only short-circuits a stamp the
+	// authoritative call would reject anyway; dpObserveEpoch is then called
+	// purely to emit the identical operator-facing log line (its rejection
+	// branches do not mutate, and the ratchet is monotonic so the verdict
+	// cannot change between here and there). The accept path is untouched: the
+	// ratchet is still advanced only by the original call below, AFTER
+	// validateConfigSnapshot, so a rejected snapshot still cannot move it.
+	//
+	// This does reclassify ONE overlap: a snapshot that is both fenced AND
+	// over-cap no longer reaches validateConfigSnapshot, so it is recorded as
+	// fenced rather than as a content rejection. That is the classification
+	// configsnapshot_apply_health.go already asks for — it excludes the fenced
+	// step deliberately, because a fencing rejection is a leadership/topology
+	// condition and not a judgment about the config CONTENT — and a payload
+	// from a CP with no authority is not content this node should be grading.
+	// Short-circuit evaluation is load-bearing: dpObserveEpoch runs ONLY when
+	// the pure predicate has already decided this stamp is refused, and it
+	// remains the AUTHORITY on the verdict even here. So if the two ever
+	// disagreed — which the differential oracle forbids and the monotonic
+	// ratchet makes unreachable — the fall-through is to the full, correct,
+	// merely expensive path rather than to silently dropping good config.
+	// Calling it this way also emits the identical operator-facing log line
+	// instead of duplicating its text.
+	if dpEpochWouldReject(probe.Epoch) && !dpObserveEpoch("config snapshot", probe.Epoch) {
+		return
+	}
 	var snap ConfigSnapshot
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		logger.Printf("DataPlane: parse config error: %v", err)
@@ -792,7 +867,7 @@ func (c *DataPlaneClient) applyDeltaReply(reply getConfigDeltaReply) bool {
 	// rejected; skip the cycle rather than fall through to a full pull that would
 	// re-fence identically. The fence reads every epoch the reply carries, not
 	// only its own label (deltaReplyEpochs).
-	if !dpObserveEpoch("config delta", deltaReplyEpochs(reply, 0).highest) {
+	if !dpRatchetEpoch("config delta", deltaReplyEpochs(reply, 0).highest) {
 		return true
 	}
 	// Base must match ours (strict sequential), and the target must move strictly
@@ -831,13 +906,18 @@ func (c *DataPlaneClient) applyDeltaReply(reply getConfigDeltaReply) bool {
 	deltaErr := applyBlocklistDeltaSnapshot(remainder, reply.Deltas, reply.TargetFP)
 	endConfigSnapshotApplyMutation()
 	if deltaErr != nil {
+		if errors.Is(deltaErr, errBlocklistModeNeedsFullSync) { // declined before any mutation, not rejected
+			logger.Printf("DataPlane: delta v%d declined: %v — fetching the full config", reply.TargetVersion, deltaErr)
+			return false
+		}
 		logger.Printf("DataPlane: delta v%d apply failed: %v — full resync", reply.TargetVersion, deltaErr)
 		markConfigSnapshotApplyRejected()
 		return false
 	}
 	// Persist a RECONSTRUCTED full last-good: the remainder omits BlockedHosts, so
-	// a cold restart would otherwise re-apply an empty blocklist. Use FeedList()
-	// (CP-authoritative, non-manual) — NOT List() — so the on-disk BlockedHosts is
+	// a cold restart would otherwise re-apply an empty blocklist. Use
+	// ControlPlaneEntries() (CP-authoritative: FeedList in block mode; every
+	// entry in allow mode, where no manual entry is enforced) — NOT List() — so the on-disk BlockedHosts is
 	// fingerprint-consistent with the CP's feed-only target: List() would fold in
 	// DP-local manual blocks the CP set never had, poisoning syncedFP on reload.
 	// (Enforcement of manual blocks is unaffected — ReplaceFeedEntries re-injects
@@ -845,7 +925,7 @@ func (c *DataPlaneClient) applyDeltaReply(reply getConfigDeltaReply) bool {
 	// from the last-good at startup (dp_enrollment.go), so a fingerprint-consistent
 	// on-disk BlockedHosts is what lets a first-poll delta resume safely instead of
 	// forcing a spurious resync every restart (see the fetchAndApply gate).
-	snapForDisk.BlockedHosts = bl.FeedList()
+	snapForDisk.BlockedHosts = bl.ControlPlaneEntries()
 	persistDPLastGoodConfigSnapshot(snapForDisk)
 	dpMarkCPPollHealthy()
 	markConfigSnapshotApplyOK()
@@ -890,7 +970,7 @@ func deltaReplyEpochs(reply getConfigDeltaReply, remainderEpoch int64) deltaEpoc
 // shape): rejected. Two ordinary dpObserveEpoch calls, so its ratchet contract
 // (CAS forward, persisted, 0 accepted only while unseeded) is unchanged.
 func fenceDeltaTarget(e deltaEpochs) bool {
-	return dpObserveEpoch("config delta", e.highest) && dpObserveEpoch("config delta target", e.target)
+	return dpRatchetEpoch("config delta", e.highest) && dpObserveEpoch("config delta target", e.target)
 }
 
 // buildMetricsReport assembles the DP→CP heartbeat report. The version facts

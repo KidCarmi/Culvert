@@ -51,7 +51,7 @@ const (
 	qaAuditArtifactPfx       = "qa-audit-"
 	qaRaceTimingsPath        = ".github/qa-root-shard-timings.json"
 	qaCoverageExceptionsPath = ".github/qa-root-shard-coverage-exceptions.json"
-	qaRaceShardCount         = "4"
+	qaRaceShardCount         = "8"
 )
 
 // genericWorkflow parses a workflow without the shared typed structs, so
@@ -164,7 +164,7 @@ func resolveEngineName(t *testing.T, path, v string) string {
 
 // TestQARaceShards_QAKeepsEveryEngineDefault pins that parameterizing the
 // shared engine for the Fast gate (stage 5C) changed nothing for QA: qa-race
-// passes `shards: 4` and nothing else, so the coverage artifact stays
+// passes `shards` (qaRaceShardCount) and nothing else, so the coverage artifact stays
 // `qa-coverage`, no hardening step, no privileged job and no fault — and the
 // defaults themselves are those values.
 func TestQARaceShards_QAKeepsEveryEngineDefault(t *testing.T) {
@@ -179,6 +179,8 @@ func TestQARaceShards_QAKeepsEveryEngineDefault(t *testing.T) {
 		"harden-runner":     "false",
 		"privileged-test":   "",
 		"fault":             "none",
+		// CI-REDESIGN §28: both gates pack two root shards per runner.
+		"shards-per-runner": "2",
 	} {
 		if got := engineInputDefault(t, input); got != want {
 			t.Errorf("engine input %q defaults to %q, want %q (the QA gate relies on the default)", input, got, want)
@@ -260,7 +262,8 @@ func TestQARaceShards_VerdictFailsClosedAndIsComplete(t *testing.T) {
 		t.Error("the sharded run must not add -trimpath: pkgSourceDir() and the source-reading tests resolve absolute compiled-in paths")
 	}
 	// qa-coverage is uploaded by the verdict ONLY (and only after it passed —
-	// the upload step carries no always()).
+	// the upload step carries no always()); the verdict then enforces the
+	// floors on it (§23, TestQAGateCoverage_FloorsRunWhereTheProfileIsMade).
 	if got := uploadedArtifacts(t, qaRaceShardsWorkflowPath, "race-verdict"); !slices.Contains(got, qaCoverageArtifact) {
 		t.Errorf("race-verdict must publish %q; uploads %v", qaCoverageArtifact, got)
 	}

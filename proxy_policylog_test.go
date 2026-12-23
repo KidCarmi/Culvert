@@ -310,7 +310,9 @@ func TestPolicyDecisionLine_EveryFieldIsSanitized(t *testing.T) {
 				ide = forge
 			}
 			out := strings.TrimSuffix(plCapture(func() { tc.current(rule, 1, host, cond, ide) }), "\n")
-			if strings.Contains(out, "\n") {
+			// The payload itself, not any newline: another test's leftover
+			// goroutine may log into the capture (seen in a shuffled CI run).
+			if strings.Contains(out, forge) {
 				t.Errorf("%s/%s: payload forged a second physical line: %q", tc.name, field, out)
 			}
 		}

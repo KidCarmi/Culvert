@@ -7,6 +7,8 @@ import (
 	"os"
 	"sync"
 	"testing"
+
+	"github.com/KidCarmi/Culvert/internal/geoip"
 )
 
 var geoIPLoggerMu sync.Mutex
@@ -54,8 +56,12 @@ func TestLoadGeoIP_EmptyPathIsNoop(t *testing.T) {
 }
 
 // Non-existent path: InitGeoDB returns an error; loader logs a "disabled"
-// warning and returns without panic.
+// warning and returns without panic. The failed load is recorded (LoadError)
+// and arms the deferred retry; the engine is reset before and after so neither
+// leaks into a later test.
 func TestLoadGeoIP_MissingFileIsNonFatal(t *testing.T) {
 	ensureGeoIPTestLogger(t)
+	geoip.ResetForTest()
+	t.Cleanup(geoip.ResetForTest)
 	loadGeoIP(geoIPStartupConfig{DBPath: "/does/not/exist.mmdb"}) // must not panic
 }

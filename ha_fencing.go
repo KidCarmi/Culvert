@@ -197,6 +197,36 @@ func (h *HAState) verifyBundleEpoch(bundleEpoch int64) bool {
 // config stamped BELOW it comes from a fenced-out zombie and is rejected.
 var dpLastSeenEpoch atomic.Int64
 
+// dpEpochWouldReject reports whether dpObserveEpoch would REJECT this stamp
+// right now, WITHOUT ratcheting or logging. It exists so a caller can ask the
+// fencing question BEFORE paying to materialize the payload the epoch stamps
+// (CHAOS-142): the GetConfig reply is up to maxClusterGRPCMsgSize, and
+// json.Unmarshal into a ConfigSnapshot costs ~4x the wire bytes in live heap,
+// so the authoritative check — which necessarily runs after the full decode,
+// because it reads a field OF the decoded snapshot — cannot stop a fenced-out
+// zombie CP from spending that heap on every poll.
+//
+// Safe as an early-out precisely because the ratchet is MONOTONIC: an epoch
+// below it can never become acceptable later, so a rejection here is one the
+// authoritative dpObserveEpoch would also have returned, and the caller skips
+// only work whose result is already decided. The reverse is not true — this
+// never ACCEPTS on behalf of dpObserveEpoch, which still runs in its original
+// position and remains the only writer of the ratchet. A caller must therefore
+// use this strictly as a short-circuit, never as a replacement.
+//
+// The rejection conditions are deliberately duplicated from dpObserveEpoch
+// rather than shared, so the authoritative path keeps its CAS loop verbatim.
+// dpEpochPredicateAgrees (ha_fencing_predicate_chaos142_test.go) is the
+// differential oracle that pins the two in agreement over a (last, epoch)
+// matrix, so the duplication cannot drift silently.
+func dpEpochWouldReject(epoch int64) bool {
+	last := dpLastSeenEpoch.Load()
+	if epoch <= 0 {
+		return last > 0
+	}
+	return epoch < last
+}
+
 // dpObserveEpoch ratchets the last-seen epoch and reports whether the
 // observed value is acceptable. An epoch-less message (0) is accepted ONLY
 // while the ratchet is unseeded (pure-legacy cluster): once a positive
@@ -204,18 +234,46 @@ var dpLastSeenEpoch atomic.Int64
 // its lease (CurrentEpoch returns 0 when unheld — the zombie shape) or an
 // unfenced CP masquerading as legacy, and both are rejected (Codex review,
 // PR #536).
+//
+// CHAOS-144: every return here also records the fence state for the data
+// plane's own operator surface (dp_config_fence_health.go). Before that, a
+// refusal left NO machine-readable mark anywhere on a DP — pollConfig had
+// already marked the poll healthy on the transport success that delivered the
+// refused payload, and configsnapshot_apply_health.go deliberately excludes
+// the fence from the apply-rejected marker on the grounds that it is "already
+// observable via the HA lease/fencing surface", which is a CP/HA-member
+// surface a data plane is not on. The accept paths clear the fence so the
+// signal is a live state and not a latch.
 func dpObserveEpoch(source string, epoch int64) bool {
+	if !dpRatchetEpoch(source, epoch) {
+		return false
+	}
+	clearDPConfigFence()
+	return true
+}
+
+// dpRatchetEpoch is dpObserveEpoch for a stamp that is only PART of a payload:
+// the same verdict and the same refusal record, but an accepted stamp does not
+// lower the fence (CHAOS-144). A delta carries several epochs, and a zombie
+// control plane can offer a chain whose newest entry passes while its target
+// does not. Lowering the fence on the first stamp restarted "fenced since" on
+// every poll, so a node refusing every delta never aged past the grace window.
+func dpRatchetEpoch(source string, epoch int64) bool {
 	if epoch <= 0 {
 		if last := dpLastSeenEpoch.Load(); last > 0 {
 			logger.Printf("DataPlane: REJECTED %s carrying no fencing epoch after epoch %d was seen (unfenced or fenced-out control plane)", sanitizeLog(source), last)
+			noteDPConfigFenceRefusal(dpFenceReasonNoEpoch)
 			return false
 		}
+		// Unseeded ratchet, epoch-less message: a pure-legacy cluster, not a
+		// fence.
 		return true
 	}
 	for {
 		last := dpLastSeenEpoch.Load()
 		if epoch < last {
 			logger.Printf("DataPlane: REJECTED %s from a stale control plane (epoch %d < last seen %d)", sanitizeLog(source), epoch, last)
+			noteDPConfigFenceRefusal(dpFenceReasonStaleEpoch)
 			return false
 		}
 		if epoch == last {

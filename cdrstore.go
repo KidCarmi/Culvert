@@ -19,6 +19,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -449,36 +450,211 @@ var (
 // Production code never mutates this after boot.
 var cdrRuntimeEnabledPath = defaultDataDir + "/cdr_enabled"
 
-// cdrRuntimeEnabled reports whether the runtime-enable sentinel exists.
-// Called at startup (config merge time) and whenever the toggle
-// handler needs to check current state.
-func cdrRuntimeEnabled() bool {
-	info, err := os.Stat(cdrRuntimeEnabledPath)
-	return err == nil && !info.IsDir()
+// cdrEnableStateKind is this sentinel's kind on the state-corruption plane
+// (state_corruption.go). It names the file in the operator-facing
+// state_file_<kind> diagnostics row and in the state_file_corrupt alert.
+const cdrEnableStateKind = "cdr_enabled"
+
+// cdrEnableState is the answer to "did the operator enable CDR on this node?".
+// It has THREE values on purpose (CHAOS-143): an os.Stat failure is not a
+// decision, and collapsing it into "absent" let a read fault on one empty file
+// impersonate an operator who never enabled CDR.
+type cdrEnableState int
+
+const (
+	// cdrEnableAbsent: the sentinel demonstrably does not enable CDR —
+	// os.Stat succeeded and found nothing, or found a directory (the
+	// pre-existing !IsDir() case: determinable, so not a fault).
+	cdrEnableAbsent cdrEnableState = iota
+	// cdrEnablePresent: the sentinel exists as a file. CDR is enabled.
+	cdrEnablePresent
+	// cdrEnableUndetermined: os.Stat failed for a reason OTHER than
+	// "does not exist" — EACCES after a remount or a chown that missed the
+	// data dir, EIO/ESTALE on a failing or stale-handle mount, ENOTDIR when
+	// a bind mount puts a regular file where the data directory belongs.
+	// The node CANNOT tell whether the operator enabled CDR. Callers must
+	// not silently read this as "disabled"; loadCDR records it on the
+	// state-corruption plane so it reaches an operator.
+	cdrEnableUndetermined
+)
+
+func (s cdrEnableState) String() string {
+	switch s {
+	case cdrEnablePresent:
+		return "present"
+	case cdrEnableUndetermined:
+		return "undetermined"
+	default:
+		return "absent"
+	}
 }
 
+// cdrRuntimeEnableState stats the runtime-enable sentinel and reports which of
+// the three states holds, returning the underlying error when the state could
+// not be determined. The file is only STATTED — never created, removed or
+// renamed — matching the state-corruption posture that a transient permission
+// blip must not move a healthy file aside.
+func cdrRuntimeEnableState() (cdrEnableState, error) {
+	info, err := os.Stat(cdrRuntimeEnabledPath)
+	switch {
+	case err == nil:
+		if info.IsDir() {
+			return cdrEnableAbsent, nil
+		}
+		return cdrEnablePresent, nil
+	case os.IsNotExist(err):
+		// A fresh install, or an admin who toggled CDR off. The ONLY
+		// error class that is a real answer.
+		return cdrEnableAbsent, nil
+	default:
+		return cdrEnableUndetermined, err
+	}
+}
+
+// cdrRuntimeEnabled reports whether the runtime-enable sentinel enables CDR.
+// Called at startup (config merge time) and whenever the toggle handler needs
+// to check current state. An UNDETERMINED state answers false here — the
+// conservative-availability choice this tree already makes for a disabled
+// opt-in feature — but it is no longer SILENT: loadCDR consults
+// cdrRuntimeEnableState and records the fault before this answer is used. See
+// CHAOS-143 for why the undetermined state is not resolved to "enabled"
+// instead (it would let a dormant cdr.fail_mode: closed, which is documented
+// as meaningless for a disabled feature, turn a filesystem blip into a refusal
+// of every inspected document on deployments that never asked for CDR).
+func cdrRuntimeEnabled() bool {
+	state, _ := cdrRuntimeEnableState()
+	return state == cdrEnablePresent
+}
+
+// cdrEnablementUndetermined reports whether THIS boot could not determine the
+// runtime-enable sentinel's state. It reads the recorded evidence rather than
+// a second latch, so the diagnostics row and the state-corruption plane cannot
+// disagree.
+func cdrEnablementUndetermined() bool {
+	return stateCorruptionRecordsSnapshot()[cdrEnableStateKind].ReadFailed
+}
+
+// cdrSentinelAtomicWrite and cdrSentinelSyncDir are the sentinel's two durable
+// operations. Seams for this package's tests only — production always uses
+// fileutil.AtomicWrite, the durable-write chokepoint, and fileutil.SyncDir, the
+// one owner of the directory-fsync rule (internal/fileutil/syncdir.go), which
+// already treats a filesystem that cannot fsync a directory at all as success.
+// Neither fault is injectable from outside internal/fileutil, whose own seams
+// are unexported, and both classifications below are the part of this change
+// most worth a gate.
+var (
+	cdrSentinelAtomicWrite = fileutil.AtomicWrite
+	cdrSentinelSyncDir     = fileutil.SyncDir
+)
+
 // setCDRRuntimeEnabled creates or removes the runtime-enable sentinel.
-// Called by the admin toggle handler and the auto-enable-on-enroll
-// path.  Errors are returned for the caller to surface in audit logs —
-// a failed write means the next boot will see the previous state.
+// Called by the admin toggle handler and the auto-enable-on-enroll path.
+//
+// CHAOS-151 — BOTH transitions are made DURABLE, because the caller's contract
+// ("setCDREnabledRuntime is durable-or-nothing", cdr_ui.go) was not implemented
+// by either of them. The create was a bare os.WriteFile and the unlink a bare
+// os.Remove: one openat(O_WRONLY|O_CREAT|O_TRUNC) and one unlinkat, with no
+// fsync on the file and none on the parent directory, so the admin toggle and
+// the first-enrollment auto-enable both reported success as soon as the change
+// reached the PAGE CACHE. On a GUI-enabled deployment this empty file is the
+// ONLY durable record of the operator's decision — apiCDRConfigToggle writes no
+// config version by design and CDR is absent from the rollback surface — and
+// cfg.Enabled is the bit cdrUnavailableFailsClosed is built on
+// (cdr_proxy.go), so a power loss, kernel panic or node reboot inside the
+// filesystem's writeback window did not DEGRADE the fail-closed posture for an
+// unscannable document: it deleted it, and every document was forwarded
+// unsanitized under cdr.fail_mode: closed with no log line, no counter and an
+// audit trail still saying CDR was enabled. The instance registry and the
+// enrollment receipts are both already durable (fileutil.AtomicWrite, above and
+// in cdr_enroll_receipts.go), so the crash left the node in exactly the
+// "registry has entries but no client dialled" state auto-enable exists to
+// prevent, with the one lost file being the one that decides whether the
+// control runs at all.
+//
+// The two directions are NOT symmetric and are not treated so:
+//
+//   - ENABLE goes through fileutil.AtomicWrite, the durable-write chokepoint.
+//     Besides the fsync of the content and of the parent directory, it RENAMES
+//     over the target rather than writing through it (os.WriteFile follows a
+//     symlink planted at this predictable path and its perm argument applies
+//     only on creation), and it reports to the CHAOS-45 write observers, so a
+//     data directory that has gone read-only or full now degrades the storage
+//     row and fires the same alert it does for every other persisted store
+//     instead of reaching only the one admin who clicked.
+//   - DISABLE fsyncs the parent directory, because losing an unlink re-enables
+//     a control the operator turned off; the toggle's two halves having
+//     different durability is an operational surprise of its own, and the fix
+//     for one is the fix for both.
+//
+// WHAT AN ERROR FROM THIS FUNCTION MEANS, and why the distinction is
+// load-bearing. Both durable operations CHANGE THE FILE FIRST and confirm the
+// change second — a directory entry cannot be fsynced before it exists or after
+// it is gone — so a failure of the confirming fsync is NOT "nothing happened".
+// fileutil states the rule for its own half: on ErrReplacedNotSynced "callers
+// running compensating rollbacks must NOT restore prior in-memory state —
+// memory would then contradict the visible file, and a restart would load the
+// 'rolled back' content anyway". Reporting such a failure as an error here
+// would make setCDREnabledRuntime keep the OLD flag against a disk that already
+// holds the new state, and apiCDRConfigToggle answer 500 before auditing — the
+// in-memory/on-disk divergence this change exists to remove, reintroduced on
+// the failure branch. So a LANDED-but-unconfirmed change reports success and
+// logs the unconfirmed durability; only a change that did NOT land is an error.
+// On the enable path the operator also has the storage row and its alert,
+// because the chokepoint's failure observer has already fired.
 func setCDRRuntimeEnabled(on bool) error {
+	dir := filepath.Dir(cdrRuntimeEnabledPath)
 	if !on {
-		if err := os.Remove(cdrRuntimeEnabledPath); err != nil && !os.IsNotExist(err) {
+		switch err := os.Remove(cdrRuntimeEnabledPath); {
+		case err == nil:
+			// The unlink is in the page cache like any other metadata
+			// change; without this fsync a crash can bring the sentinel
+			// back and re-enable a control the operator turned off.
+			noteCDRSentinelSync(cdrSentinelSyncDir(dir), "removed")
+		case os.IsNotExist(err):
+			// THIS call unlinked nothing, but an earlier call in this boot
+			// may have unlinked without confirming its fsync — the operator
+			// is told to retry such a toggle, and a retry must be able to
+			// confirm it. Syncing an unchanged directory is harmless and
+			// admin-rate; a directory that is not there cannot hold a
+			// sentinel, which is the state being asked for.
+			if serr := cdrSentinelSyncDir(dir); serr != nil && !os.IsNotExist(serr) {
+				noteCDRSentinelSync(serr, "already absent")
+			}
+		default:
 			return fmt.Errorf("cdr toggle: remove sentinel: %w", err)
 		}
 		return nil
 	}
 	// Ensure parent dir exists (matches the 0700 perms we use for
 	// other CDR state).  Empty file — presence is the signal.
-	if dir := filepath.Dir(cdrRuntimeEnabledPath); dir != "" && dir != "." {
+	if dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return fmt.Errorf("cdr toggle: mkdir: %w", err)
 		}
 	}
-	if err := os.WriteFile(cdrRuntimeEnabledPath, nil, 0o600); err != nil {
+	if err := cdrSentinelAtomicWrite(cdrRuntimeEnabledPath, nil, 0o600); err != nil {
+		if errors.Is(err, fileutil.ErrReplacedNotSynced) {
+			// The rename already put the sentinel at the path: every reader
+			// sees CDR enabled and so will the next boot. Rolling the
+			// in-memory flag back would contradict the visible file.
+			noteCDRSentinelSync(err, "created")
+			return nil
+		}
 		return fmt.Errorf("cdr toggle: write sentinel: %w", err)
 	}
 	return nil
+}
+
+// noteCDRSentinelSync logs a durable-sentinel change whose fsync did not
+// confirm. state names what the on-disk sentinel now IS, so the line says which
+// posture is unconfirmed rather than which operation was attempted. A nil err
+// is the ordinary confirmed case and logs nothing.
+func noteCDRSentinelSync(err error, state string) {
+	if err == nil {
+		return
+	}
+	logger.Printf("CDR: the runtime-enable sentinel is %s, visible to every reader, but its directory fsync did not confirm, so survival across an immediate crash is not guaranteed: %q",
+		state, sanitizeLog(err.Error()))
 }
 
 // setCDREnabledRuntime flips the in-memory cfg.Enabled AND the

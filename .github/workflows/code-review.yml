@@ -1,13 +1,15 @@
 ## ─────────────────────────────────────────────────────────────────────────────
 ## Culvert — Automated Code Review Checks
 ## ─────────────────────────────────────────────────────────────────────────────
-## Runs on every Pull Request.  Provides inline review comments via reviewdog
-## so developers see findings directly in the PR diff — not just in CI logs.
+## Runs on every Pull Request. ADVISORY ONLY: PR-size and commit-message
+## warnings; nothing here blocks a merge.
 ##
-## ADVISORY ONLY (retirement step 7): blocking lint lives in the Fast PR
-## Gate (--new-from-rev). This workflow exists for the inline-comment DX;
-## reviewdog also cannot post comments on fork PRs (read-only token), so it
-## must not be a hard gate.
+## Lint is not here. It used to be: a second, full-tree golangci-lint run
+## through reviewdog, for inline comments on the diff. The blocking lint is the
+## Fast PR Gate's --new-from-rev run, which now annotates each finding on the
+## diff from that one analysis, so the advisory re-run was retired
+## (roadmap/CI-REDESIGN.md §22). It cost ~7 runner-minutes per push, with an
+## unpinned golangci-lint, during account-wide runner saturation.
 ## ─────────────────────────────────────────────────────────────────────────────
 
 name: Code Review
@@ -30,38 +32,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # ─── 1. golangci-lint (comprehensive linter with inline PR comments) ────────
-  lint:
-    name: "Lint · golangci-lint"
-    timeout-minutes: 15
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write   # needed for reviewdog inline comments
-      checks: write
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: ./.github/actions/setup-go-cache
-
-      - name: golangci-lint + reviewdog
-        uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          reporter: github-pr-review          # inline comments on the diff
-          # 12m, inside the job's timeout-minutes: 15. This workflow runs only on
-          # pull_request, so its golangci cache is scoped to each PR ref and every
-          # PR's first run is cold; a cold full-tree run overruns 5m and the
-          # timeout fails the job even with fail_on_error: false.
-          golangci_lint_flags: >-
-            --config=.golangci.yml
-            --timeout=12m
-          filter_mode: diff_context
-          # Advisory: the blocking lint verdict is the Fast PR Gate's
-          # --new-from-rev run. fail_on_error:true here would also hard-fail
-          # fork PRs, where the read-only token can't post review comments.
-          fail_on_error: false
+  # ─── 1. golangci-lint — RETIRED (roadmap/CI-REDESIGN.md §22) ──────────────
+  # Superseded by the Fast PR Gate's lint job: the same diff, the blocking
+  # verdict, a pinned golangci-lint, and inline annotations from one analysis.
 
   # ─── 2. PR size gate ───────────────────────────────────────────────────────
   pr-size:
@@ -145,7 +118,7 @@ jobs:
     name: "✅ Code Review — Complete"
     timeout-minutes: 5
     runs-on: ubuntu-latest
-    needs: [lint, pr-size]
+    needs: [pr-size]
     if: always()
     steps:
       - name: Summarise results
@@ -154,8 +127,8 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Check | Result |" >> $GITHUB_STEP_SUMMARY
           echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| golangci-lint | ${{ needs.lint.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| PR size       | ${{ needs.pr-size.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Coverage delta and build verification moved to the Fast PR Gate" >> $GITHUB_STEP_SUMMARY
-          echo "(roadmap/CI-REDESIGN.md, retirement step 7)." >> $GITHUB_STEP_SUMMARY
+          echo "(roadmap/CI-REDESIGN.md, retirement step 7). Lint moved there too:" >> $GITHUB_STEP_SUMMARY
+          echo "its findings are annotated on the diff (CI-REDESIGN §22)." >> $GITHUB_STEP_SUMMARY

@@ -218,10 +218,10 @@ func TestClusterStoreGenerations_RenewCertIsMarked(t *testing.T) {
 	globalClusterStore = cs
 
 	raw, _ := json.Marshal(map[string]string{"node_id": "dp-1", "csr": string(newTestCSR(t, "dp-1"))})
-	if _, err := (&controlPlaneServer{}).RenewCert(context.Background(), raw); err != nil {
-		t.Fatal(err)
+	if _, err := (&controlPlaneServer{}).RenewCert(context.Background(), raw); err == nil {
+		t.Fatal("a renewal whose save failed was issued (CHAOS-131)")
 	}
 	if !tr.IsAhead(broken) {
-		t.Fatal("a renewed certificate whose save failed is not ahead")
+		t.Fatal("a renewal whose save failed is not ahead")
 	}
 }

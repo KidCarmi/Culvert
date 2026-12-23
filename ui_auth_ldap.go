@@ -103,6 +103,11 @@ func apiIdPLegacyLDAPImport(w http.ResponseWriter, r *http.Request) {
 	if !requireRole(w, r, RoleAdmin) {
 		return
 	}
+	// The import creates an IdP profile, which the control plane owns on a
+	// managed data plane (as POST /api/idp does): refuse before any change.
+	if refuseManagedDataPlaneWrite(w, idpProfilesManagedSubject) {
+		return
+	}
 	c := legacyLDAPYAMLConfig()
 	if c == nil {
 		http.Error(w, "no legacy YAML ldap configuration is present", http.StatusNotFound)

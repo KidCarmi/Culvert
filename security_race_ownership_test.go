@@ -611,7 +611,7 @@ func workflowFiles(t *testing.T) []string {
 // ROOT-MODULE race suite.
 //
 // Since stage 5B that owner is qa-gate.yml's `qa-race`, which runs the suite
-// through the reusable qa-race-shards.yml (4 root shards of one `go test -c
+// through the reusable qa-race-shards.yml (the root shards of one `go test -c
 // -race -cover` binary + every other package), so it is recognised by its
 // `uses:` rather than by a `go test -race ./...` step. The wall therefore
 // counts BOTH shapes: any job that still runs a whole-module `go test -race

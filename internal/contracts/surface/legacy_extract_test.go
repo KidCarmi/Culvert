@@ -340,11 +340,11 @@ function bind(el, v) {
 }
 
 // The real static/index.html, read by the real extractor: the page parses
-// with no issue and no hidden call; the CDR Audit tab's GET /api/requests
-// (RC4, design §3) is extracted (the checker reports it as an unregistered
-// route: a negative control from real data); the IP-filter save sends the
-// ipFilterMode key; and the maintenance-agent editor's controls carry their
-// capabilities' bindings.
+// with no issue and no hidden call; the CDR Audit tab's request-log read
+// (GET /api/logs with a status filter, which replaced the unrouted
+// GET /api/requests of RC4, design §3) is extracted with its query; the
+// IP-filter save sends the ipFilterMode key; and the maintenance-agent
+// editor's controls carry their capabilities' bindings.
 func TestLegacyExtract_RealPage(t *testing.T) {
 	rows := strings.Split(strings.TrimSpace(runLegacyRepo(t, "../../..")), "\n")
 	if n := len(rowsOf(rows, "legacy-issue")) + len(rowsOf(rows, "legacy-hidden")); n != 0 {
@@ -354,7 +354,7 @@ func TestLegacyExtract_RealPage(t *testing.T) {
 		t.Fatalf("only %d calls extracted from the real page", n)
 	}
 	for _, want := range []string{
-		"\tGET\t/api/requests?limit=200\tapi\t",
+		"\tGET\t/api/logs?status={…}&limit=200\tapi\t",
 		"\tPOST\t/api/security\tapi\tipFilterMode",
 		"\tPUT\t/api/maintenance-agent/policy\tapiFetch\tconfirm,expected_revision,set,unset",
 		"\t\tmaint.recovery.reconcile_on_startup\tsetAttribute",

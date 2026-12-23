@@ -19,9 +19,12 @@ import (
 )
 
 // newAuthTestConfig builds an isolated Config with a local bcrypt account, so
-// no test touches the process-wide `cfg` singleton.
+// no test touches the process-wide `cfg` singleton. These tests' contract is
+// the cost of a comparison (the governor bounds it; RISK-008 equalises it), so
+// they hash and compare at production cost, not the test binary's MinCost.
 func newAuthTestConfig(t *testing.T, user, pass string) *Config {
 	t.Helper()
+	withProductionBcryptCost(t)
 	c := &Config{cache: authCacheStore{entries: map[string]*authCacheEntry{}}}
 	if err := c.SetAuth(user, pass); err != nil {
 		t.Fatalf("SetAuth: %v", err)

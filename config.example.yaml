@@ -6,11 +6,20 @@
 # listed here.
 # Settings saved from the admin UI (admin_settings.json in the data dir) are re-applied at boot after
 # this file and the CLI. For most keys only a NON-EMPTY saved value wins: a value cleared in the UI is
-# replaced again by the one set here or on the CLI after a restart (a syslog or OTLP exporter the UI
-# disabled resumes, so remove it here too), and a saved syslog target that cannot connect at boot
-# leaves the earlier one active. Some keys are saved with an explicit marker and are authoritative
-# instead (e.g. trusted_proxy_cidrs: a list saved in the UI, including an EMPTY one, replaces the
-# value here and on the CLI on every boot).
+# replaced again by the one set here or on the CLI after a restart (a syslog exporter the UI disabled
+# resumes, so remove it here too), and a saved syslog target that cannot connect at boot leaves the
+# earlier one active. Some keys are saved with an explicit *_saved marker and are authoritative
+# instead: a value saved for them in the UI, including an EMPTY, zero or OFF one, replaces the value
+# here and on the CLI on every boot. They are proxy.trusted_proxy_cidrs, security.rate_limit_rpm,
+# security.ip_filter_mode + ip_list, security.max_conns_per_ip, proxy.base_url +
+# trust_forwarded_headers (one marker), ui_sans, ui_allow_ips, otlp_endpoint and
+# proxy.metrics_token. A marker
+# is written only when THAT setting is saved (its own UI page or API call, or a config rollback,
+# config import or HA promotion that installs it), never by saving something else. Until then the
+# key follows the rule above (trusted_proxy_cidrs: this file and the CLI), so on a default install a
+# value added here later still takes effect after an unrelated UI save. Once marked,
+# security.rate_limit_rpm and security.ip_filter_mode are also NOT applied by a SIGHUP reload
+# (logged), so a reload and a restart agree; edit them in the UI or remove the marker.
 #
 # Usage:
 #   ./culvert -config config.yaml
@@ -41,7 +50,7 @@ proxy:
   trusted_proxy_cidrs: []  # Reverse-proxy IPs/CIDRs whose X-Forwarded-For is trusted for the admin-UI client IP (login lockout, admin-API rate limit, admin-IP allowlist, audit). Empty = always use the direct peer (spoofing-safe). Set when the admin UI is fronted by an L7 proxy (RISK-019). MERGED with -trusted-proxy-cidrs (the CLI cannot remove an entry listed here); a list saved in the admin UI, even an empty one, replaces both at boot.
   geoip_db: "/app/GeoLite2-Country.mmdb"  # GeoIP database (db-ip.com CC BY 4.0)
   idp_profiles_file: "/data/idp_profiles.json" # JSON file persisting IdP profiles (OIDC/SAML SSO). Empty = in-memory only — profiles are LOST on restart. CLI -idp-profiles-file overrides.
-  url_categories_file: "" # JSON file for dynamic URL categories
+  url_categories_file: "" # JSON file for admin-managed URL categories. Empty = <data-dir>/categories.json (backed up)
   fileprofiles_file: ""   # JSON file for file extension profiles
 
   # SSL inspection bypass
@@ -199,6 +208,10 @@ upstream:
 
 # ── Header Rewrite Rules ──────────────────────────────────────────────────
 
+# These rules seed the rewrite list. The first admin settings save made while rules are live (any
+# save, not only a rewrite edit) records them in admin_settings.json (rewrite_rules_saved). From then
+# on that list is authoritative: start-up restores it over this section and a SIGHUP reload does NOT
+# apply this section (logged). Edit the rules in the admin UI.
 rewrite: []
   # - host: "api.example.com"     # Glob match (empty = all hosts)
   #   req_set:                     # Set/overwrite request headers
