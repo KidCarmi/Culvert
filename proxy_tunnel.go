@@ -96,7 +96,7 @@ func dialWebSocketUpstream(w http.ResponseWriter, r *http.Request) (net.Conn, bo
 		host += ":80"
 	}
 	if err := isPrivateHostBounded(r.Context(), host); err != nil {
-		logger.Printf("WS SSRF block %q: %v", sanitizeLog(host), err)
+		logger.Printf("WS SSRF block %q: %v", logDestHost(host), logDestErr(err, host))
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return nil, false
 	}
@@ -105,7 +105,7 @@ func dialWebSocketUpstream(w http.ResponseWriter, r *http.Request) (net.Conn, bo
 	// the DNS-layer guard; this is the connect-layer guard — defense in depth.
 	destConn, err := ssrfSafeDialContext(r.Context(), "tcp", host)
 	if err != nil {
-		logger.Printf("WS dial error %q: %v", sanitizeLog(host), err)
+		logger.Printf("WS dial error %q: %v", logDestHost(host), logDestErr(err, host))
 		if isDNSError(err) {
 			fireDNSFailureAlert(host, err)
 		}
@@ -223,7 +223,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, match *PolicyMatch,
 	// forward paths (prepareWebSocketForward).
 	prepareWebSocketForward(r)
 	if err := r.Write(destConn); err != nil {
-		logger.Printf("WS write error %q: %v", sanitizeLog(host), err)
+		logger.Printf("WS write error %q: %v", logDestHost(host), logDestErr(err, host))
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return
 	}
@@ -232,7 +232,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, match *PolicyMatch,
 	br := bufio.NewReader(destConn)
 	resp, err := http.ReadResponse(br, r)
 	if err != nil {
-		logger.Printf("WS upstream response error %q: %v", sanitizeLog(host), err)
+		logger.Printf("WS upstream response error %q: %v", logDestHost(host), logDestErr(err, host))
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return
 	}
@@ -246,7 +246,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, match *PolicyMatch,
 	// connection, bypassing the HTTP-level policy and scanning that plain
 	// requests are subject to. The SSL-inspected path already gates on this.
 	if resp.StatusCode != http.StatusSwitchingProtocols {
-		logger.Printf("WS: upstream declined upgrade for %q (status %d)", sanitizeLog(host), resp.StatusCode)
+		logger.Printf("WS: upstream declined upgrade for %q (status %d)", logDestHost(host), resp.StatusCode)
 		relayDeclinedUpgrade(w, r, resp, match, id)
 		// Close the connection BEFORE the deferred resp.Body.Close(): on a
 		// keep-alive answer that Close drains the unread body, so a blocked
@@ -285,7 +285,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, match *PolicyMatch,
 		return
 	}
 
-	logger.Printf("WS: tunnel established %q", sanitizeLog(host))
+	logger.Printf("WS: tunnel established %q", logDestHost(host))
 	// CHAOS-57: a WebSocket is a hijacked conn, so net/http's Shutdown stops
 	// tracking it — before this, SIGTERM severed live WS sessions with zero grace
 	// while a CONNECT tunnel beside them got 15 s, and the per-connection byte
@@ -389,7 +389,7 @@ func adoptHijackedInspectLeg(rawClient net.Conn, clientBuf *bufio.ReadWriter) *b
 // the gateway to stop inspecting the host on the next connection.
 func recordInspectClientHelloFailure(err error, leg, hostOnly string, dec sslResolution, match *PolicyMatch, id ProxyIdentity) {
 	recordDecryptFailureEntry(clientInspectFailureOutcome(err, hostOnly, dec, match), id, hostOnly, match, decRedactHosts())
-	logger.Printf("SSL_INSPECT%s client-hello peek %q: %v", leg, sanitizeLog(hostOnly), err)
+	logger.Printf("SSL_INSPECT%s client-hello peek %q: %v", leg, logDestHost(hostOnly), logDestErr(err, hostOnly))
 }
 
 // armInspectSetupDeadline arms the sslInspectSetupTimeout window on one leg of an
@@ -748,7 +748,7 @@ func applyUpstreamProxy() {
 // ADR-0011 decryption outcome for the close record (nil ⇒ no dec block).
 func handleTunnelBypass(w http.ResponseWriter, r *http.Request, match *PolicyMatch, id ProxyIdentity, bypassReason string, dec *DecryptionOutcome) {
 	if err := isPrivateHostBounded(r.Context(), r.Host); err != nil {
-		logger.Printf("CONNECT SSRF block %q: %v", sanitizeLog(r.Host), err)
+		logger.Printf("CONNECT SSRF block %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
@@ -756,7 +756,7 @@ func handleTunnelBypass(w http.ResponseWriter, r *http.Request, match *PolicyMat
 	// flipped the target to a private IP between isPrivateHost and here.
 	destConn, err := (&net.Dialer{Timeout: 10 * time.Second, Control: ssrfControl}).DialContext(r.Context(), "tcp", r.Host)
 	if err != nil {
-		logger.Printf("tunnel dial error %q: %v", sanitizeLog(r.Host), err)
+		logger.Printf("tunnel dial error %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 		if isDNSError(err) {
 			fireDNSFailureAlert(r.Host, err)
 		}
@@ -786,7 +786,7 @@ func handleTunnelBypass(w http.ResponseWriter, r *http.Request, match *PolicyMat
 	defer clientConn.Close()
 
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
-		logger.Printf("CONNECT 200 write error %q: %v", sanitizeLog(r.Host), err)
+		logger.Printf("CONNECT 200 write error %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 		return
 	}
 
@@ -806,7 +806,7 @@ func handleTunnelBypass(w http.ResponseWriter, r *http.Request, match *PolicyMat
 			flushed, err := io.CopyN(destConn, clientBuf.Reader, int64(n))
 			toDest += flushed
 			if err != nil {
-				logger.Printf("CONNECT prebuffer flush error %q: %v", sanitizeLog(r.Host), err)
+				logger.Printf("CONNECT prebuffer flush error %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 				return
 			}
 		}
@@ -918,7 +918,7 @@ func rotateMITMTicketKeys() {
 // logged per tunnel so every unverified connection remains auditable.
 func upstreamInspectTLSConfig(hostOnly string, tlsSkipVerify bool) *tls.Config {
 	if tlsSkipVerify {
-		logWarnf("SSLInspect: skipping upstream cert verify for %q (tlsSkipVerify rule)", sanitizeLog(hostOnly))
+		logWarnf("SSLInspect: skipping upstream cert verify for %q (tlsSkipVerify rule)", logDestHost(hostOnly))
 		return &tls.Config{
 			ServerName:         hostOnly,
 			MinVersion:         tls.VersionTLS12,
@@ -956,7 +956,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 
 	// 1. Connect to the upstream server over plain TCP.
 	if err := isPrivateHostBounded(r.Context(), targetHost); err != nil {
-		logger.Printf("inspect SSRF block %q: %v", sanitizeLog(targetHost), err)
+		logger.Printf("inspect SSRF block %q: %v", logDestHost(targetHost), logDestErr(err, targetHost))
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
@@ -964,7 +964,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 	// flipped the target to a private IP between isPrivateHost and here.
 	rawUpstream, err := (&net.Dialer{Timeout: 10 * time.Second, Control: ssrfControl}).DialContext(r.Context(), "tcp", targetHost)
 	if err != nil {
-		logger.Printf("inspect dial error %q: %v", sanitizeLog(targetHost), err)
+		logger.Printf("inspect dial error %q: %v", logDestHost(targetHost), logDestErr(err, targetHost))
 		if isDNSError(err) {
 			fireDNSFailureAlert(targetHost, err)
 		}
@@ -1048,7 +1048,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 		upstreamTLS.Close() //nolint:errcheck // best-effort cleanup before the bypass re-dial
 		recordAutoExclude(match, hostOnly, autoExReasonClientCert, id)
 		recordAutoExcludeRescue(match, hostOnly, autoExReasonClientCert, id)
-		logger.Printf("SSL_AUTOEXCLUDE_RESCUE %q: origin requires a client certificate (handshake failed) — failing open to bypass", sanitizeLog(targetHost))
+		logger.Printf("SSL_AUTOEXCLUDE_RESCUE %q: origin requires a client certificate (handshake failed) — failing open to bypass", logDestHost(targetHost))
 		rescueDec := &DecryptionOutcome{
 			Outcome:        decryptobs.OutcomeRescued,
 			DecisionSource: decryptobs.DecisionAutoexcludeRescue,
@@ -1081,7 +1081,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 		// structurally, before this branch).
 		learned, _ := maybeFailOpenOrigin(hostOnly, match, id, herr)
 		recordDecryptFailureEntry(withLearn(originInspectFailureOutcome(herr, hostOnly, dec, match), learned, dec.ScopeID), id, hostOnly, match, decRedactHosts()) // ADR-0011 failure taxonomy + feed row (learner fields when this session fed the cache)
-		logger.Printf("upstream TLS handshake error %q: %v%s", sanitizeLog(targetHost), herr, mintlsHint(match))
+		logger.Printf("upstream TLS handshake error %q: %v%s", logDestHost(targetHost), logDestErr(herr, targetHost), mintlsHint(match))
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return
 	}
@@ -1157,7 +1157,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 		upstreamTLS.Close()                                                                                                                                       //nolint:errcheck // best-effort cleanup on handshake failure
 		learned := maybeFailOpenClient(hostOnly, match, id, err)                                                                                                  // learn a pinning rejection (learn-only; next session self-heals)
 		recordDecryptFailureEntry(withLearn(clientInspectFailureOutcome(err, hostOnly, dec, match), learned, dec.ScopeID), id, hostOnly, match, decRedactHosts()) // ADR-0011 failure taxonomy + feed row (learner fields when this session fed the cache)
-		logger.Printf("SSL_INSPECT client TLS handshake error for %q: %v", sanitizeLog(hostOnly), err)
+		logger.Printf("SSL_INSPECT client TLS handshake error for %q: %v", logDestHost(hostOnly), logDestErr(err, hostOnly))
 		return
 	}
 
@@ -1168,7 +1168,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 	// response delivery 30 s after setup.
 	clearInspectSetupDeadline(rawClient, rawUpstream)
 
-	logger.Printf("SSLInspect: tunnel %q", sanitizeLog(targetHost))
+	logger.Printf("SSLInspect: tunnel %q", logDestHost(targetHost))
 	// CHAOS-57: this tunnel was already counted, but held by no registry — so the
 	// drain waited on it and had no way to end the wait. Registering both legs gives
 	// it the deadline backstop the inspected-H2 path has had since PR3d.
@@ -1627,7 +1627,7 @@ func inspectURLThreatBlocked(ex *inspectExchange) bool {
 	}
 	atomic.AddInt64(&statBlocked, 1)
 	recordInspectBlock(ex.id, "THREAT_BLOCKED", result.Source, result.Reason, ex.host, path, ex.match, ex.dec)
-	logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", sanitizeLog(ex.clientIP), sanitizeLog(ex.host), sanitizeLog(result.Reason))
+	logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", sanitizeLog(ex.clientIP), logDestHost(ex.host), sanitizeLog(result.Reason))
 	ex.responder.blockBeforeResponse("text/plain; charset=utf-8", "Blocked by threat intelligence\r\n")
 	return true
 }
@@ -1701,7 +1701,10 @@ func inspectFileBlocked(br blockResponder, req *http.Request, resp *http.Respons
 // value at the call site before reaching here, and BlockMessage derives the 403
 // body from ext and source only — so no client-visible byte depends on urlPath.
 func emitFileBlock(br blockResponder, hostOnly, urlPath, ext, source string) {
-	fileblock.LogBlock(hostOnly, boundRetainedPath(urlPath), ext, source)
+	// fileblock cannot read the posture (internal owner), so the destination is
+	// put in its process-log form here, before it crosses the boundary.
+	logHost := logDestHost(hostOnly)
+	fileblock.LogBlock(logHost, logDestText(boundRetainedPath(urlPath), hostOnly), ext, source)
 	br.blockBeforeResponse("text/plain; charset=utf-8", fileblock.BlockMessage(ext, source))
 }
 
@@ -1815,7 +1818,7 @@ func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponde
 	})
 	if readErr != nil {
 		origBody.Close()
-		logger.Printf("SSL_INSPECT: body read error for %q: %v", sanitizeLog(hostOnly), readErr)
+		logger.Printf("SSL_INSPECT: body read error for %q: %v", logDestHost(hostOnly), logDestErr(readErr, hostOnly))
 		return scanReadError
 	}
 	// 1.1 fix: decompress gzip/deflate bodies before scanning so ClamAV/YARA
@@ -1981,7 +1984,7 @@ func refuseNonTLSInspectClient(clientLeg, upstreamLeg net.Conn, firstByte byte, 
 	logLabel := strings.ReplaceAll(pathLabel, "\n", "_")
 	logByte := strings.ReplaceAll(fmt.Sprintf("0x%02x", firstByte), "\n", "_")
 	logger.Printf("SSL_INSPECT%s refused a non-TLS client for %q (first byte=%s, proto=%s): an inspect rule requires TLS",
-		logLabel, sanitizeLog(hostOnly), logByte, sanitizeLog(proto))
+		logLabel, logDestHost(hostOnly), logByte, sanitizeLog(proto))
 }
 
 func copyHeaders(dst, src http.Header) {

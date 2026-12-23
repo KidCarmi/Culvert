@@ -59,6 +59,17 @@ host/URI, **everywhere that record is written**:
   (ADR-0011)
 - the in-memory `top_hosts` ranking
 
+Two sinks sit outside that record and apply the same posture where they
+format the destination:
+
+- the **process log** (`POLICY_*`, `BLOCKED`, `THREAT_BLOCKED`,
+  `FILE_BLOCKED`, `AUTH_*`, `SSL_*`, `CDR_*`, `SOCKS5 …` and the dial/TLS
+  error lines of the proxy paths) carries the same token in place of the
+  host, and the host is scrubbed from the error text and request path
+  logged beside it
+- the **OTLP span** exported per proxied request carries the token in its
+  `http.host` attribute
+
 This is a **logging/observability privacy control**, not a traffic-decision
 control: it never changes policy evaluation, routing, or what is
 inspected/blocked — only what destination value is *recorded*. Turning it on
@@ -219,6 +230,12 @@ that node.
 - **Not retroactive.** Toggling the posture, or rotating the key, only
   affects records written from that point forward.
 - **Node-local only** — see [§6](#6-cluster-behavior-cpdp).
+- **Resolved addresses in process-log error text.** A dial error names the
+  address the destination resolved to (`dial tcp 203.0.113.7:443: connection
+  refused`). The destination *name* is scrubbed from that text; the resolved
+  address is not.
+- **Client IP and identity are not covered** in any sink, including the
+  process log (`identity=`) and the OTLP span (`net.peer.ip`) — see §1.
 - **A residual path-echo case.** `redactDestinationURI` scrubs the
   destination host from the request path in both its exact logged form and
   its port-stripped form, but an IPv6-literal destination echoed in the path
