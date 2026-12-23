@@ -25,14 +25,16 @@ claims that Culvert is compliant with any licence or regulation.
 | 1. Fast | Registry soundness, undeclared modules, undeclared hosts and images, expired exceptions, policy weakening | `go test ./internal/compliance/` (part of the ordinary suite, so the Fast PR Gate runs it; files only, no network) |
 | 2. Deep | Licence text of the exact version of every required module against its declaration | `go run ./cmd/compliancecheck licenses` (needs the module cache) |
 | 2. Artifact | A built binary links only declared, allowed modules; the notices cover exactly what it links | `compliancecheck binary <file>`, `compliancecheck verify-notices` |
-| 3. Release | A profile is refused until every supplier use it covers is approved or has a verified not-applicable determination; the artifact digest is the released one | `compliancecheck release -profile <id> -artifact file=sha256` |
+| 3a. Preliminary eligibility | A profile is refused until every supplier use it covers is approved or has a verified not-applicable determination. Reads the registry only; authorizes no artifact | `compliancecheck release -profile <id>` |
+| 3b. Final, artifact-bound verdict | One Go binary: its digest against the build evidence, its linked modules, its notices, its source obligations and the profile's supplier approvals, bound to the registry content and the commit | `compliancecheck approve ... -o verdict.json`, then `compliancecheck verify-verdict` wherever the file is about to be distributed |
 | 4. Distribution | An image's or appliance guest's package inventory matches the declared one | `compliancecheck packages -declared <file> -actual <file>` |
 
 The container image is checked at the artifact level in the Deep PR Gate:
 `.github/scripts/image-compliance.sh` reads the image that run built and
 refuses it unless it carries the notices of the binaries inside it and only
 the packages `packages/container.txt` declares. The other level 2 to 4
-commands are not yet workflow steps (see `DASHBOARD.md`). A passing level 1
+commands, apart from the release job's verdict step described below, are not
+yet workflow steps (see `DASHBOARD.md`). A passing level 1
 says nothing about an artifact.
 
 ## When the gate fails your change
@@ -86,6 +88,41 @@ says nothing about an artifact.
   a reviewer sees.
 - A finding is `VERIFIED_CLOSED` only with the closing pull request and
   independent closure evidence.
+
+## The final verdict
+
+`release` answers a planning question: could this profile be released at all.
+It names no file, so it can never authorize one.
+
+`approve` answers for one file. The verdict it writes records the file's own
+SHA-256 (computed, never taken from the caller), the digest of every `.yaml`
+in this directory (the policy revision), the commit, and six checks:
+
+| Check | Fails when |
+|---|---|
+| `artifact-digest` | the file is not the one the build recorded |
+| `source-revision` | no full commit id is given, the binary is stamped with another commit, or it was built from uncommitted changes |
+| `inventory` | the registry is invalid, or the binary links an undeclared or disallowed module |
+| `notices` | the notices do not cover every module the binary links |
+| `source-obligations` | a modified module has no note saying where its source is offered, or a local copy is not marked modified |
+| `supplier-approval` | a supplier use the profile covers is not approved |
+
+The first five describe the file: `artifact_verified`. All six together are
+`distribution_approved`, and only that authorizes distribution under the
+profile. `approve` always fails on an unverified file; it fails on missing
+supplier approval only with `-require-approval`, and otherwise records it.
+
+`verify-verdict -verdict v.json -artifact <file> -profile <id>` recomputes the
+file's digest and the policy revision and refuses a verdict issued for another
+file, another profile or an earlier registry. It recomputes the two summary
+flags from the checks, so editing a flag changes nothing. A commercial channel
+adds `-require-approval`.
+
+The release job (`ci.yml`) issues and signs a verdict for the two linux/amd64
+binaries under `commercial-binary` and will not publish without them. It
+enforces verification and records, but does not enforce, supplier approval:
+that job publishes the open-source release. The other five binaries, the
+container image and the appliance have no verdict yet.
 
 ## Limits
 
