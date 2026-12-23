@@ -1866,11 +1866,23 @@ func inspectEngineStage(req *http.Request, br blockResponder, origBody io.ReadCl
 // written on branches this function takes anyway and decides nothing.
 func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponder, match *PolicyMatch, id ProxyIdentity, hostOnly string, dec *DecryptionBlock, insp *inspectionTrack) scanBodyOutcome {
 	ct := resp.Header.Get("Content-Type")
-	// Tier 3.3/3.4: admin-managed host allowlists short-circuit buffering.
-	hostExcluded := globalScanExclusions.IsHostExcluded(hostOnly)
-	if hostExcluded || !bodyNeedsBuffering(ct) {
-		insp.set(unbufferedInspection(hostExcluded))
+	// Tier 3.3/3.4: admin-managed host allowlists short-circuit buffering —
+	// and, deliberately, the content-shape stage with it.
+	if globalScanExclusions.IsHostExcluded(hostOnly) {
+		insp.set(unbufferedInspection(true))
 		return scanClean
+	}
+	// CHAOS-129: this arm used to `return scanClean` outright, which is how the
+	// two content-shape blocks below (inspectMagicStage) came to be gated on a
+	// scanner they do not use — bodyNeedsBuffering is false for every content
+	// type unless a remote scanner, ClamAV, a loaded YARA rule set or DPI-on-
+	// text is active. They are evaluated over a bounded prefix instead; see
+	// content_shape.go.
+	if !bodyNeedsBuffering(ct) {
+		// No engine reads this body; the bounded shape check below is not a
+		// scan, so a forwarded body is still a skip (F-018).
+		insp.set(unbufferedInspection(false))
+		return inspectContentShape(req, br, resp, match, hostOnly, id, dec)
 	}
 
 	origBody := resp.Body
