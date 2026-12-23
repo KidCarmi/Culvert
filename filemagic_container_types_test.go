@@ -61,7 +61,7 @@ func containerTypeVerdicts(t *testing.T, body []byte, ct string) (plain, inspect
 	iresp := containerTypeResp(body, ct)
 	defer func() { _ = iresp.Body.Close() }()
 	br := &spyResponder{}
-	switch out := scanInspectBody(req, req, iresp, br, nil, ProxyIdentity{ClientIP: "198.51.100.21"}, "files.example.com", nil); out {
+	switch out := scanInspectBody(req, req, iresp, br, nil, ProxyIdentity{ClientIP: "198.51.100.21"}, "files.example.com", nil, nil); out {
 	case scanClean:
 		intact("inspected HTTPS", iresp)
 	case scanBlocked:
