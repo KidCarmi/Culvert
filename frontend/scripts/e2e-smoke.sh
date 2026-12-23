@@ -6,7 +6,7 @@
 #               supported -ui-users-file mechanism (admin, operator, viewer,
 #               and a TOTP-enrolled user with one backup code)
 #   FRESH     (:19091) — fresh appliance (needsSetup=true)
-#   SETUPFAIL (:19092) — ui-users-file parent is a regular FILE, so the
+#   SETUPFAIL (:19092) — ui-users-file parent directory does not exist, so the
 #               credential save fails durably (500 + server-side rollback)
 # then runs the Playwright suites against them.
 set -eu
@@ -87,7 +87,7 @@ echo "e2e-smoke: Sluice daemon ready on 127.0.0.1:$SLUICE_PORT (pin ${SLUICE_FP%
 # bcrypt hashes (hex, cost 10) for the fixture credentials in e2e/fixtures.ts;
 # totp-user carries the base32 secret JBSWY3DPEHPK3PXP and one bcrypt-hashed
 # backup code (RESCUE-CODE-7).
-mkdir -p "$WORK/auth" "$WORK/fresh" "$WORK/failparent"
+mkdir -p "$WORK/auth" "$WORK/fresh"
 cat > "$WORK/auth/ui_users.json" <<'EOF'
 {
   "default_auth_outcome": "Exempt",
@@ -118,9 +118,12 @@ cat > "$WORK/auth/ui_users.json" <<'EOF'
 }
 EOF
 
-# SETUPFAIL: the ui-users-file "directory" is a regular file, so the durable
-# save inside apiSetupComplete fails with ENOTDIR even for root.
-: > "$WORK/failparent/blocker"
+# SETUPFAIL: the ui-users-file directory is never created, so the durable save
+# inside apiSetupComplete fails with ENOENT even for root, while the roster
+# itself reads as affirmatively absent and the setup window opens. A regular
+# file in the directory's place does not work: the roster read then fails with
+# ENOTDIR, which is not proof of absence, and the server holds the setup window
+# closed (CHAOS-139, setup_bootstrap_window.go).
 
 start_instance() {
   # $1=name $2=ui-port $3=proxy-port $4=extra args...
@@ -211,7 +214,7 @@ EOF2
 mkdir -p "$WORK/auth/yara"
 start_instance AUTH "$UI_PORT" "$PROXY_PORT" -ui-users-file "$WORK/auth/ui_users.json" -config "$WORK/auth/config.yaml" -policy "$WORK/auth/policy.json" -yara-rules-dir "$WORK/auth/yara"
 start_instance FRESH "$FRESH_PORT" "$((PROXY_PORT + 1))" -ui-users-file "$WORK/fresh/ui_users.json" -config "$WORK/fresh/config.yaml"
-start_instance FAIL "$FAIL_PORT" "$((PROXY_PORT + 2))" -ui-users-file "$WORK/failparent/blocker/ui_users.json" -config "$WORK/failcfg.yaml"
+start_instance FAIL "$FAIL_PORT" "$((PROXY_PORT + 2))" -ui-users-file "$WORK/failparent-missing/ui_users.json" -config "$WORK/failcfg.yaml"
 start_instance YAMLUP "$YAML_PORT" "$((PROXY_PORT + 3))" -ui-users-file "$WORK/yamlup/ui_users.json" -config "$WORK/yamlup/config.yaml"
 
 wait_ready() {
