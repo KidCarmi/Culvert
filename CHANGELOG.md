@@ -9,6 +9,13 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The Cluster panel's Config Sync Convergence table shows each data
+  plane's restart durability.** A new Restart column reads the
+  `durability_reported`, `last_good_version` and `stores_durable` fields
+  `GET /api/cluster/convergence` already returns: Durable, Would revert to
+  vN, Not durable, or Unknown for a build that does not report them. Display
+  only; the API, `converged` and every enforcement path are unchanged.
+
 - **Diagnostics now warns when CDR has recently skipped oversize documents
   (Product Experience).** A document larger than the per-file cap
   (`cdr.max_file_size_mb`, at most 50 MB, or the Sluice profile's lower
