@@ -9,6 +9,33 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A YARA condition that combines `any of them` / `all of them` with other
+  operands is now evaluated in full.** The rule compiler treated any condition
+  containing either phrase as the bare quantifier and discarded the rest:
+  `any of them and not $benign` fired on content the operator had excluded,
+  and `all of them or $critical` never fired on `$critical` alone. A
+  quantifier is now one operand of the boolean expression; the bare forms
+  (with or without parentheses) keep their fast path. A condition with an
+  operand the engine does not support (`filesize`, `uint16(0)`, `#a`, module
+  calls) is unchanged in behaviour and is now logged at load, because it is not
+  evaluated as written.
+
+- **YARA `fail_closed` now blocks a rule whose negated regex could not be
+  matched.** When a regex string timed out, was skipped at the in-flight cap, or
+  panicked, the on_timeout / on_saturation posture was applied to that one
+  STRING ("hit" under fail_closed) before the rule's condition was evaluated.
+  Under `not` that inverts: for `$a and not $re`, a timed-out `$re` made the rule
+  not fire, so `fail_closed` admitted the body, and `fail_open_with_alert`
+  blocked one it should have admitted. Each posture now assumes its own side's
+  worst case for the RULE: it fires iff, for every value of its fail-open
+  strings, some value of its fail-closed strings makes the condition true. For
+  conditions without `not` (including `any of them` / `all of them`) that is the
+  same result as before, under any mix of postures. A rule with more than 8
+  undetermined strings falls back to a sound three-valued evaluation that fires
+  an undecided rule under `fail_closed`. A contained match panic that
+  `fail_open_with_alert` admits now sends the `yara_degraded` alert that posture
+  promises (reason `match_panic`, at most one per 30 seconds).
+
 - **The CDR → Audit tab lists CDR events again.** The tab in the admin panel
   asked for a route that does not exist (`GET /api/requests`) and showed the
   failure as "No events match the filter yet", so it was empty on every
