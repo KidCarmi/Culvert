@@ -234,21 +234,39 @@ func dpEpochWouldReject(epoch int64) bool {
 // its lease (CurrentEpoch returns 0 when unheld — the zombie shape) or an
 // unfenced CP masquerading as legacy, and both are rejected (Codex review,
 // PR #536).
+//
+// CHAOS-144: every return here also records the fence state for the data
+// plane's own operator surface (dp_config_fence_health.go). Before that, a
+// refusal left NO machine-readable mark anywhere on a DP — pollConfig had
+// already marked the poll healthy on the transport success that delivered the
+// refused payload, and configsnapshot_apply_health.go deliberately excludes
+// the fence from the apply-rejected marker on the grounds that it is "already
+// observable via the HA lease/fencing surface", which is a CP/HA-member
+// surface a data plane is not on. The accept paths clear the fence so the
+// signal is a live state and not a latch.
 func dpObserveEpoch(source string, epoch int64) bool {
 	if epoch <= 0 {
 		if last := dpLastSeenEpoch.Load(); last > 0 {
 			logger.Printf("DataPlane: REJECTED %s carrying no fencing epoch after epoch %d was seen (unfenced or fenced-out control plane)", sanitizeLog(source), last)
+			noteDPConfigFenceRefusal(dpFenceReasonNoEpoch)
 			return false
 		}
+		// Unseeded ratchet, epoch-less message: a pure-legacy cluster, not a
+		// fence. Nothing to clear that was not already clear, but keeping the
+		// accept paths symmetrical is what stops a stale reason string from
+		// outliving the condition it described.
+		clearDPConfigFence()
 		return true
 	}
 	for {
 		last := dpLastSeenEpoch.Load()
 		if epoch < last {
 			logger.Printf("DataPlane: REJECTED %s from a stale control plane (epoch %d < last seen %d)", sanitizeLog(source), epoch, last)
+			noteDPConfigFenceRefusal(dpFenceReasonStaleEpoch)
 			return false
 		}
 		if epoch == last {
+			clearDPConfigFence()
 			return true
 		}
 		if dpLastSeenEpoch.CompareAndSwap(last, epoch) {
@@ -259,6 +277,7 @@ func dpObserveEpoch(source string, epoch int64) bool {
 			// self-consistent deltas indefinitely). Epoch advances are rare
 			// (leadership changes only), so the write is off the hot path.
 			persistDPLastSeenEpoch(epoch)
+			clearDPConfigFence()
 			return true
 		}
 	}

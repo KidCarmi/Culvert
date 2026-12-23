@@ -9,6 +9,30 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A data plane stranded on a demoted control plane no longer reports healthy
+  (CHAOS-144).** A data plane correctly refuses configuration from a control
+  plane whose fencing epoch says it lost leadership — but that refusal left no
+  machine-readable trace anywhere on the node. The CP-poll health flag is
+  cleared on the transport success that *delivers* the refused payload, so a
+  demoted control plane that still answers every poll held it green; and the
+  fence is deliberately excluded from the snapshot-apply marker, on the recorded
+  grounds that it is "already observable via the HA lease/fencing surface" — a
+  control-plane surface a data plane is not on. The result was a node reporting
+  `control plane polling healthy` and `last config snapshot/delta applied
+  successfully`, with a green readiness probe and a green top-level diagnostics
+  verdict, while it sat **permanently** on stale policy and auth: the node does
+  not fail over either, because failover is charged only by a transport error
+  and a control plane that answers polls never charges one. The only artifact
+  was one log line per poll. The data plane now has its own view of the fence,
+  reported as `dp_config_fenced` on `/api/diagnostics` — a warning on the first
+  refusal, escalating to a failure once the fence has been up past the grace
+  window, naming why and what to do — plus `culvert_dp_config_fenced` (alert on
+  this) and `culvert_dp_config_fence_refusals_total` (size the incident with
+  this). Nothing about what is accepted or refused changes, and the signal
+  clears by itself the moment the node reaches the control plane that actually
+  holds the lease. The fence's exclusion from the apply marker stands: this
+  supplies the surface that exclusion always assumed existed.
+
 - **A fenced-out control plane can no longer make a data plane decode the
   snapshot it is about to refuse (CHAOS-142).** The data plane's epoch fence
   reads a field *of the decoded snapshot*, so it could not run until the whole

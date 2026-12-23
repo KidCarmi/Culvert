@@ -8,6 +8,53 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-15 — `CHAOS-144` CLAIMED (placeholder, commit one). Domain: THE DATA
+PLANE'S CONTROL-PLANE HEALTH SURFACE WHEN THE EPOCH FENCE IS THE THING
+REFUSING CONFIG — i.e. a DP stranded on a fenced-out (demoted/zombie) control
+plane. `pollConfig` calls `dpMarkCPPollHealthy()` the moment the GetConfig RPC
+returns bytes (`controlplane_client.go:605`), BEFORE the reply is parsed,
+cap-validated, epoch-fenced or applied, so a zombie CP that answers every poll
+keeps the DP's CP-poll health flag green forever. `fetchAndApply` then refuses
+the payload at `dpObserveEpoch` (`controlplane_client.go:675`) and returns
+WITHOUT `markConfigSnapshotApplyRejected()` — the one rejection point in the
+`received → parsed → validated → fenced → synchronized → applied` chain that
+leaves no machine-readable mark. That exclusion is DELIBERATE and documented
+(`configsnapshot_apply_health.go`), justified by the fence being "already
+observable via the HA lease/fencing surface" — and that premise is FALSE for a
+data plane: the HA lease/fencing surface belongs to the CP/HA members, and
+`dpLastSeenEpoch` reaches no DP surface at all (its only non-test readers are
+the SaaS-feed authority resolver and the delta request body,
+`controlplane_client.go:913`). The result is that a DP refusing every snapshot
+from a demoted CP is INDISTINGUISHABLE FROM A HEALTHY NODE on every surface it
+has: `dp_last_known_good_config` reports "control plane polling healthy"
+(`diagnostics.go:388-413`, keyed on `dpControlPlanePollFailing`),
+`dp_config_snapshot_apply` reports "last config snapshot/delta applied
+successfully" (`diagnostics.go:432-452`, keyed on the marker the fence is
+excluded from), `/ready`'s `cp_poll` row stays ok (`readyz_dp_health.go`), and
+the top-level diagnostics verdict rolls up ok — while the node is permanently
+stuck on stale policy/auth. `checkConfigSnapshotApply`'s OWN doc comment names
+this exact state as the failure mode it was added to catch ("Without this check
+that state reads as a plain 'control plane polling healthy' ok, even though this
+node is silently stuck on stale policy/auth config"), and the fence is the one
+way into it that it cannot see. The DP also never moves off the zombie: failover
+is charged only by a TRANSPORT error (`c.failCount`, `pollConfig`), and a CP that
+answers healthily never charges one, so the condition is permanent rather than
+self-healing. The only artifact is an unbounded, un-rate-limited `logger.Printf`
+per poll from `dpObserveEpoch` (`ha_fencing.go:210,218`). Handed forward
+explicitly by CHAOS-142 (PR #2318) residual 1 ("The DP never moves off a zombie
+CP, and still calls itself healthy… the missing ingredient is recency"), which
+deferred it as "a health-surface and address-selection change, a different owner
+and blast radius from a decode gate". This round takes the HEALTH-SURFACE half
+only — the DP gets a fencing observable WITH RECENCY and a diagnostics row —
+and leaves ADDRESS SELECTION (failing over off a fenced CP) as a recorded
+residual, because changing which CP a DP talks to during a leadership split is a
+posture change deserving its own round. Id claimed in this committed row before
+any code, checked against `origin/main` AND an open-PR sweep: `CHAOS-137` is the
+highest id on `origin/main` at `6a2b9bf`, but ids 138–143 are held by open,
+unmerged pull requests (#2304 /140, #2313 /141, #2318 /142, #2343 /143 and the
+138/139 rounds), so the highest claimed anywhere is 143 and this round took
+144.**
+
 **2026-12-13 — `CHAOS-142` CLAIMED (placeholder, commit one). Domain: THE ORDER
 IN WHICH A DATA PLANE AUTHENTICATES A CONTROL PLANE'S AUTHORITY RELATIVE TO THE
 ORDER IN WHICH IT PAYS FOR THAT CONTROL PLANE'S PAYLOAD.** `dpObserveEpoch`
