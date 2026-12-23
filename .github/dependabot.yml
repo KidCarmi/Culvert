@@ -54,3 +54,9 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    # init, analyze and upload-sarif refuse to run at different versions, so a
+    # PR that moves one of them alone can never pass.
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action/*"

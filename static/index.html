@@ -3548,6 +3548,11 @@ Firefox (all platforms):
         Manage host lists for each URL category. Built-in categories are seeded automatically.
         Categories are matched by hostname suffix (e.g. adding <code>example.com</code> also matches <code>www.example.com</code>).
       </p>
+      <p class="hint" style="margin-bottom:12px">
+        When the community feed is enabled, its category data is the UT1 blacklist collection
+        maintained by Fabrice Prigent, Universit&eacute; Toulouse Capitole (dsi.ut-capitole.fr/blacklists),
+        licensed CC BY-SA 4.0. Culvert downloads it unmodified to this node.
+      </p>
       <div id="urlcat-feed-status" style="display:none;margin-bottom:16px;font-size:.78rem"></div>
 
       <!-- SaaS Signed Category Feed (F3b-4) — runtime status + configuration + admin
@@ -6258,7 +6263,7 @@ const viewMeta = {
   'mcp-decisions':  { title: 'MCP Activity', meta: 'Historical decisions as a story: evaluated to effective action, with an evidence drawer (not re-evaluated)' },
   'mcp-policies':   { title: 'MCP Policies & Simulator', meta: 'Current policy + validate/simulate/compare a candidate (publishes nothing)' },
   'mcp-approvals':  { title: 'MCP Approvals', meta: 'Four-eyes operational approvals — never executes' },
-  'mcp-health':     { title: 'MCP Health & Durability', meta: 'Capability-isolated runtime & PR-8 durability health' },
+  'mcp-health':     { title: 'MCP Health & Durability', meta: 'Capability-isolated runtime & event-durability health' },
   'mcp-management': { title: 'Management MCP Access', meta: 'Fixed read-only tool catalog & access status (no mutation tools)' },
   'mcp-settings':   { title: 'MCP Listener Settings', meta: 'Node-local Gateway/Management config (disabled by default, local_only)' },
   dashboard:    { title: 'Dashboard',     meta: 'Security posture and real-time proxy overview' },
