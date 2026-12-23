@@ -1,0 +1,297 @@
+# Declared license of every Go module a product go.mod requires (policy.yaml
+# module_roots with product: true). Sorted by path. No versions: go.mod and
+# go.sum pin them, and `compliancecheck licenses` re-reads the license text of
+# the exact version in use. `compliancecheck propose` prints entries for
+# modules that have none.
+version: 1
+modules:
+  - path: filippo.io/edwards25519
+    license: BSD-3-Clause
+  - path: github.com/Azure/go-ntlmssp
+    license: MIT
+  - path: github.com/BurntSushi/toml
+    license: MIT
+  - path: github.com/KidCarmi/Sluice
+    license: MIT
+  - path: github.com/ProtonMail/go-crypto
+    license: BSD-3-Clause
+  - path: github.com/andybalholm/brotli
+    license: MIT
+  - path: github.com/asaskevich/govalidator
+    license: MIT
+  - path: github.com/beevik/etree
+    license: BSD-2-Clause
+  - path: github.com/beorn7/perks
+    license: MIT
+  - path: github.com/cenkalti/backoff/v5
+    license: MIT
+  - path: github.com/cespare/xxhash/v2
+    license: MIT
+  - path: github.com/cloudflare/circl
+    license: BSD-3-Clause
+  - path: github.com/coreos/go-semver
+    license: Apache-2.0
+  - path: github.com/coreos/go-systemd/v22
+    license: Apache-2.0
+  - path: github.com/crewjam/saml
+    license: BSD-2-Clause
+    modified: true
+    note: Built from the local fork third_party/saml (root go.mod replace). Changes are listed in third_party/saml/PATCHES.md; the upstream LICENSE is kept unchanged.
+  - path: github.com/cyberphone/json-canonicalization
+    license: Apache-2.0
+  - path: github.com/deckarep/golang-set/v2
+    license: MIT
+  - path: github.com/dgraph-io/badger/v4
+    license: Apache-2.0
+  - path: github.com/dgraph-io/ristretto/v2
+    license: Apache-2.0
+  - path: github.com/digitorus/pkcs7
+    license: MIT
+  - path: github.com/digitorus/timestamp
+    license: BSD-2-Clause
+  - path: github.com/dustin/go-humanize
+    license: MIT
+  - path: github.com/getkin/kin-openapi
+    license: MIT
+  - path: github.com/go-asn1-ber/asn1-ber
+    license: MIT
+  - path: github.com/go-ldap/ldap/v3
+    license: MIT
+  - path: github.com/go-logr/logr
+    license: Apache-2.0
+  - path: github.com/go-logr/stdr
+    license: Apache-2.0
+  - path: github.com/go-openapi/analysis
+    license: Apache-2.0
+  - path: github.com/go-openapi/errors
+    license: Apache-2.0
+  - path: github.com/go-openapi/jsonpointer
+    license: Apache-2.0
+  - path: github.com/go-openapi/jsonreference
+    license: Apache-2.0
+  - path: github.com/go-openapi/loads
+    license: Apache-2.0
+  - path: github.com/go-openapi/runtime
+    license: Apache-2.0
+  - path: github.com/go-openapi/runtime/server-middleware
+    license: Apache-2.0
+  - path: github.com/go-openapi/spec
+    license: Apache-2.0
+  - path: github.com/go-openapi/strfmt
+    license: Apache-2.0
+  - path: github.com/go-openapi/swag/conv
+    license: Apache-2.0
+  - path: github.com/go-openapi/swag/fileutils
+    license: Apache-2.0
+  - path: github.com/go-openapi/swag/jsonutils
+    license: Apache-2.0
+  - path: github.com/go-openapi/swag/loading
+    license: Apache-2.0
+  - path: github.com/go-openapi/swag/mangling
+    license: Apache-2.0
+  - path: github.com/go-openapi/swag/pools
+    license: Apache-2.0
+  - path: github.com/go-openapi/swag/stringutils
+    license: Apache-2.0
+  - path: github.com/go-openapi/swag/typeutils
+    license: Apache-2.0
+  - path: github.com/go-openapi/swag/yamlutils
+    license: Apache-2.0
+  - path: github.com/go-openapi/validate
+    license: Apache-2.0
+  - path: github.com/go-stack/stack
+    license: MIT
+  - path: github.com/go-viper/mapstructure/v2
+    license: MIT
+  - path: github.com/goccy/go-yaml
+    license: MIT
+  - path: github.com/golang-jwt/jwt/v4
+    license: MIT
+  - path: github.com/golang-jwt/jwt/v5
+    license: MIT
+  - path: github.com/golang/protobuf
+    license: BSD-3-Clause
+  - path: github.com/google/certificate-transparency-go
+    license: Apache-2.0
+  - path: github.com/google/flatbuffers
+    license: Apache-2.0
+  - path: github.com/google/go-cmp
+    license: BSD-3-Clause
+  - path: github.com/google/go-containerregistry
+    license: Apache-2.0
+  - path: github.com/google/uuid
+    license: BSD-3-Clause
+  - path: github.com/gorilla/websocket
+    license: BSD-2-Clause
+  - path: github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus
+    license: Apache-2.0
+  - path: github.com/grpc-ecosystem/go-grpc-middleware/v2
+    license: Apache-2.0
+  - path: github.com/grpc-ecosystem/grpc-gateway/v2
+    license: BSD-3-Clause
+  - path: github.com/in-toto/attestation
+    license: Apache-2.0
+  - path: github.com/in-toto/in-toto-golang
+    license: Apache-2.0
+  - path: github.com/inconshreveable/mousetrap
+    license: Apache-2.0
+  - path: github.com/jedisct1/go-minisign
+    license: MIT
+  - path: github.com/jonboulle/clockwork
+    license: Apache-2.0
+  - path: github.com/klauspost/compress
+    license: Apache-2.0 AND BSD-3-Clause AND MIT
+    note: Bundles BSD-3-Clause (Go authors, snappy) and MIT (zstd internals) code; all three texts are in its LICENSE file.
+  - path: github.com/mattermost/xml-roundtrip-validator
+    license: Apache-2.0
+  - path: github.com/munnerz/goautoneg
+    license: BSD-3-Clause
+  - path: github.com/mxschmitt/playwright-go
+    license: MIT
+  - path: github.com/oklog/ulid/v2
+    license: Apache-2.0
+  - path: github.com/opencontainers/go-digest
+    license: Apache-2.0
+  - path: github.com/oschwald/geoip2-golang
+    license: ISC
+  - path: github.com/oschwald/maxminddb-golang
+    license: ISC
+  - path: github.com/pkg/errors
+    license: BSD-2-Clause
+  - path: github.com/prometheus/client_golang
+    license: Apache-2.0
+  - path: github.com/prometheus/client_model
+    license: Apache-2.0
+  - path: github.com/prometheus/common
+    license: Apache-2.0
+  - path: github.com/prometheus/procfs
+    license: Apache-2.0
+  - path: github.com/russellhaering/goxmldsig
+    license: Apache-2.0
+  - path: github.com/santhosh-tekuri/jsonschema/v6
+    license: Apache-2.0
+  - path: github.com/sassoftware/relic/v8
+    license: Apache-2.0
+  - path: github.com/secure-systems-lab/go-securesystemslib
+    license: MIT
+  - path: github.com/shibumi/go-pathspec
+    license: Apache-2.0
+  - path: github.com/sigstore/protobuf-specs
+    license: Apache-2.0
+  - path: github.com/sigstore/rekor
+    license: Apache-2.0
+  - path: github.com/sigstore/rekor-tiles/v2
+    license: Apache-2.0
+  - path: github.com/sigstore/sigstore
+    license: Apache-2.0
+  - path: github.com/sigstore/sigstore-go
+    license: Apache-2.0
+  - path: github.com/sigstore/timestamp-authority/v2
+    license: Apache-2.0
+  - path: github.com/sirupsen/logrus
+    license: MIT
+  - path: github.com/soheilhy/cmux
+    license: Apache-2.0
+  - path: github.com/spf13/cobra
+    license: Apache-2.0
+  - path: github.com/spf13/pflag
+    license: BSD-3-Clause
+  - path: github.com/theupdateframework/go-tuf
+    license: BSD-3-Clause
+  - path: github.com/theupdateframework/go-tuf/v2
+    license: Apache-2.0
+  - path: github.com/tmc/grpc-websocket-proxy
+    license: MIT
+  - path: github.com/transparency-dev/formats
+    license: Apache-2.0
+  - path: github.com/transparency-dev/merkle
+    license: Apache-2.0
+  - path: github.com/xiang90/probing
+    license: MIT
+  - path: github.com/youmark/pkcs8
+    license: MIT
+  - path: go.etcd.io/bbolt
+    license: MIT
+  - path: go.etcd.io/etcd/api/v3
+    license: Apache-2.0
+  - path: go.etcd.io/etcd/client/pkg/v3
+    license: Apache-2.0
+  - path: go.etcd.io/etcd/client/v3
+    license: Apache-2.0
+  - path: go.etcd.io/etcd/pkg/v3
+    license: Apache-2.0
+  - path: go.etcd.io/etcd/server/v3
+    license: Apache-2.0
+  - path: go.etcd.io/raft/v3
+    license: Apache-2.0
+  - path: go.opentelemetry.io/auto/sdk
+    license: Apache-2.0
+  - path: go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc
+    license: Apache-2.0
+  - path: go.opentelemetry.io/otel
+    license: Apache-2.0 AND BSD-3-Clause
+    note: LICENSE carries a BSD-3-Clause section for code derived from the Go project.
+  - path: go.opentelemetry.io/otel/exporters/otlp/otlptrace
+    license: Apache-2.0
+  - path: go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc
+    license: Apache-2.0
+  - path: go.opentelemetry.io/otel/log
+    license: Apache-2.0 AND BSD-3-Clause
+    note: See go.opentelemetry.io/otel.
+  - path: go.opentelemetry.io/otel/metric
+    license: Apache-2.0 AND BSD-3-Clause
+    note: See go.opentelemetry.io/otel.
+  - path: go.opentelemetry.io/otel/sdk
+    license: Apache-2.0
+  - path: go.opentelemetry.io/otel/trace
+    license: Apache-2.0 AND BSD-3-Clause
+    note: See go.opentelemetry.io/otel.
+  - path: go.opentelemetry.io/proto/otlp
+    license: Apache-2.0
+  - path: go.uber.org/multierr
+    license: MIT
+  - path: go.uber.org/zap
+    license: MIT
+  - path: go.yaml.in/yaml/v2
+    license: Apache-2.0
+  - path: go.yaml.in/yaml/v3
+    license: Apache-2.0 AND MIT
+    note: The MIT part covers files ported from libyaml; LICENSE states which.
+  - path: go.yaml.in/yaml/v4
+    license: Apache-2.0
+  - path: golang.org/x/crypto
+    license: BSD-3-Clause
+  - path: golang.org/x/mod
+    license: BSD-3-Clause
+  - path: golang.org/x/net
+    license: BSD-3-Clause
+  - path: golang.org/x/sync
+    license: BSD-3-Clause
+  - path: golang.org/x/sys
+    license: BSD-3-Clause
+  - path: golang.org/x/term
+    license: BSD-3-Clause
+  - path: golang.org/x/text
+    license: BSD-3-Clause
+  - path: golang.org/x/time
+    license: BSD-3-Clause
+  - path: golang.org/x/tools
+    license: BSD-3-Clause
+  - path: google.golang.org/genproto/googleapis/api
+    license: Apache-2.0
+  - path: google.golang.org/genproto/googleapis/rpc
+    license: Apache-2.0
+  - path: google.golang.org/grpc
+    license: Apache-2.0
+  - path: google.golang.org/protobuf
+    license: BSD-3-Clause
+  - path: gopkg.in/natefinch/lumberjack.v2
+    license: MIT
+  - path: k8s.io/klog/v2
+    license: Apache-2.0
+  - path: k8s.io/utils
+    license: Apache-2.0
+  - path: mvdan.cc/sh/v3
+    license: BSD-3-Clause
+  - path: sigs.k8s.io/yaml
+    license: Apache-2.0
