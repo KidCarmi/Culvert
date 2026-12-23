@@ -125,10 +125,10 @@ W-D3:       #2116, #2183 → #2244                           ┘
 Merged:     #2299 (release gate)          ── O1 done
             #2331 (discovery channels, 94a47b2), #2332 (kind guard, 8d7e822), #2326 (evidence protection, b395866)
 Merged:     #2291 (SSL-bypass/DPI default-boot persistence), through #2454 (`57e46d0`)
-Open:       #2306 (MGT-001 restarts phase; refreshed onto `5f3ca95`, #2291's copy has dropped out)
-            #2330 (data-path probes; stacked on #2306)
-            #2327 (backup paths; stacked on #2306)
-Merge order: #2306 (next)
+Merged:     #2306 (MGT-001 restarts phase, `aaf091e`)
+Open:       #2330 (data-path probes; next)
+            #2327 (backup paths)
+Merge order: #2306 (done)
              → #2330 → #2333 → #2336 → default-action row (3b)
              #2326 merged FIRST on the owner's instruction (2026-12-18), not last as planned. It freezes base harness
              statements, so #2330, #2336 and 3b, which each change them (new phases, `inForce`, the no-write and
@@ -147,14 +147,14 @@ Related:    #2191 ADR-0067 (operator recovery workflow), ADR-0063 PRs (#2186, #2
 
 | Workstream | Branch | Base | Scope | State |
 |---|---|---|---|---|
-| MGT-001 restarts phase | `claude/busy-clarke-4zq51h` (#2306) | main | Tests, contracts, docs; no runtime change | PR open; refreshed onto `5f3ca95`. #2291 is on main through #2454 (`57e46d0`), so its carried copy no longer appears in the diff |
+| MGT-001 restarts phase | `claude/busy-clarke-4zq51h` (#2306) | main | Tests, contracts, docs; no runtime change | **MERGED 2026-12-23 as `aaf091e`** (owner instruction; head `9532f8b`) |
 | RC7 redaction reachability | `claude/adr0066-rc7-redaction` (#2307) | main | Scrubber gaps, CA at-rest warning | PR open; main merged in after #2299 |
 | Leaked IdP watchdog in the root test package | `claude/adr0066-idp-watchdog-leak` (#2308) | main | Test infrastructure (§10 race run) | MERGED (`6f2aff12b`) |
 | RC3 saved sentinels | `claude/adr0066-rc3-saved-sentinels` (#2309) | main | Runtime fix, failing-first; per-setting model (owner decision) | **MERGED 2026-12-22 as `7d6648f`** (owner instruction; head `dd2bc20`). Independent review of the rework (no Critical/High) fixed: reload now agrees with restart, a standby stamps adopted markers only at promotion, `ui_sans_saved` split out, claim ordering, mutation gaps. A claim is dropped when the control plane owns the setting (CFG-001; failing-first). The `internal_invariant` row was moved out of #2309 on 2026-12-21 to `claude/adr0066-rc3-classification`, to merge only once signed (digest `bbbcfacc3f4570ba213348b675bd283e`) |
 | Surface gate: `Authority` field and ownership readers | `claude/msc-authority-field` (#2439) | main | The gate refused every invariant claim on a registry row after #2409 added a field it did not know; three ownership readers were not provably read-only. Field classified, schema test added (failing-first), readers return values | **MERGED 2026-12-23 as `73e7dd7`, unsigned by explicit owner choice** (head `d2e6e7d`; no signer key exists yet, so the merge is the approval and the gate will not ask again). Was: PR open; governance digest `d0c46c2ec169456f8e7a87aa78ab793d` from base `b94abb4`. The digest binds the base commit, so it changes with every commit on main; no signer key is installed, so today nobody can sign it |
 | W-D3 stale debt | `claude/adr0066-wd3-debt` (#2310) | main | Manifest and tests; debt 8 → 7 | PR open, CI green, Codex clean |
-| Data-path probes (DPI, SSL bypass) | `claude/adr0066-mgt001-datapath-v2` (#2330) | #2306 | Tests through the real proxy listener; checker commit (`Traffic` ratchet) needs a signature, digest `93ff83260d662c443994e2a05216f0d0` | PR open; dispatched Fast PR Gate green; Codex clean. The default-action row is deferred: see "Reader wall" below |
-| Backup/restore of configured state paths | `claude/adr0066-backup-paths` (#2327) | #2306 | Example config, diagnostics row (10 settings), upgrade steps, round-trip tests | PR open. Roster-wall fix pushed (`5305da2`): the roster entry is shown to admins only; below admin the row omits it, or is dropped when it was the only entry (verdict recomputed). Failing-first wall test, 4 mutations killed, `buildOperatorContract` funlen unchanged (52). Fast PR Gate re-dispatched |
+| Data-path probes (DPI, SSL bypass) | `claude/adr0066-mgt001-datapath-v2` (#2330) | main | Tests through the real proxy listener; needs two owner approvals (harness record and checker change; digests in the PR body, they change with main) | PR open, refreshed onto `aaf091e`; Codex clean at its first head. The default-action row is deferred: see "Reader wall" below |
+| Backup/restore of configured state paths | `claude/adr0066-backup-paths` (#2327) | main | Example config, diagnostics row (10 settings), upgrade steps, round-trip tests | PR open. Roster-wall fix pushed (`5305da2`): the roster entry is shown to admins only; below admin the row omits it, or is dropped when it was the only entry (verdict recomputed). Failing-first wall test, 4 mutations killed, `buildOperatorContract` funlen unchanged (52). Fast PR Gate re-dispatched |
 | §16.6 owner-accessor and assertion-fingerprint checks | `claude/adr0066-evidence-protection` (#2326, **merged to main** `b395866`, 2026-12-18) | main | Checker (governed) | PR open. Every adversarial-review finding and the Codex finding (`maps`/`slices` mutators treated as pure) fixed fail-closed with failing-first tests. After #2331 landed: main merged in (`747553d`; `gateBase()` keeps both sides' fixture entries), then `df17214` splits `surfaceInput`: each parent sat at cyclop 15 and the merge made 16, which the gate's `--new-from-rev` cannot see. Contracts tests pass, lint 0 (gate and full). Merges after #2330. Must merge before `MSC_ENFORCE` |
 | T3 internal invariants | `claude/adr0066-t3-internal-invariants` (#2329, draft) | main | Manifest only: 5 of 17 candidates moved (436 → 431); 12 excluded on evidence (an admin route reads or writes them, or operator docs name them) | Draft until the owner signs digests `a0cfdb91…` and `aeb4b40c…` |
 | `internal_invariant` kind guard | `claude/adr0066-invariant-kind-guard` (#2332, **merged to main** `8d7e822`, 2026-12-18) | main | Checker (governed): refuse `internal_invariant` for a `kindConfig` row or one with export/import/rollback/cluster bindings (the gap #2329's NC2 showed); exact field sets, a rename fails closed | PR open; main merged in after #2331 (`50abc6b`: `Decl` keeps `Doors` and main's `Variants`/`Store`/`Governor`/`Secret`, dedupe merges both); contracts tests pass, lint 0. Needs a signature on the digest recomputed at the merged head. Residual gap (an invariant exposed by another GET field) closed behaviourally by the crawler row below |
@@ -307,16 +307,16 @@ surface verdict line, the `MSC_ENFORCE` value and the MGT-001 race verdict.
 
 | Row | Class | Phases | Self-test faults |
 |---|---|---|---|
-| `proxy.security.dpi_patterns` | customer_managed, cluster-synced | rbac (C2 enforcing and shadow), invalid, applies, persists, **restarts** (incl. post-restart convergence), audit, converges | 12 |
-| `proxy.pac.default_proxy_endpoint` | advanced_admin, node-local | rbac, invalid, applies, persists, **restarts**, audit | 7 |
+| `proxy.security.dpi_patterns` | customer_managed, cluster-synced | rbac (C2 enforcing and shadow), invalid, applies, persists, restarts (incl. post-restart convergence), audit, converges, **datapath** (MITM'd GET, 403 `DPI_BLOCKED`) | 14 |
+| `proxy.security.ssl_bypass` | advanced_admin (proposed; the owner decides), cluster-synced | as above, **datapath** (CONNECT: origin certificate vs proxy CA) | 14 |
+| `proxy.pac.default_proxy_endpoint` | advanced_admin, node-local | rbac, invalid, applies, persists, restarts, audit | 7 |
 | `proxy.secret.session_secret`, `proxy.secret.kek` | secret | crawler: every `uiRoutes` GET, diagnose verbs, support bundle, audit; six encodings | five mutants (§13.9, not in-tree) |
 
 Not proven by any row: GUI wiring beyond the DPI frontend test, concurrency, direct paths (`Direct` is false
-everywhere), API/YAML validation parity, and configured-vs-effective divergence. Bound: 1 of 4 customer_managed, 1 of
-1 advanced_admin, 2 of 3 secrets.
+everywhere), API/YAML validation parity, and configured-vs-effective divergence. Bound: 1 of 4 customer_managed, 2 of
+2 advanced_admin, 2 of 3 secrets.
 
-**Unmerged, on branch `claude/adr0066-mgt001-datapath` (stacked on #2306), not main.** That branch adds the §16.6
-last-row **datapath** phase: a row marked `Traffic` must declare a `Probe` that sends a real request through the
+**The datapath phase (#2330, §16.6 last row).** A row marked `Traffic` must declare a `Probe` that sends a real request through the
 production proxy handler (`buildAndStartProxyServer`) before each write, after it, after the restart and on the
 converged data plane. A `Traffic` row without a `Probe` fails the harness
 (`TestManagementSurfaceHarness_TrafficRequiresProbe`), and so does a row whose engine binds a `Probe` without
@@ -326,22 +326,14 @@ declaring `Traffic`. Two self-test faults apply to every `Traffic` row, and for 
 DPI, while the owner keeps every value. Only `unwired-proxy` can tell a real probe from one that reads the owner:
 with a `Probe` replaced by an owner read, `stale-datapath` still fails `datapath` and `unwired-proxy` does not, so
 the self-test fails. Production mutations (DPI stage disabled, bypass matcher unwired) fail only the probe lines. The
-base harness passes the DPI mutation. Rows on that branch:
+harness before #2330 passes the DPI mutation.
 
-| Row | Class | Phases | Self-test faults |
-|---|---|---|---|
-| `proxy.security.dpi_patterns` | as above, plus `Traffic` (MITM'd GET, 403 `DPI_BLOCKED`) | as above + **datapath** | 14 |
-| `proxy.security.ssl_bypass` | advanced_admin (proposed), cluster-synced, `Traffic` (CONNECT: origin certificate vs proxy CA) | rbac, invalid, applies, persists, restarts, audit, converges, datapath | 14 |
-
-On that branch: Bound: 1 of 4 customer_managed, 2 of 2 advanced_admin. The new classification is advanced_admin, not
+The SSL-bypass classification is advanced_admin, not
 customer_managed, because it has no React GUI binding with a test. The surface gate reports it `sound` without an
 owner signature. The `proxy.policy.default_action` row is deferred to a separate change: its owner is a
 product-root word with no module-internal owner type or loader, so the evidence-protection gate (#2326) cannot
-check its engine against a declared owner until that change gives it one. The fault counts exclude the `no-fault` control. Static enforcement that
-`Traffic` cannot be switched off against the base is a separate, last commit to
-`internal/contracts/surface/bindings.go`, and the gate holds that commit until an owner approval exists. Until it
-lands the gate does not read `Traffic`, and only the harness check above refuses `Traffic` switched off, and only
-while the row's engine binds a `Probe`.
+check its engine against a declared owner until that change gives it one. The fault counts exclude the `no-fault` control. The gate also refuses `Traffic` switched off
+against the base (`internal/contracts/surface/bindings.go`).
 
 **Why MGT-001 did not catch #2291, and the generic fix.** The `persists` phase reloaded the owner from a state file
 **the test chose** (`Install` at `mgmt_surface_harness_test.go`). It proved that an owner with a file keeps a write,
@@ -535,6 +527,7 @@ the ticker interval.
 | 2026-12-23 | v1.0.622, v1.0.623 | releases published | v1.0.622 carries #2457, v1.0.623 carries #2376 |
 | 2026-12-23 | `28bddfe` (#2306) | full hosted CI | 37 success, 0 failed, four gates APPROVED on base `8c3ed86`, but #2458 (`5f3ca95`: eight product fixes, #2394, #2395 and #2396 among them) reached main before the merge, so it was not merged on that run |
 | 2026-12-23 | #2306 second refresh | main `5f3ca95` merged in | No conflict. Vet, focused root tests, contracts, checker and docs guidance pass on the combination; 10 surface problems, all already on main. One local crawler failure was a full disk (support bundle answered 507), not code: it passes on main and on the combination with space free |
+| 2026-12-23 | `aaf091e` (#2306 merged) | MGT-001 restarts phase on main | Owner instruction. Full hosted CI at `9532f8b` against main `5f3ca95` (unmoved at the merge): 37 success, 0 failed, four gates APPROVED; staticcheck and lint 0. The report-only surface gate listed 10 problems, all already on main |
 
 ## 11. Management-debt remediation program
 
