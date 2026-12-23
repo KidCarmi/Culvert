@@ -200,3 +200,36 @@ func TestInstallScript_DockerAptKey_ExistingKeyringUntouched(t *testing.T) {
 		t.Fatalf("curl was called although a keyring was already present:\n%s", calls)
 	}
 }
+
+// Ubuntu ships fs.protected_regular=2: root may not open a file owned by
+// another user for writing in a sticky world-writable directory. mktemp gives
+// the invoking user such a file in /tmp, so `sudo gpg -o "$tmp"` failed there
+// with "Permission denied" and aborted every fresh install run by a normal
+// user. This sudo shim refuses that one shape the way the kernel does.
+func TestInstallScript_DockerAptKey_FreshInstallUnderProtectedRegular(t *testing.T) {
+	f := newDockerAptKeyFixture(t)
+	const plain = "sudo() { \"$@\"; }\n"
+	const guarded = `sudo() {
+  if [[ "$1" == gpg ]]; then
+    local prev="" a
+    for a in "$@"; do
+      if [[ "$prev" == -o && -e "$a" ]]; then
+        echo "gpg: can't create '$a': Permission denied" >&2
+        return 2
+      fi
+      prev="$a"
+    done
+  fi
+  "$@"
+}
+`
+	if strings.Count(f.harness, plain) != 1 {
+		t.Fatal("harness no longer defines the pass-through sudo shim")
+	}
+	f.harness = strings.Replace(f.harness, plain, guarded, 1)
+	ok, out := f.run(false)
+	if !ok {
+		t.Fatalf("fresh install aborted: root was made to write the invoking user's temp file:\n%s", out)
+	}
+	f.assertKeyringValid("fresh install under fs.protected_regular", out)
+}

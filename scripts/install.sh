@@ -347,15 +347,19 @@ else
       # repository not signed) until the file was deleted by hand. The keyring
       # is now only ever written from a complete, non-empty dearmored key, and
       # an empty leftover from an earlier run is replaced.
+      #
+      # gpg runs WITHOUT sudo: the temp file belongs to the invoking user, and
+      # fs.protected_regular (2 on Ubuntu) refuses root opening another user's
+      # file for writing in sticky /tmp, which would fail every fresh install.
       if [[ ! -s /etc/apt/keyrings/docker.gpg ]]; then
         docker_key_tmp="$(mktemp)"
-        if ! curl -fsSL "https://download.docker.com/linux/${DISTRO_ID}/gpg" | sudo gpg --batch --yes --dearmor -o "$docker_key_tmp" \
+        if ! curl -fsSL "https://download.docker.com/linux/${DISTRO_ID}/gpg" | gpg --batch --yes --dearmor -o "$docker_key_tmp" \
            || [[ ! -s "$docker_key_tmp" ]]; then
-          sudo rm -f "$docker_key_tmp"
+          rm -f "$docker_key_tmp"
           error "Could not download Docker's apt signing key from https://download.docker.com/linux/${DISTRO_ID}/gpg. Check connectivity (and any HTTP proxy) and re-run."
         fi
         sudo install -m 0644 "$docker_key_tmp" /etc/apt/keyrings/docker.gpg
-        sudo rm -f "$docker_key_tmp"
+        rm -f "$docker_key_tmp"
       fi
 
       echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/${DISTRO_ID} ${DISTRO_CODENAME} stable" | \
