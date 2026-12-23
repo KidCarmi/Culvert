@@ -50,6 +50,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **EPUB, Android package, OpenDocument, Apple pass and `.tar.gz` downloads are
+  no longer refused as disguised files.** The polyglot block compares a
+  response's first bytes with its `Content-Type`, and it knew these formats only
+  as generic ZIP or gzip, so a correctly labelled one was refused with
+  `POLYGLOT_BLOCKED` on every node that scans bodies. A program or archive
+  labelled as an image or text is still refused, a macro-enabled Office file is
+  still refused, and an operator who blocks `.zip` still blocks every ZIP-based
+  format.
 - **Diagnostics now warns when an internal fault was recently contained
   (Product Experience).** A recovered panic is counted
   (`culvert_crash_records_total{component}`), logged, written to the audit
