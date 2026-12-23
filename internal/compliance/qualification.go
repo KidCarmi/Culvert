@@ -69,7 +69,12 @@ type Qualification struct {
 	Requalify []string `yaml:"requalify_on"`
 	// ApprovedBy names the owner's adoption approval, for the last three states.
 	ApprovedBy string `yaml:"approved_by"`
-	Summary    string `yaml:"summary"`
+	// SupplierUse names, by its exact component text, the one supplier use
+	// in suppliers.yaml that an adopted candidate relies on. It is what ties
+	// an adoption to a specific legal decision instead of to any use the
+	// same supplier happens to have approved in that channel.
+	SupplierUse string `yaml:"supplier_use"`
+	Summary     string `yaml:"summary"`
 }
 
 // qualStateOrder is the ladder. A record claims the highest rung it reached,
@@ -273,14 +278,21 @@ func validateAdoption(p *problems, where string, q *Qualification, suppliers map
 		p.addf("%s: state %s needs the candidate recorded as a supplier with an approved use; engineering qualification does not establish the right to use it", where, q.State)
 		return
 	}
+	if strings.TrimSpace(q.SupplierUse) == "" {
+		p.addf("%s: state %s needs supplier_use: the exact component of the %s use in %s that this adoption relies on", where, q.State, q.Supplier, SuppliersFile)
+		return
+	}
 	for i := range s.Uses {
 		u := &s.Uses[i]
-		if u.Channel == q.Channel && u.Mode == q.Mode && (u.Approval == "approved" || u.Approval == "not-applicable") {
+		if u.Component != q.SupplierUse || u.Channel != q.Channel || u.Mode != q.Mode {
+			continue
+		}
+		if u.Approval == "approved" || u.Approval == "not-applicable" {
 			return
 		}
 	}
-	p.addf("%s: state %s needs an approved %s/%s use of %s in %s; legal eligibility and engineering qualification are separate requirements",
-		where, q.State, q.Channel, q.Mode, q.Supplier, SuppliersFile)
+	p.addf("%s: state %s needs the %s/%s use %q of %s approved in %s; another approved use of the same supplier does not count, and legal eligibility and engineering qualification are separate requirements",
+		where, q.State, q.Channel, q.Mode, q.SupplierUse, q.Supplier, SuppliersFile)
 }
 
 // UnreviewedSuppliers lists the suppliers with no qualification record, so

@@ -94,6 +94,9 @@ func TestQualification_AdoptionNeedsAnApprovedUse(t *testing.T) {
 	q := candidate(r)
 	q.Supplier, q.SupplierName = "SUP-FEED", ""
 	q.State, q.ApprovedBy = "APPROVED_FOR_ADOPTION", "owner, 2026-12-24"
+	wantProblem(t, qualProblems(r), "needs supplier_use")
+	sup := &r.Suppliers.Suppliers[len(r.Suppliers.Suppliers)-1]
+	q.SupplierUse = sup.Uses[0].Component
 	if p := qualProblems(r); len(p) != 0 {
 		t.Fatalf("an approved use and the owner's approval must pass; got:\n  %s", strings.Join(p, "\n  "))
 	}
@@ -103,6 +106,15 @@ func TestQualification_AdoptionNeedsAnApprovedUse(t *testing.T) {
 	}
 	u.Approval, u.VerifiedBy = "pending", ""
 	wantProblem(t, qualProblems(r), "legal eligibility and engineering qualification are separate requirements")
+
+	// An approved use of something else from the same supplier, in the same
+	// channel and mode, does not stand in for the use being adopted.
+	other := *u
+	other.Component, other.Approval, other.VerifiedBy = "an unrelated list from the same supplier", "approved", "owner, 2026-12-24"
+	sup.Uses = append(sup.Uses, other)
+	if p := Validate(r, fixtureDay); !hasProblem(p, "another approved use of the same supplier does not count") {
+		t.Fatalf("an unrelated approved use must not authorize the adoption; got:\n  %s", strings.Join(p, "\n  "))
+	}
 }
 
 func TestQualification_IncumbentRules(t *testing.T) {
@@ -137,4 +149,13 @@ func TestTree_QualificationRegisterClaimsNoAdoption(t *testing.T) {
 			t.Errorf("%s recommends replacement; no candidate is qualified yet", q.ID)
 		}
 	}
+}
+
+func hasProblem(problems []string, want string) bool {
+	for _, p := range problems {
+		if strings.Contains(p, want) {
+			return true
+		}
+	}
+	return false
 }
