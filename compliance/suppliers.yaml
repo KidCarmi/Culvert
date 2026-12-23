@@ -204,7 +204,7 @@ suppliers:
     evidence:
       - Dockerfile (FROM alpine:3.25 AS runtime; tag, not digest)
       - >-
-        compliance/packages/container.txt: 18 packages read from a built image on 2026-12-23;
+        compliance/packages/container.txt: 18 packages read from a built image on 2026-12-23, unchanged on Alpine 3.25;
         8 are GPL-2.0-only (busybox, apk-tools, libapk, scanelf, ssl_client, alpine-baselayout)
     reviewed: '2026-12-23'
     owner: engineering
