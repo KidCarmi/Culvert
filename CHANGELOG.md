@@ -137,6 +137,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
     marked there, neither by a rollback, which leaves it as published, nor by
     a page that resubmits it unchanged. The node's own settings, switching the
     connection limit off included, are marked as above.
+- **A SIGHUP reload no longer overrides command-line flags.** At start-up
+  `-blocklist`, `-policy`, `-rate-limit-rpm` (and `-rate-limit`) and
+  `-ip-filter-mode` win over `config.yaml`; the reload applied the
+  `config.yaml` values anyway. With `-rate-limit-rpm 200` and the example
+  file's `rate_limit_rpm: 0`, a reload turned rate limiting off. With a
+  different `policy_file`, it replaced the running rules and saved later admin
+  edits to that file, so the next start did not load them. The reload now
+  re-reads the files the flags name, leaves the other two settings as they are
+  running, and logs each `config.yaml` value it did not apply. Settings with no
+  flag reload from `config.yaml` as before.
 - **SaaS feed configuration now has one authority and one meaning on every
   writer.** A config-version rollback on a managed data plane no longer
   replaces and persists the control plane's feed configuration or category

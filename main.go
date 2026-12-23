@@ -1500,6 +1500,7 @@ func installSignalHandlers(s *startupState) (quit, sighup chan os.Signal) {
 			return
 		}
 		reloaded.logDeprecatedRateLimitKey()
+		s.keepCLIOverridesOnReload(reloaded)
 		applyHotReload(reloaded)
 		logger.Println("Config reload finished")
 	})
@@ -1979,6 +1980,40 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	// Delegates to internal/fileutil (ADR-0003 seam). Kept as a thin wrapper so
 	// all existing call sites stay unchanged.
 	return fileutil.AtomicWrite(path, data, perm)
+}
+
+// keepCLIOverridesOnReload removes from a freshly parsed config file what the
+// command line overrides, so a SIGHUP reload keeps the precedence start-up
+// resolved (loadFileConfigAndFlags, initPolicy). It covers the reloadable
+// settings that have a flag: blocklist, policy, rate limit, IP filter mode.
+//
+//   - Paths: a file the flag names is re-read instead of the config.yaml one.
+//     Loading the config.yaml path would also rebind the store to it, and
+//     admin edits saved there are lost at the next start.
+//   - Rate limit and IP filter mode: dropped, not replaced by the flag value,
+//     because the live value may be one saved through the admin UI, which
+//     start-up restores over both the flag and config.yaml.
+//
+// A setting config.yaml does not mention stays untouched by the reload.
+func (s *startupState) keepCLIOverridesOnReload(fc *FileConfig) {
+	keepPath := func(key, flagPath string, yamlPath *string) {
+		if flagPath == "" || *yamlPath == "" || *yamlPath == flagPath {
+			return
+		}
+		logger.Printf("Reload: %s in config.yaml NOT applied: the command line overrides it with %q", key, sanitizeLog(flagPath))
+		*yamlPath = flagPath
+	}
+	keepPath("proxy.blocklist", *s.blockFile, &fc.Proxy.Blocklist)
+	keepPath("proxy.policy_file", *s.policyFile, &fc.Proxy.PolicyFile)
+
+	if (s.rateLimitRPMCanonicalSet || s.rateLimitRPMFlagSet) && (fc.Security.RateLimitRPM != nil || fc.Security.RateLimit > 0) {
+		logger.Printf("Reload: security.rate_limit_rpm in config.yaml NOT applied: the command line overrides it")
+		fc.Security.RateLimitRPM, fc.Security.RateLimit = nil, 0
+	}
+	if *s.ipMode != "" && fc.Security.IPFilterMode != "" {
+		logger.Printf("Reload: security.ip_filter_mode in config.yaml NOT applied: the command line overrides it")
+		fc.Security.IPFilterMode = ""
+	}
 }
 
 // applyHotReload applies safe-to-reload config values from a freshly parsed
