@@ -224,6 +224,32 @@ for example, `policy_loaded` is **informational** in `/ready`
   the profile IDs and stable issue codes, never the warning text. It reads the
   in-memory state behind the PAC File page's degraded badge and clears when the
   profile next serves cleanly (not on elapsed time, not on edit).
+* **`state_file_outside_backup`.** `warn` row, present only while one of
+  these settings points at a file other than its archived name in the data
+  directory: `proxy.ssl_bypass_file` (`ssl_bypass.json`), `proxy.dpi_file`
+  (`dpi_patterns.json`), `proxy.policy_file` / `-policy` (`policy.json`),
+  `proxy.fileprofiles_file` / `-fileprofiles-file` (`fileprofiles.json`),
+  `proxy.blocklist` / `-blocklist` (`blocklist.txt`),
+  `proxy.url_categories_file` (`categories.json`), `cluster.state_db` /
+  `-cluster-db` (`cluster.json`), `proxy.idp_profiles_file` /
+  `-idp-profiles-file` (`idp_profiles.json`), `-ui-users-file`
+  (`ui_users.json`) or `proxy.ca_path` / `-ca-path` (`ca.bundle`). These are
+  the backup artifacts whose path is configurable; every other artifact has
+  a fixed name in the data directory. `--backup` archives only those fixed
+  names and a restore writes nowhere else, so such a store comes back empty
+  or at its defaults after a restore although every edit was accepted. The
+  row names the setting and the file's base name, never the directory. The
+  `-ui-users-file` entry is admin-roster posture and is shown to
+  administrators only: below admin the row omits it, and the row is absent
+  when that is its only entry. To clear it, stop the process, move the file to its archived name in the data
+  directory together with its sidecars (the policy's `<file>.meta`; the
+  blocklist's `<file>.mode`, `<file>.manual`, `<file>.exceptions` and
+  `<file>.sources`; for cluster state, `cluster-ca.crt`, `cluster-ca.key`,
+  `cluster-ca.kek`, `provenance-keyring.json` and, on an HA node,
+  `ha_config.json` and `ha_promise.json` from the same directory), point the setting there and
+  start it again. Report-only: it refuses no configuration. An upgraded
+  node whose cluster state is still in the working directory (kept in place
+  at startup, never moved) is named here until those files are moved.
 * **`pac_legacy_config_newer`.** `warn` row, present only when startup found a
   legacy `pac_config.json` newer than the active PAC store (the signature of
   edits made by a downgraded build, which the current build ignores). It
@@ -556,6 +582,18 @@ linked above is the only supported reference.
   upgrading
   (`docker compose exec proxy cp /app/categories.json /data/categories.json`);
   otherwise `/data/categories.json` is seeded with the built-in defaults.
+  The same holds for every other store: `--backup` archives fixed names in
+  the data directory only, so `ssl_bypass_file` must be
+  `/data/ssl_bypass.json` and `dpi_file` `/data/dpi_patterns.json` (or left
+  unset on a deployment without `-config`, which uses exactly those names).
+  `config.example.yaml` ships these values, and the
+  `state_file_outside_backup` diagnostics row names each configurable store
+  kept elsewhere (§1 lists them). **Before adopting the new example on a
+  deployment that used the old one**, stop the process and move
+  `/data/ssl-bypass.json` to `/data/ssl_bypass.json` and
+  `/data/content-scan.json` to `/data/dpi_patterns.json`, or the node starts
+  with an empty SSL-bypass list (bypassed hosts are intercepted) and no DPI
+  patterns.
 * `cluster.json`, `cluster-ca.crt/key` — cluster identity
 * `provenance-keyring.json` — the keys this control plane will tag its
   configuration commits with (ADR-0064 part D), beside `cluster-ca.key` and
