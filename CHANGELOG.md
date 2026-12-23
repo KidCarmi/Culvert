@@ -9,6 +9,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **`--reset-password` no longer crashes when the admin roster is absent.** The
+  one-shot runs before the application logger exists, and the roster loader
+  logs when the file is missing and when a quarantined `.corrupt.*` sibling sits
+  beside it, so the break-glass panicked on a nil logger in exactly the states
+  it exists to repair: a fresh volume, and a roster that a prior corrupt load
+  moved aside. It now falls back to a stderr logger, as `bootstrap-resolve`
+  already does. An intact roster, and the refusal to overwrite a roster that is
+  present but unreadable, behave as before.
+
 - **An unreadable admin roster no longer reopens the unauthenticated first-run
   setup window (CHAOS-139).** The first-run window grants unauthenticated
   administrator access to every admin API, and it closes when the durable admin
