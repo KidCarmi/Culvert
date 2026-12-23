@@ -33,8 +33,6 @@ package geoip
 import (
 	"fmt"
 	"time"
-
-	"github.com/oschwald/geoip2-golang"
 )
 
 // FileBuildTime returns the MaxMind build timestamp embedded in the .mmdb file
@@ -52,15 +50,9 @@ func FileBuildTime(path string) (time.Time, error) {
 	if path == "" {
 		return time.Time{}, fmt.Errorf("geoip: no database path configured")
 	}
-	// Open decodes metadata out of the file's mapping, so a damaged volume can
-	// fault here. Contain it without latching: this is not the serving reader,
-	// and its lookups must stay on.
-	var r *geoip2.Reader
-	err := readForLoad(resolveDBPath(path), func() error {
-		var oerr error
-		r, oerr = geoip2.Open(path)
-		return oerr
-	})
+	// openContained: a damaged volume can fault while the metadata is decoded,
+	// and that must fail this check, not the process or the serving reader.
+	r, _, err := openContained(path)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("geoip: open %s: %w", path, err)
 	}
