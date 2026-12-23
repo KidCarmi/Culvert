@@ -114,6 +114,11 @@ services:
       # Optional: manually set the server's public IP/domain for TLS cert SANs.
       # Usually not needed — auto-detected in Docker containers.
       # - CULVERT_PUBLIC_IP=203.0.113.50
+      # Optional: how that auto-detection may look the address up.
+      #   auto (default) cloud metadata, then two public "what is my IP" services
+      #   metadata       cloud metadata only; nothing is sent to a third party
+      #   off            no lookup; set CULVERT_PUBLIC_IP if the cert should list it
+      # - CULVERT_PUBLIC_IP_DISCOVERY=metadata
       # Encryption-at-rest passphrases — read from the host env / .env file
       # (leave unset to disable; secrets stay out of this file). CA passphrase
       # encrypts the SSL-inspection CA key; LOG passphrase encrypts saved request

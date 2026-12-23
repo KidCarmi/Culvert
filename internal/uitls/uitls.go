@@ -310,6 +310,54 @@ func raceProbesByPrecedence(probes []func() net.IP) net.IP {
 // the cases that were never previously fast (unreachable-but-not-refused, or
 // a low-precedence straggler after a high-precedence win).
 func detectCloudPublicIPs() []net.IP {
+	return discoverPublicIPs(publicIPDiscoveryMode(os.Getenv(PublicIPDiscoveryEnv)), probeCloudMetadata, detectPublicIPFallback)
+}
+
+// PublicIPDiscoveryEnv selects how the self-signed admin certificate learns
+// this host's public address. It is read once per mint, at startup:
+//
+//	auto      (default, and the behaviour before the switch existed) ask the
+//	          cloud metadata service; inside a container where that is
+//	          unreachable, ask the public reflection services below.
+//	metadata  ask the cloud metadata service only. No request leaves for a
+//	          third party.
+//	off       ask nobody. Name the address with CULVERT_PUBLIC_IP or -ui-san
+//	          if the certificate should carry it.
+//
+// The only effect of a narrower mode is a certificate without the public
+// address as a SAN; no traffic decision depends on it. It is a startup-only
+// environment setting for the same reason CULVERT_PUBLIC_IP is: the
+// certificate is minted before the admin plane that could change it exists.
+const PublicIPDiscoveryEnv = "CULVERT_PUBLIC_IP_DISCOVERY"
+
+// Public-IP discovery modes.
+const (
+	DiscoveryAuto     = "auto"
+	DiscoveryMetadata = "metadata"
+	DiscoveryOff      = "off"
+)
+
+// publicIPDiscoveryMode maps the environment value to a mode. Blank is auto.
+// A value that is not a mode is read as off, loudly: someone who set the
+// variable meant to restrict the probe, and a typo must not widen it back to
+// contacting third parties.
+func publicIPDiscoveryMode(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "", DiscoveryAuto:
+		return DiscoveryAuto
+	case DiscoveryMetadata, DiscoveryOff:
+		return v
+	default:
+		obs.Printf("UITLS: %s=%q is not one of auto, metadata, off; public-IP discovery is OFF for this start", PublicIPDiscoveryEnv, raw)
+		return DiscoveryOff
+	}
+}
+
+// discoverPublicIPs runs the probes the mode allows, metadata first.
+func discoverPublicIPs(mode string, metadata, reflection func(*http.Client) net.IP) []net.IP {
+	if mode == DiscoveryOff {
+		return nil
+	}
 	// Short timeout — metadata is local (< 50ms on cloud, times out on bare metal).
 	// 2s total allows for IMDSv2 two-step (PUT token + GET IP) on busy instances.
 	client := &http.Client{
@@ -319,7 +367,24 @@ func detectCloudPublicIPs() []net.IP {
 			return http.ErrUseLastResponse
 		},
 	}
+	if ip := metadata(client); ip != nil {
+		return []net.IP{ip}
+	}
+	if mode != DiscoveryAuto {
+		return nil
+	}
+	// Fallback: IMDS unreachable (e.g. Docker bridge networking where
+	// 169.254.169.254 is not routable). Use public IP reflection services.
+	// These are trusted, plain-text endpoints from major providers.
+	if ip := reflection(client); ip != nil {
+		return []net.IP{ip}
+	}
+	return nil
+}
 
+// probeCloudMetadata asks the cloud instance-metadata services, concurrently,
+// and returns the first success in precedence order.
+func probeCloudMetadata(client *http.Client) net.IP {
 	probes := []func() net.IP{
 		func() net.IP { return queryAWSMetadata(client) },
 	}
@@ -327,19 +392,7 @@ func detectCloudPublicIPs() []net.IP {
 		ep := ep
 		probes = append(probes, func() net.IP { return queryMetadataEndpoint(client, ep) })
 	}
-
-	if ip := raceProbesByPrecedence(probes); ip != nil {
-		return []net.IP{ip}
-	}
-
-	// Fallback: IMDS unreachable (e.g. Docker bridge networking where
-	// 169.254.169.254 is not routable). Use public IP reflection services.
-	// These are trusted, plain-text endpoints from major providers.
-	if ip := detectPublicIPFallback(client); ip != nil {
-		return []net.IP{ip}
-	}
-
-	return nil
+	return raceProbesByPrecedence(probes)
 }
 
 // publicIPEndpoints are public IP reflection services used as a fallback when
