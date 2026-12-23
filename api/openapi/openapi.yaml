@@ -2428,6 +2428,7 @@ components:
           description: "Optional stale-writer fence (2E-A): the `revision` from the matching GET. When present, a mismatch refuses the write with the structured 409 and no mutation; when absent, the legacy last-writer-wins contract applies."
     SetYARASettings:
       type: object
+      description: "Partial update: every field is optional, and an omitted field keeps its current value (omitting enabled or alert_degraded never turns them off). The merged result must satisfy timeout_secs 1–60, max_inflight 1–500, and on_timeout / on_saturation each `fail_closed` or `fail_open_with_alert`; otherwise 400 with nothing changed."
       additionalProperties: false
       properties:
         enabled: { type: boolean }

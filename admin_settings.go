@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -752,11 +753,9 @@ func applyAdminServices(s *AdminSettings) {
 func applyAdminOTLP(s *AdminSettings) {
 	switch {
 	case s.OTLPEndpoint != "":
-		globalOTLP.Configure(s.OTLPEndpoint, s.OTLPHeaders)
-		globalOTLPTraces.Configure(s.OTLPEndpoint, s.OTLPHeaders)
+		configureOTLPPair(s.OTLPEndpoint, s.OTLPHeaders) // one transition for the pair (CHAOS-130)
 	case s.OTLPSaved:
-		globalOTLP.Stop()
-		globalOTLPTraces.Stop()
+		stopOTLPPair()
 	}
 }
 
@@ -933,27 +932,69 @@ func applyAdminNetwork(s *AdminSettings) {
 	applyUpstreamV2(s)
 }
 
+// yaraRefusedPersisted names (comma-separated) the persisted YARA engine
+// settings the last load REFUSED as outside the admin API's accepted range;
+// nil when none. checkYARAEnginePosture surfaces it, and a successful settings
+// PUT clears it (the admin's saved posture is then the live one).
+var yaraRefusedPersisted atomic.Pointer[string]
+
 // applyAdminYARA restores YARA engine settings saved via the Admin GUI.
 // Only applied when YARASettingsSaved is true, preventing zero-value bools
 // from disabling YARA on installations that pre-date this feature.
+//
+// Each persisted value is held to the SAME bounds the admin PUT enforces
+// (validateYARASettings): a restored backup or a hand edit must not install a
+// value the API would refuse (an in-flight cap past the fail-closed bound, or
+// a posture string GET would echo while enforcement silently treats it as
+// fail_closed). An out-of-range or unknown value is refused individually and
+// the field keeps its current (default) value. A zero / empty field is
+// absent (omitempty) and keeps the current value silently, as before.
 func applyAdminYARA(s *AdminSettings) {
+	yaraRefusedPersisted.Store(nil)
 	if !s.YARASettingsSaved {
 		return
 	}
 	yaraSetEnabled(s.YARAEnabled)
-	if s.YARATimeoutSecs > 0 {
-		yaraSetTimeoutSecs(s.YARATimeoutSecs)
-	}
-	if s.YARAMaxInflight > 0 {
-		yaraSetMaxInflight(s.YARAMaxInflight)
-	}
-	if s.YARAOnTimeout != "" {
-		yaraSetOnTimeout(s.YARAOnTimeout)
-	}
-	if s.YARAOnSaturation != "" {
-		yaraSetOnSaturation(s.YARAOnSaturation)
-	}
+	refused := make([]string, 0, 4)
+	refused = applyPersistedYARAInt(refused, "timeout_secs", s.YARATimeoutSecs, validateYARATimeoutSecs, yaraGetTimeoutSecs, yaraSetTimeoutSecs)
+	refused = applyPersistedYARAInt(refused, "max_inflight", s.YARAMaxInflight, validateYARAMaxInflight, yaraGetMaxInflight, yaraSetMaxInflight)
+	refused = applyPersistedYARAPosture(refused, "on_timeout", s.YARAOnTimeout, yaraGetOnTimeout, yaraSetOnTimeout)
+	refused = applyPersistedYARAPosture(refused, "on_saturation", s.YARAOnSaturation, yaraGetOnSaturation, yaraSetOnSaturation)
 	yaraSetAlertDegraded(s.YARAAlertDegraded)
+	if len(refused) > 0 {
+		names := strings.Join(refused, ", ")
+		yaraRefusedPersisted.Store(&names)
+	}
+}
+
+// applyPersistedYARAInt installs one persisted integer YARA setting when it is
+// in range; an out-of-range value is logged, recorded in refused, and the
+// current value is kept.
+func applyPersistedYARAInt(refused []string, field string, v int64, validate func(int64) error, get func() int64, set func(int64)) []string {
+	if v == 0 {
+		return refused
+	}
+	if err := validate(v); err != nil {
+		logger.Printf("AdminSettings: ignoring out-of-range persisted YARA %s %d (%v) — keeping %d", field, v, err, get())
+		return append(refused, field)
+	}
+	set(v)
+	return refused
+}
+
+// applyPersistedYARAPosture installs one persisted YARA posture string when it
+// is a known posture; an unknown value is logged (sanitized: it is file
+// content), recorded in refused, and the current posture is kept.
+func applyPersistedYARAPosture(refused []string, field, v string, get func() string, set func(string)) []string {
+	if v == "" {
+		return refused
+	}
+	if err := validateYARAPosture(field, v); err != nil {
+		logger.Printf("AdminSettings: ignoring unknown persisted YARA %s %q (%v) — keeping %q", field, sanitizeLog(v), err, get())
+		return append(refused, field)
+	}
+	set(v)
+	return refused
 }
 
 // applyAdminAutoExcludeTunables restores the adaptive decryption-exclusion tunables

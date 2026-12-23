@@ -67,6 +67,11 @@ func (b *Store) localAddInertLocked(governed bool) bool {
 type ControlPlaneState struct {
 	// Hosts replaces the control plane's entries ("*.x" is a wildcard).
 	Hosts []string
+	// PolicyAbsent means the control plane published no list (it restored
+	// none and nobody changed it): Hosts and Mode are ignored and the node
+	// keeps its last-known list and mode, together. The mode is not applied
+	// alone because it decides what the kept list means.
+	PolicyAbsent bool
 	// Mode is "allow" or "block"; "" means the control plane did not say (an
 	// older control plane): the node keeps its mode.
 	Mode string
@@ -87,6 +92,9 @@ type ControlPlaneState struct {
 func (b *Store) ApplyControlPlane(s ControlPlaneState) error {
 	if s.Mode != "" && s.Mode != "allow" && s.Mode != "block" {
 		return errors.New("blocklist mode " + s.Mode + `: want "allow" or "block"`)
+	}
+	if s.PolicyAbsent {
+		return b.applyExceptionsOnly(s)
 	}
 	newExact, newWildcards, fp := feedEntryMaps(s.Hosts)
 	var exceptions map[string]bool
@@ -126,6 +134,21 @@ func (b *Store) ApplyControlPlane(s ControlPlaneState) error {
 		errs = append(errs, b.saveExceptionsErr())
 	}
 	return errors.Join(errs...)
+}
+
+// applyExceptionsOnly installs the exceptions of a state whose list and mode
+// are absent. A control plane whose administrator only ever excepted hosts has
+// no list file, so its exceptions travel without one.
+func (b *Store) applyExceptionsOnly(s ControlPlaneState) error {
+	if !s.ExceptionsSet {
+		return nil
+	}
+	exceptions := normalizedExceptions(s.Exceptions)
+	b.mu.Lock()
+	b.exceptions = exceptions
+	b.exceptionsAuth, b.exceptionsLoadErr, b.exceptionsAsserted = true, nil, true
+	b.mu.Unlock()
+	return b.saveExceptionsErr()
 }
 
 // normalizedExceptions normalizes hosts exactly as AddExceptionErr does. The

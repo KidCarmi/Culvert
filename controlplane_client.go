@@ -637,6 +637,21 @@ type configReplyProbe struct {
 	Epoch int64 `json:"epoch,omitempty"`
 }
 
+// keepLastGoodBlocklist completes a last-good snapshot whose blocklist was
+// published as absent (CHAOS-147) with the list and mode this node kept, as
+// the delta path does, so a restart without the control plane replays them. A
+// node holding no control-plane entries keeps the absence: recording [] would
+// turn "never told" into an authoritative clear, which a promoted standby
+// would then publish.
+func keepLastGoodBlocklist(snap *ConfigSnapshot) {
+	if snap.BlockedHosts != nil {
+		return
+	}
+	if kept := bl.ControlPlaneEntries(); len(kept) > 0 {
+		snap.BlockedHosts, snap.BlocklistMode = kept, bl.Mode()
+	}
+}
+
 func (c *DataPlaneClient) fetchAndApply(ctx context.Context) {
 	// CHAOS-91: a CP address list deferred by a failed redial is retried at the
 	// top of EVERY cycle — before the delta fast path, which returns early on
@@ -765,6 +780,7 @@ func (c *DataPlaneClient) fetchAndApply(ctx context.Context) {
 		markConfigSnapshotApplyRejected()
 		return
 	}
+	keepLastGoodBlocklist(&snapForDisk)
 	persistDPLastGoodConfigSnapshot(snapForDisk)
 	dpMarkCPPollHealthy()
 	markConfigSnapshotApplyOK()

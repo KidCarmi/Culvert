@@ -2011,8 +2011,11 @@ func applySnapshotBlocklist(snap ConfigSnapshot) {
 	// The exceptions ride in the same section for the same reason: they
 	// override the list in either mode. Absent (an older CP) keeps the node's
 	// last-known exceptions; [] replaces them with none.
+	//
+	// An absent list (null) is not a clear (CHAOS-147, CLU-010): the control
+	// plane restored none, so the node keeps its list and mode. [] is a clear.
 	mode, _ := snapshotBlocklistMode(snap.BlocklistMode, snap.Version)
-	state := blocklist.ControlPlaneState{Hosts: snap.BlockedHosts, Mode: mode}
+	state := blocklist.ControlPlaneState{Hosts: snap.BlockedHosts, Mode: mode, PolicyAbsent: snap.BlockedHosts == nil}
 	if snap.BlocklistAlwaysAllowed != nil {
 		state.Exceptions, state.ExceptionsSet = snap.BlocklistAlwaysAllowed, true
 	}
@@ -2397,7 +2400,9 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 	// is the explicit disable; without it (an older CP) an omitted endpoint
 	// is "" and stops them, exactly as before the marker existed.
 	if snap.OTLPEndpoint != nil || !snap.PresenceExplicit {
-		applySnapshotOTLPEndpoint(derefOr(snap.OTLPEndpoint, ""))
+		// CHAOS-130: each exporter is reconciled from its own state, so one
+		// stopped on its own is restored and a disable reaches both.
+		reconcileOTLPPairToEndpoint(derefOr(snap.OTLPEndpoint, ""))
 	}
 
 	// Node groups.
@@ -2406,21 +2411,6 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 	}
 
 	reportDroppedStartupOrderSlices(snap)
-}
-
-// applySnapshotOTLPEndpoint applies an authoritative OTLP endpoint: a
-// non-empty one (re)configures both exporters when it differs from the live
-// one; "" stops both, the same disable as the local admin's (apiOTLPConfig).
-func applySnapshotOTLPEndpoint(endpoint string) {
-	if endpoint != "" {
-		if !globalOTLP.Enabled() || globalOTLP.Endpoint() != endpoint {
-			globalOTLP.Configure(endpoint, nil)
-			globalOTLPTraces.Configure(endpoint, nil)
-		}
-	} else if globalOTLP.Enabled() {
-		globalOTLP.Stop()
-		globalOTLPTraces.Stop()
-	}
 }
 
 // reportDroppedStartupOrderSlices logs any CP-authoritative snapshot slice that
@@ -2805,8 +2795,6 @@ func CurrentConfigSnapshot() ConfigSnapshot {
 	baseURL, trustFwd, otlpEndpoint := cfg.ProxyBaseURL(), trustForwardedHeaders, globalOTLP.Endpoint()
 	snap := ConfigSnapshot{
 		Epoch:                 globalHA.CurrentEpoch(), // ADR-0005 S3: DP-side fence input
-		BlockedHosts:          bl.List(),
-		BlocklistMode:         bl.Mode(),
 		IPFilterMode:          ipf.Mode(),
 		IPList:                ipf.List(),
 		RateLimitRPM:          rl.Limit(),
@@ -2913,8 +2901,15 @@ func captureOwnedLists(snap *ConfigSnapshot) {
 	ps, policyAuth := policyStore.SnapshotForPublish()
 	snap.PolicyRules = wireList("policy_rules", ps.Rules, policyAuth)
 	snap.PolicyVersion = ps.Version
-	// Blocklist exceptions (CFG-001): the list and mode always travel; the
-	// exceptions travel as an owner list, absent while unproven.
+	// Blocklist (CHAOS-147): a control plane that restored no blocklist
+	// publishes list and mode as absent, so the fleet keeps both. The mode
+	// goes with the list because it decides what the list means.
+	blHosts, blMode, blAuth := bl.PolicyForPublish()
+	snap.BlockedHosts = wireList("blocked_hosts", blHosts, blAuth)
+	if blAuth {
+		snap.BlocklistMode = blMode
+	}
+	// Its exceptions (CFG-001) are an owner list of their own.
 	blExceptions, blExceptionsAuth := bl.ExceptionsForPublish()
 	snap.BlocklistAlwaysAllowed = wireList("blocklist_always_allowed", blExceptions, blExceptionsAuth)
 	sslPatterns, sslAuth := sslBypass.ListForPublish()
