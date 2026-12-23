@@ -9,6 +9,29 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A forward clock step no longer destroys session revocations (CHAOS-141).**
+  The revocation list answered two different questions with one wall-clock
+  test: *must this revocation be honoured?* and *may this revocation be
+  forgotten?* The first must read the wall clock, because that is the clock the
+  cookie verifier reads. The second must not, because a wall clock steps —
+  chrony correcting a drifted container host, a VM resumed onto a bad clock, a
+  dead RTC, an operator fixing a wrong year. A step past a revocation's expiry
+  therefore made every live entry look expired and the eviction **deleted** it:
+  from memory, then from the revocations file the next save rewrites, then from
+  the fleet, because the data-plane sync round and the Control Plane aggregator
+  replace a node's published list with the swept one. Nothing had to be done
+  for it to fire — the entry-count surfaces sweep, and they are on every
+  Prometheus scrape, the cluster API and the revocation health report, while
+  the lazy eviction sits on the proxy authentication path. When the clock was
+  then corrected, the cookie verifier accepted the cookie again while the
+  revocation that refused it was gone: **a logged-out session, or a deleted
+  account's session, authenticated again.** A delete now requires the entry to
+  be expired on the wall clock AND on a reading no clock step can move (the
+  process's monotonic clock), so a step makes entries unhonoured — correct, the
+  verifier refuses them too — but never forgettable, and a correction finds
+  them intact. Genuine expiry is unchanged: real elapsed time advances both
+  readings. A clock *rollback* was and remains safe.
+
 - **A SIGHUP reload no longer replaces header rewrite rules saved through the
   admin UI.** Once `admin_settings.json` owns the rewrite rules
   (`rewrite_rules_saved`, or a non-empty `rewrite_rules` written by an older
