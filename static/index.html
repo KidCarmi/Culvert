@@ -962,6 +962,15 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
     <span>Some console accounts are held at the viewer role because the saved user file names a role this version does not recognise (for example after restoring a backup from a newer version). If your account should have more access, ask an administrator to choose its role. If no administrator can sign in, recover from the host shell with --reset-password username:newpassword, which restores the admin role (and removes that account's two-factor enrollment).</span>
   </div>
 
+  <!-- Managed data plane (CFG-001): the control plane governs most policy and
+       security settings here and the server answers a local change with 409.
+       Said before an admin fills in a form, not only when the save fails.
+       Driven by /api/stats managedDataPlane; text per view in managedDPViews. -->
+  <div id="managed-dp-banner" class="banner info" role="status" style="display:none;margin:14px 28px 0">
+    <svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg>
+    <span id="managed-dp-msg"></span>
+  </div>
+
   <div class="content">
 
     <!-- ── DASHBOARD ─────────────────────────────────────────────────────── -->
@@ -6342,6 +6351,41 @@ const viewLeaveGuards = {
   },
 };
 
+// Managed data plane (CFG-001): per view, what the control plane governs and
+// what stays this node's own. The server decides (dp_ownership_gate.go); this
+// only explains it. TestManagedDPBanner_* fail when a governed setting's view
+// has no entry here.
+let _managedDP = false;
+const managedDPViews = {
+  policy:      { governed: 'The policy rules and the default action' },
+  authpolicy:  { governed: 'The authentication rules', local: 'The emergency switch for exempt rules is still this node\'s own.' },
+  policylearn: { governed: 'The policy rules', local: 'Accepting a recommendation only creates a draft on this node, and committing that draft is refused.' },
+  urlcat:      { governed: 'The URL categories, the SaaS feed settings and the category overrides' },
+  catgroups:   { governed: 'The category groups' },
+  decprofiles: { governed: 'The decryption profiles' },
+  rewrite:     { governed: 'The header rewrite rules' },
+  fileblock:   { governed: 'The blocked file extensions and the file profiles' },
+  certificates:{ governed: 'The SSL bypass patterns', local: 'Certificates on this page are not covered by this notice.' },
+  idproviders: { governed: 'The identity provider profiles' },
+  blocklist:   { governed: 'The blocklist mode, the exceptions and the entries the control plane sends', local: 'In block mode you can still add this node\'s own blocks and feeds.' },
+  security:    { governed: 'The IP filter, rate limits and their exemptions, DPI bypass hosts, the threat domain allowlist and the per-IP connection cap', local: 'Other settings on this page are still this node\'s own.' },
+  pac:         { governed: 'The PAC profiles, proxy pools and exclusions', local: 'The PAC proxy host and port are still this node\'s own.' },
+  settings:    { governed: 'The external base URL, forwarded-header trust, the OTLP endpoint and the session signing key', local: 'An import that would change a control plane setting is refused whole, and a rollback leaves those settings as they are. Other settings on this page are still this node\'s own.' },
+  cluster:     { governed: 'The node groups, bandwidth policies and seeded lists' },
+};
+function renderManagedDPBanner() {
+  const b = document.getElementById('managed-dp-banner');
+  if (!b) return;
+  const v = _managedDP ? managedDPViews[currentView] : null;
+  b.style.display = v ? '' : 'none';
+  if (!v) return;
+  const text = 'This node is a data plane managed by a control plane. ' + v.governed +
+    ' can only be changed on the control plane; a change made here is refused.' + (v.local ? ' ' + v.local : '');
+  // Written only when it changes: the poll must not re-announce a live region.
+  const m = document.getElementById('managed-dp-msg');
+  if (m.textContent !== text) m.textContent = text;
+}
+
 function switchView(name) {
   var mcpxPrevView = currentView;   // PR-UX-8: for MCP route push/replace decision
   // PR-UX-8: a READ-ONLY route restore (Back/Forward/deep link) is navigation the
@@ -6370,6 +6414,7 @@ function switchView(name) {
   const m = viewMeta[name] || {};
   document.getElementById('topbar-title').textContent = m.title || name;
   document.getElementById('topbar-meta').textContent  = m.meta  || '';
+  renderManagedDPBanner();
   if (name === 'idproviders')    loadIdPList();
   if (name === 'audit')          loadAuditLog();
   if (name === 'blocklist')      fetchBlocklistFeed();
@@ -8689,6 +8734,8 @@ function describeLogPersistence(s) {
 async function fetchStats() {
   try {
     const s = await api('/api/stats');
+    _managedDP = s.managedDataPlane === true;
+    renderManagedDPBanner();
     document.getElementById('d-total').textContent   = fmt(s.total);
     document.getElementById('d-allowed').textContent = fmt(s.allowed);
     document.getElementById('d-blocked').textContent = fmt(s.blocked);
@@ -9759,13 +9806,18 @@ async function addException() {
   const host = input.value.trim();
   if (!host) return;
   try {
-    await api('/api/blocklist/exceptions', {
+    const d = await api('/api/blocklist/exceptions', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({host})
     });
     input.value = '';
-    toast('Exception added for ' + host, 'success');
+    // Report what the server stored, not what was sent: a skipped entry, or one
+    // saved but inert or unusually broad, would otherwise look like a success.
+    const skip = d && d.skipped && d.skipped[0], warn = d && d.warnings && d.warnings[0];
+    if (skip) toast('Exception not saved: ' + skip.reason, 'error');
+    else if (warn) toast('Exception saved as ' + warn.host + ', but it ' + warn.reason, 'warning');
+    else toast('Exception added for ' + host, 'success');
     fetchExceptions(); fetchStats();
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
@@ -17251,7 +17303,11 @@ function renderTacTrust(d) {
     return '<tr><td>' + escHtml(String(k.key_id)) + active + '</td><td>' + escHtml(String(k.source || '')) +
       '</td><td style="font-family:monospace;font-size:.72rem">' + escHtml(String(k.fingerprint || '')) + '</td></tr>';
   }).join('');
-  el.innerHTML = '<table class="tbl"><thead><tr><th>Key id</th><th>Source</th><th>SHA-256 fingerprint (verify out-of-band)</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  const unresolved = d.active_key_unresolved
+    ? '<p class="hint" role="alert" style="color:var(--red)">No key is active: CULVERT_TAC_ACTIVE_KEY_ID=' + escHtml(JSON.stringify(String(d.active_key_unresolved))) +
+      ' names none of the keys below, so Upload to TAC is refused. Set it to one of these key ids, or unset it to use the first key, then restart.</p>'
+    : '';
+  el.innerHTML = unresolved + '<table class="tbl"><thead><tr><th>Key id</th><th>Source</th><th>SHA-256 fingerprint (verify out-of-band)</th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
 
 async function loadUploads() {
@@ -20255,11 +20311,14 @@ async function loadHA(isCP) {
         // Not failover-ready: an automatic promotion would be refused because
         // this standby holds no fresh copy of the leader's configuration.
         const blocked = r.auto_promote_blocked ? `<br><span style="font-size:.65rem;color:#ef4444">auto-failover blocked: ${escHtml(String(r.auto_promote_blocked))}</span>` : '';
+        // Lease mode: this node's own Control Plane listener is dark, so an
+        // automatic promotion is refused even when the sync is fresh.
+        const listenerBlocked = r.auto_promote_listener_blocked ? `<br><span style="font-size:.65rem;color:#ef4444">auto-failover blocked: ${escHtml(String(r.auto_promote_listener_blocked))}</span>` : '';
         // Leader reachable but its bundles are not being applied: the failure
         // streak stays at 0 by design, so this is the only sign of the stall.
         const refused = r.sync_refused ? `<br><span style="font-size:.65rem;color:#ef4444">leader answers, ${escHtml(String(r.sync_refused))} bundle(s) not applied - replication stalled</span>` : '';
         document.getElementById('ha-sync-val').innerHTML =
-          `<span style="color:${syncColor}">${escHtml(String(failCount))}/${escHtml(String(r.sync_max_fail))} failed</span>${lastOk}${refused}${blocked}`;
+          `<span style="color:${syncColor}">${escHtml(String(failCount))}/${escHtml(String(r.sync_max_fail))} failed</span>${lastOk}${refused}${blocked}${listenerBlocked}`;
       } else {
         syncCard.style.display = 'none';
         syncNote.style.display = 'none';
@@ -20545,6 +20604,32 @@ async function loadClusterMetrics(show) {
   } catch(e) { panel.style.display = 'none'; }
 }
 
+// convRestartState - what a data plane would come back on if it restarted
+// now, from the durability fields its heartbeat reports (PR6). Display only:
+// it never changes "converged". A build that predates the fields reports
+// durability_reported=false; its zero/false values mean unknown, not lost.
+function convRestartState(n) {
+  if (!n || !n.reporting || !n.durability_reported) {
+    return { text: 'Unknown', color: 'var(--muted)',
+      hint: 'This node does not report restart durability (older build or no telemetry).' };
+  }
+  if (!n.stores_durable) {
+    return { text: 'Not durable', color: '#ef4444',
+      hint: 'A configuration store write on this node has not landed on disk. Check its config_store_durability diagnostics row.' };
+  }
+  const lg = Number(n.last_good_version) || 0, cv = Number(n.config_version) || 0;
+  if (lg < cv) {
+    return { text: 'Would revert to v' + lg, color: '#f59e0b',
+      hint: 'Enforcing v' + cv + ' but its last-known-good file holds v' + lg + '. Check its dp_last_known_good_config diagnostics row.' };
+  }
+  return { text: 'Durable (v' + lg + ')', color: '#22c55e',
+    hint: 'A restart re-applies the version this node enforces.' };
+}
+
+function convRestartCellHTML(st) {
+  return '<td style="color:' + st.color + '" title="' + escHtml(st.hint) + '">' + escHtml(st.text) + '</td>';
+}
+
 // Config-sync fleet convergence (T3 P1). Read-only: which DPs are current,
 // which lag, which drifted (at the CP version but a different blocklist
 // fingerprint). CP-only panel.
@@ -20567,7 +20652,8 @@ async function loadClusterConvergence(show) {
       return;
     }
     nodes.sort((a,b) => (a.converged === b.converged) ? (b.versions_behind - a.versions_behind) : (a.converged ? 1 : -1));
-    let html = '<table class="table" style="font-size:.82rem"><thead><tr><th>Node</th><th>Version</th><th>Behind</th><th>Status</th></tr></thead><tbody>';
+    let html = '<table class="table" style="font-size:.82rem"><thead><tr><th>Node</th><th>Version</th><th>Behind</th><th>Status</th>'
+      + '<th title="What this node would enforce if it restarted now">Restart</th></tr></thead><tbody>';
     nodes.forEach(n => {
       let status, color;
       if (!n.reporting) { status = 'No telemetry'; color = 'var(--muted)'; }
@@ -20577,7 +20663,8 @@ async function loadClusterConvergence(show) {
       html += '<tr><td>' + escHtml(n.node_id) + '</td>'
         + '<td>v' + (n.config_version || 0) + '</td>'
         + '<td>' + (n.versions_behind || 0) + '</td>'
-        + '<td style="color:' + color + '">' + status + '</td></tr>';
+        + '<td style="color:' + color + '">' + status + '</td>'
+        + convRestartCellHTML(convRestartState(n)) + '</tr>';
     });
     html += '</tbody></table>';
     el.innerHTML = html;
