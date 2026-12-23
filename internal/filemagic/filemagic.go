@@ -90,9 +90,15 @@ func Detect(data []byte) *Sig {
 // expectedCTForMagic maps magic signature types to Content-Type substrings that
 // are considered legitimate (not a polyglot disguise).
 var expectedCTForMagic = map[string][]string{
-	"PE":        {"application/x-dosexec", "application/x-msdownload", "application/octet-stream"},
-	"ELF":       {"application/x-executable", "application/x-elf", "application/octet-stream"},
-	"ZIP":       {"application/zip", "application/x-zip", "application/java-archive", "application/vnd.openxmlformats", "application/octet-stream"},
+	"PE":  {"application/x-dosexec", "application/x-msdownload", "application/octet-stream"},
+	"ELF": {"application/x-executable", "application/x-elf", "application/octet-stream"},
+	"ZIP": {
+		"application/zip", "application/x-zip", "application/java-archive", "application/vnd.openxmlformats", "application/octet-stream",
+		// Formats that ARE a ZIP file. Macro-enabled Office
+		// (application/vnd.ms-*.macroEnabled) is deliberately absent: it is a
+		// common malware carrier and stays refused.
+		"application/epub+zip", "application/vnd.android.package-archive", "application/vnd.oasis.opendocument", "application/vnd.apple.pkpass",
+	},
 	"ZIP-empty": {"application/zip", "application/x-zip", "application/java-archive", "application/vnd.openxmlformats", "application/octet-stream"},
 	"RAR":       {"application/x-rar", "application/vnd.rar", "application/octet-stream"},
 	"7Z":        {"application/x-7z", "application/octet-stream"},
@@ -109,7 +115,11 @@ var expectedCTForMagic = map[string][]string{
 // formats. When the body hasn't been decompressed, their magic bytes are
 // expected and should not trigger polyglot detection for web content types.
 var compressionMagicTypes = map[string][]string{
-	"GZIP":  {"application/gzip", "application/x-gzip", "application/octet-stream"},
+	"GZIP": {
+		"application/gzip", "application/x-gzip", "application/octet-stream",
+		// A .tar.gz is commonly labelled as the tar inside it.
+		"application/x-tar", "application/x-gtar", "application/x-compressed-tar", "application/x-tgz",
+	},
 	"ZSTD":  {"application/zstd", "application/octet-stream"},
 	"BZIP2": {"application/x-bzip2", "application/octet-stream"},
 }
