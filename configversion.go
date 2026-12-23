@@ -1300,9 +1300,10 @@ func diffPolicyRules(a, b []PolicyRule, out *[]configChange) {
 // position among the rules stored at that priority.
 type policyRuleSlot struct{ priority, nth int }
 
-func policyRuleSlots(rules []PolicyRule) ([]policyRuleSlot, map[policyRuleSlot]*PolicyRule) {
-	keys := make([]policyRuleSlot, len(rules))
-	bySlot := make(map[policyRuleSlot]*PolicyRule, len(rules))
+// policyRuleSlots returns each rule's slot, in order, and the rules by slot.
+func policyRuleSlots(rules []PolicyRule) (keys []policyRuleSlot, bySlot map[policyRuleSlot]*PolicyRule) {
+	keys = make([]policyRuleSlot, len(rules))
+	bySlot = make(map[policyRuleSlot]*PolicyRule, len(rules))
 	seen := make(map[int]int, len(rules))
 	for i := range rules {
 		pri := rules[i].Priority

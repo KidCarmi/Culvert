@@ -388,12 +388,14 @@ func TestDiffPolicyRules_TiedPriorities(t *testing.T) {
 		"swapped":     {{Priority: 5, Name: "second"}, {Priority: 5, Name: "first"}},
 	} {
 		var changes []configChange
-		if diffPolicyRules(a, b, &changes); len(changes) != 1 {
+		diffPolicyRules(a, b, &changes)
+		if len(changes) != 1 {
 			t.Errorf("%s: %d changes, want 1", name, len(changes))
 		}
 	}
 	var none []configChange
-	if diffPolicyRules(a, a, &none); len(none) != 0 {
+	diffPolicyRules(a, a, &none)
+	if len(none) != 0 {
 		t.Errorf("identical tied rules reported as changed: %+v", none)
 	}
 }
