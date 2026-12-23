@@ -72,6 +72,8 @@ func fixtureRegistry() *Registry {
 		}}},
 		Audit:          fixtureAudit(),
 		Qualifications: Qualifications{Version: 1},
+		Frontend:       FrontendPackages{Version: 1},
+		Assets:         Assets{Version: 1},
 	}
 }
 
@@ -503,7 +505,7 @@ func TestPackages_UndeclaredApplianceOrImagePackage(t *testing.T) {
 
 func TestLoad_RejectsUnknownKeys(t *testing.T) {
 	files := fstest.MapFS{}
-	for _, name := range []string{PolicyFile, ModulesFile, SuppliersFile, EgressFile, ExceptionsFile, FindingsFile, AuditFile, QualificationFile} {
+	for _, name := range []string{PolicyFile, ModulesFile, SuppliersFile, EgressFile, ExceptionsFile, FindingsFile, AuditFile, QualificationFile, FrontendPackagesFile, AssetsFile} {
 		files[name] = &fstest.MapFile{Data: []byte("version: 1\n")}
 	}
 	if _, err := Load(files); err != nil {

@@ -1,0 +1,37 @@
+# Declared license of every npm package the BUILT admin UI contains. The list
+# is held to frontend/bundle-inventory.json, which the frontend build writes
+# from the bundler's own module graph: the packages whose modules are in the
+# emitted chunks, not the packages package-lock.json installs. Sorted by name.
+# No versions: the lockfile pins them, and the gate re-reads the license text
+# of the exact version the build used. `compliancecheck frontend -propose`
+# prints entries for bundled packages that have none.
+version: 1
+packages:
+  - name: "@tanstack/query-core"
+    license: MIT
+  - name: "@tanstack/react-query"
+    license: MIT
+  - name: react
+    license: MIT
+  - name: react-dom
+    license: MIT
+  - name: react-router
+    license: MIT
+  - name: rolldown
+    license: MIT
+    note: >-
+      A development dependency, not a production one: the bundler injects its
+      own runtime helper (rolldown/runtime.js) into the entry chunk. Only that
+      helper ships.
+  - name: scheduler
+    license: MIT
+  - name: vite
+    license: MIT
+    note: >-
+      A development dependency, not a production one: the build tool injects
+      its own helpers (vite/preload-helper.js, vite/modulepreload-polyfill.js)
+      into the entry chunk. Only those ship; they are Vite's own code under
+      the "Vite core license" at the head of its LICENSE.md. That file also
+      reproduces the licenses of the dependencies bundled into the Vite tool
+      itself (BSD-2-Clause, CC0-1.0, ISC, MIT by its own summary), none of
+      which is in the admin UI bundle; the notices reproduce the file whole.

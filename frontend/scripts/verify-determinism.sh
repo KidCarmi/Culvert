@@ -3,7 +3,8 @@
 # (default 2 in CI; 5 for release evidence) in isolated clean directories from
 # identical source + lockfiles + toolchain, then requires every output tree —
 # complete relative-path inventory, size, and SHA-256 of EVERY file, plus the
-# generated types file — to be byte-identical. Fails on any added, missing,
+# generated types file and the bundle's third-party inventory — to be
+# byte-identical. Fails on any added, missing,
 # renamed, or changed file.
 set -eu
 N="${1:-2}"
@@ -49,6 +50,11 @@ while [ "$i" -le "$N" ]; do
       cd ..
       printf '%s %s %s\n' "$(sha256sum src/api/types.gen.ts | cut -d' ' -f1)" \
         "$(wc -c <src/api/types.gen.ts | tr -d ' ')" "./src/api/types.gen.ts"
+      # The third-party inventory the build writes beside dist (license
+      # texts and digests of what the bundle contains) is generated output
+      # too and must be as reproducible as the bundle it describes.
+      printf '%s %s %s\n' "$(sha256sum bundle-inventory.json | cut -d' ' -f1)" \
+        "$(wc -c <bundle-inventory.json | tr -d ' ')" "./bundle-inventory.json"
     } >"$WORK/SHA256SUMS.build$i"
   )
   echo "build $i root hash: $(sha256sum "$WORK/SHA256SUMS.build$i" | cut -d' ' -f1)"

@@ -245,6 +245,10 @@ type Registry struct {
 	Audit      AuditMap
 	// Qualifications is the engineering qualification register.
 	Qualifications Qualifications
+	// Frontend declares the npm packages the built admin UI contains.
+	Frontend FrontendPackages
+	// Assets records every file a product binary embeds.
+	Assets Assets
 }
 
 // Load reads and strictly parses every registry file from dir. An unknown key
@@ -263,6 +267,8 @@ func Load(dir fs.FS) (*Registry, error) {
 		{FindingsFile, &r.Findings},
 		{AuditFile, &r.Audit},
 		{QualificationFile, &r.Qualifications},
+		{FrontendPackagesFile, &r.Frontend},
+		{AssetsFile, &r.Assets},
 	} {
 		data, err := fs.ReadFile(dir, f.name)
 		if err != nil {
@@ -347,6 +353,8 @@ func Validate(r *Registry, today time.Time) []string {
 	validateFindings(&p, r, supplierIDs)
 	validateAudit(&p, r)
 	validateQualifications(&p, r, supplierIDs)
+	validateFrontendPackages(&p, r)
+	validateAssets(&p, r)
 	return p
 }
 

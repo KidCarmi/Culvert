@@ -1,0 +1,131 @@
+# Every file a product binary embeds through a //go:embed directive, except
+# the built admin UI's own JavaScript, CSS, shell and manifest, which
+# frontend/bundle-inventory.json describes file by file. internal/compliance
+# finds the embedded files from the directives themselves and fails when one
+# has no record here, when a record is stale, and when a pinned digest or
+# marker no longer matches the file. Sorted by path.
+#
+# origin: project (written for Culvert), generated (written by a build step of
+# this repository), third-party (an upstream file carried unchanged; needs
+# sha256). `components` is the third-party material inside the file; a
+# component with a license needs the verbatim text under compliance/notices/,
+# and one nobody could establish is recorded as `unverified`. `open` lists
+# what is not established; open items are reported, not assumed away.
+version: 1
+assets:
+  - path: cmd/culvert-maint/internal/lifecyclemodel/baseline.json
+    kind: data
+    origin: generated
+    source: test/lifecycle-conformance/update-baseline.sh (baseline.go baselineNote), from this repository's lifecycle model
+  - path: cmd/culvert-maint/internal/lifecyclemodel/observed.json
+    kind: data
+    origin: generated
+    source: this repository's lifecycle conformance tooling (observed.go ObservedNote)
+  - path: cmd/culvert-maint/internal/lifecyclemodel/properties.json
+    kind: data
+    origin: project
+    source: cmd/culvert-maint/internal/lifecyclemodel (the maintenance agent's own property list)
+  - path: internal/urlcat/default_categories.json
+    kind: data
+    origin: project
+    source: First-party curated SaaS category seed list (suppliers.yaml SUP-CULVERT; finding F-021 covers its outbound licence)
+  - path: static/chart.umd.js
+    kind: script
+    origin: third-party
+    source: npm chart.js@4.4.0, file dist/chart.umd.js
+    sha256: 321e3a3fa98da4aaa957d10be57cbb514de0989eed8f9d726b5d05902cd01904
+    components:
+      - name: chart.js
+        version: 4.4.0
+        license: MIT
+        source: https://registry.npmjs.org/chart.js/-/chart.js-4.4.0.tgz
+        notice: compliance/notices/third-party/chart.js-4.4.0.LICENSE.txt
+        evidence: >-
+          2026-12-23: the registry tarball's dist/chart.umd.js has the same
+          SHA-256 as static/chart.umd.js; the notice is the tarball's
+          LICENSE.md, unchanged.
+      - name: "@kurkle/color"
+        version: 0.3.2
+        license: MIT
+        source: https://registry.npmjs.org/@kurkle/color/-/color-0.3.2.tgz
+        notice: compliance/notices/third-party/kurkle-color-0.3.2.LICENSE.txt
+        evidence: >-
+          2026-12-23: chart.umd.js inlines this package and keeps its banner
+          ("@kurkle/color v0.3.2"); the notice is the LICENSE.md of that
+          version's registry tarball, unchanged.
+    note: >-
+      The file ends in a sourceMappingURL comment for chart.umd.js.map, which
+      is not shipped.
+  - path: static/index.html
+    kind: page
+    origin: project
+    source: The legacy admin page, authored in this repository (inline CSS and JavaScript, no external request)
+    markers:
+      - text: "<symbol id="
+        count: 42
+        why: the icon sprite was reviewed symbol by symbol; a new icon needs its origin recorded
+      - text: "/*!"
+        count: 0
+        why: no vendored code with a license banner is inlined
+      - text: "@license"
+        count: 0
+        why: no vendored code with a license banner is inlined
+    components:
+      - name: feather-icons
+        version: 4.29.2
+        license: MIT
+        source: https://registry.npmjs.org/feather-icons/-/feather-icons-4.29.2.tgz
+        notice: compliance/notices/third-party/feather-icons-4.29.2.LICENSE.txt
+        evidence: >-
+          2026-12-23: 31 of the sprite's 42 symbols have exactly the shapes
+          (element, coordinates, path data) of an icon in this version's
+          dist/icons: activity, list, shield, slash, box, tag, layers, award,
+          share-2, globe, arrow-up-circle, send, tool, check-square, users,
+          download, upload, refresh-cw, save, trash-2, clipboard, search,
+          bar-chart-2, clock, lock, unlock, inbox, rss, moon, alert-triangle,
+          sun. No file in the repository names the source; the version the
+          shapes were taken from is not established, only that they equal
+          this one.
+      - name: lucide-static
+        version: 1.96.0
+        license: ISC AND MIT
+        source: https://registry.npmjs.org/lucide-static/-/lucide-static-1.96.0.tgz
+        notice: compliance/notices/third-party/lucide-static-1.96.0.LICENSE.txt
+        evidence: >-
+          2026-12-23: the sprite's i-dashboard symbol has exactly the shapes
+          of icons/layout-dashboard.svg in this version. The package's LICENSE
+          is ISC with an MIT part for icons derived from Feather.
+    open:
+      - >-
+        10 sprite symbols (i-flask, i-shield-alert, i-key, i-file-x, i-pencil,
+        i-id, i-landmark, i-server, i-gear, i-file) match no icon of
+        feather-icons 4.29.2 or lucide-static 1.96.0 shape for shape. Whether
+        they were drawn for Culvert or adapted from an icon set is not
+        established.
+      - >-
+        The page is about 1.4 MB of hand-maintained HTML, CSS and JavaScript.
+        The check sees license banners and the icon sprite; a snippet pasted
+        without a banner is invisible to it.
+  - path: static/logo.png
+    kind: image
+    origin: project
+    source: The Culvert logo (also shown in README.md)
+    open:
+      - >-
+        No record in the repository says who made the image, with which tool,
+        or under which terms. Brand and image rights are finding F-040.
+  - path: trusted_root.json
+    kind: data
+    origin: third-party
+    source: https://raw.githubusercontent.com/sigstore/root-signing/main/targets/trusted_root.json (trusted_root.provenance.txt)
+    sha256: 6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66
+    components:
+      - name: Sigstore public-good trusted root
+        version: fetched 2026-06-26
+        license: unverified
+        source: github.com/sigstore/root-signing
+        evidence: >-
+          trusted_root.provenance.txt records the source URL, the fetch date
+          and this digest. Public keys and certificates only. The terms
+          under which the root-signing repository publishes the file were
+          not read in this review.

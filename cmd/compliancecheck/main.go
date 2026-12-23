@@ -13,6 +13,13 @@
 //	    declared module from the module cache and compare it with the
 //	    declaration.
 //
+//	compliancecheck frontend [-propose]
+//	    Print what the built admin UI bundle contains, from the build's own
+//	    inventory (frontend/bundle-inventory.json): every npm package with
+//	    its version, declared license, the license its text reads as and the
+//	    policy's standing. With -propose, print a frontend-packages.yaml
+//	    entry for every bundled package that has none.
+//
 //	compliancecheck propose [-modcache dir]
 //	    Print a go-modules.yaml entry for every required module that has
 //	    none, with the license its text reads as. A proposal is a starting
@@ -20,7 +27,10 @@
 //
 //	compliancecheck binary <file>...
 //	    Artifact level: refuse a built binary that links an undeclared module
-//	    or one whose license the policy does not allow.
+//	    or one whose license the policy does not allow. For a binary that
+//	    embeds files, the embedded admin UI bundle and the embedded files'
+//	    third-party components are read from the tree it was built from and
+//	    held to the same rule (and so they are for the next four commands).
 //
 //	compliancecheck notices -binary <file> [-name n] [-o out] [-modcache dir]
 //	    Write the third-party notices for a built binary.
@@ -75,7 +85,7 @@ const registryDir = "compliance"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: compliancecheck verify | egress | licenses | propose | binary | notices | verify-notices | packages | release | approve | verify-verdict | dashboard")
+		fmt.Fprintln(os.Stderr, "usage: compliancecheck verify | egress | licenses | propose | frontend | binary | notices | verify-notices | packages | release | approve | verify-verdict | dashboard")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2:], os.Stdout); err != nil {
@@ -98,6 +108,8 @@ func run(cmd string, args []string, out io.Writer) error {
 		return runLicenses(reg, args, out)
 	case "propose":
 		return runPropose(reg, args, out)
+	case "frontend":
+		return runFrontend(reg, args, out)
 	case "binary":
 		return runBinary(reg, args, out)
 	case "notices":
@@ -143,13 +155,102 @@ func runVerify(reg *compliance.Registry, out io.Writer) error {
 		return err
 	}
 	problems = append(problems, images...)
+	inv, err := compliance.ReadBundleInventory(root)
+	if err != nil {
+		return err
+	}
+	bundle, err := compliance.CheckBundle(reg, inv, root)
+	if err != nil {
+		return err
+	}
+	problems = append(problems, bundle...)
+	assets, err := compliance.CheckAssets(reg, root)
+	if err != nil {
+		return err
+	}
+	problems = append(problems, assets...)
 	if err := report("legal compliance gate", problems); err != nil {
 		return err
 	}
-	say(out, "legal compliance gate: %d modules, %d suppliers, %d hosts, %d exceptions, %d findings: ok\n",
-		len(reg.Modules.Modules), len(reg.Suppliers.Suppliers), len(reg.Egress.Hosts),
+	say(out, "legal compliance gate: %d modules, %d bundled npm packages, %d embedded files, %d suppliers, %d hosts, %d exceptions, %d findings: ok\n",
+		len(reg.Modules.Modules), len(inv.Packages), len(reg.Assets.Assets), len(reg.Suppliers.Suppliers), len(reg.Egress.Hosts),
 		len(reg.Exceptions.Exceptions), len(reg.Findings.Findings))
+	sayOpenItems(reg, out)
 	return nil
+}
+
+// sayOpenItems prints what the asset register records as not established.
+// They are tracked unknowns, not passes.
+func sayOpenItems(reg *compliance.Registry, out io.Writer) {
+	open := compliance.OpenItems(reg)
+	if len(open) == 0 {
+		return
+	}
+	say(out, "open items in %s (not established; reported, not assumed):\n", compliance.AssetsFile)
+	for _, o := range open {
+		say(out, "  - %s\n", o)
+	}
+}
+
+// loadBinary reads a built binary and, from the tree it was built from, the
+// third-party material it embeds. It refuses when that material cannot be
+// established: an embedded file with no record, or a bundle whose inventory
+// is missing, stale or undeclared.
+func loadBinary(reg *compliance.Registry, path string) (*compliance.BinaryInfo, error) {
+	bi, err := compliance.ReadBinary(path)
+	if err != nil {
+		return nil, err
+	}
+	embedded, problems, err := compliance.ResolveEmbedded(reg, os.DirFS("."), bi.Main)
+	if err != nil {
+		return nil, err
+	}
+	if err := report("files embedded in "+path, problems); err != nil {
+		return nil, err
+	}
+	bi.Embedded = embedded
+	return bi, nil
+}
+
+// runFrontend reports what the built admin UI bundle contains.
+func runFrontend(reg *compliance.Registry, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("frontend", flag.ContinueOnError)
+	propose := fs.Bool("propose", false, "print a frontend-packages.yaml entry for every undeclared bundled package")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	root := os.DirFS(".")
+	inv, err := compliance.ReadBundleInventory(root)
+	if err != nil {
+		return err
+	}
+	if *propose {
+		for _, p := range compliance.ProposeFrontend(reg, inv) {
+			say(out, "  - name: %q\n    license: %s\n", p.Name, p.License)
+		}
+		return nil
+	}
+	lines, locked, err := compliance.BundleReport(reg, inv, root)
+	if err != nil {
+		return err
+	}
+	devOnly := 0
+	for _, l := range lines {
+		note := ""
+		if l.DevOnly {
+			devOnly++
+			note = "\t(development-only in the lockfile)"
+		}
+		say(out, "%s\t%s\tdeclared %s\ttext reads as %s\t%s\t%d modules\t%d bytes%s\n",
+			l.Name, l.Version, l.Declared, l.Read, l.Standing, l.Modules, l.Bytes, note)
+	}
+	say(out, "%d npm packages in the built bundle (%d of them development-only in the lockfile); %s pins %d package names; %d bundle files; %d first-party modules\n",
+		len(lines), devOnly, compliance.FrontendLockfile, locked, len(inv.Files), inv.AppModules)
+	problems, err := compliance.CheckBundle(reg, inv, root)
+	if err != nil {
+		return err
+	}
+	return report("admin UI bundle", problems)
 }
 
 func runEgress(reg *compliance.Registry, out io.Writer) error {
@@ -257,14 +358,14 @@ func runBinary(reg *compliance.Registry, args []string, out io.Writer) error {
 		return fmt.Errorf("binary: name at least one built binary")
 	}
 	for _, path := range args {
-		bi, err := compliance.ReadBinary(path)
+		bi, err := loadBinary(reg, path)
 		if err != nil {
 			return err
 		}
 		if err := report(path, compliance.CheckBinary(reg, bi)); err != nil {
 			return err
 		}
-		say(out, "%s: %s, %d linked modules, all declared and allowed\n", path, bi.GoVersion, len(bi.Deps))
+		say(out, "%s: %s, %d linked modules, %d embedded third-party components, all declared and allowed\n", path, bi.GoVersion, len(bi.Deps), len(bi.Embedded))
 	}
 	return nil
 }
@@ -281,7 +382,7 @@ func runNotices(reg *compliance.Registry, args []string, out io.Writer) error {
 	if *bin == "" {
 		return fmt.Errorf("notices: -binary is required")
 	}
-	bi, err := compliance.ReadBinary(*bin)
+	bi, err := loadBinary(reg, *bin)
 	if err != nil {
 		return err
 	}
@@ -317,7 +418,7 @@ func runVerifyNotices(reg *compliance.Registry, args []string, out io.Writer) er
 	if *bin == "" || *notices == "" {
 		return fmt.Errorf("verify-notices: -binary and -notices are required")
 	}
-	bi, err := compliance.ReadBinary(*bin)
+	bi, err := loadBinary(reg, *bin)
 	if err != nil {
 		return err
 	}
@@ -328,7 +429,7 @@ func runVerifyNotices(reg *compliance.Registry, args []string, out io.Writer) er
 	if err := report(*notices, compliance.VerifyNotices(reg, string(text), bi)); err != nil {
 		return err
 	}
-	say(out, "%s covers all %d modules %s links\n", *notices, len(bi.Deps), *bin)
+	say(out, "%s covers all %d modules %s links and all %d third-party components it embeds\n", *notices, len(bi.Deps), *bin, len(bi.Embedded))
 	return nil
 }
 
@@ -412,7 +513,7 @@ func runApprove(reg *compliance.Registry, args []string, out io.Writer) error {
 			return fmt.Errorf("approve: %s is required", flagName)
 		}
 	}
-	in, err := verdictInput(*artifact, *notices)
+	in, err := verdictInput(reg, *artifact, *notices)
 	if err != nil {
 		return err
 	}
@@ -451,13 +552,13 @@ func runApprove(reg *compliance.Registry, args []string, out io.Writer) error {
 // verdictInput reads everything a verdict takes from the files themselves:
 // the artifact's digest and linked modules, the notices, and the registry's
 // revision.
-func verdictInput(artifact, notices string) (*compliance.VerdictInput, error) {
+func verdictInput(reg *compliance.Registry, artifact, notices string) (*compliance.VerdictInput, error) {
 	in := &compliance.VerdictInput{Now: time.Now()}
 	var err error
 	if in.ActualDigest, err = compliance.FileDigest(artifact); err != nil {
 		return nil, err
 	}
-	if in.Binary, err = compliance.ReadBinary(artifact); err != nil {
+	if in.Binary, err = loadBinary(reg, artifact); err != nil {
 		return nil, err
 	}
 	text, err := os.ReadFile(notices) // #nosec G304 -- a notices path the operator names on the command line

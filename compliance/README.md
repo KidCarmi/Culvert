@@ -10,6 +10,9 @@ claims that Culvert is compliant with any licence or regulation.
 |---|---|
 | `policy.yaml` | Allowed, conditional and denied licences; every `go.mod`; what the endpoint scan reads; distribution profiles |
 | `go-modules.yaml` | Declared licence of every Go module a product `go.mod` requires |
+| `frontend-packages.yaml` | Declared licence of every npm package the built admin UI contains (held to `frontend/bundle-inventory.json`, which the frontend build writes from the bundler's module graph) |
+| `shipped-assets.yaml` | Every other file a product binary embeds (`//go:embed`): what it is, where it came from, the third-party material inside it, and what is not established |
+| `notices/third-party/` | Verbatim licence texts of the third-party material inside embedded files |
 | `suppliers.yaml` | Every external supplier: use mode, commercial and redistribution status, obligations, evidence |
 | `egress.yaml` | Every host a shipped file names, who contacts it, and how to turn it off |
 | `exceptions.yaml` | Bounded, exact-target suspensions of a fast check |
@@ -23,9 +26,10 @@ claims that Culvert is compliant with any licence or regulation.
 
 | Level | What | Where |
 |---|---|---|
-| 1. Fast | Registry soundness, undeclared modules, undeclared hosts and images, expired exceptions, policy weakening | `go test ./internal/compliance/` (part of the ordinary suite, so the Fast PR Gate runs it; files only, no network) |
+| 1. Fast | Registry soundness, undeclared modules, undeclared hosts and images, expired exceptions, policy weakening; the built admin UI against its inventory and declarations; every embedded file against its record | `go test ./internal/compliance/` (part of the ordinary suite, so the Fast PR Gate runs it; files only, no network, no Node) |
+| 1. Fast | The committed inventory is the one the build writes | `frontend/scripts/check-generated-drift.sh dist` in the frontend gate, after the build that gate already runs |
 | 2. Deep | Licence text of the exact version of every required module against its declaration | `go run ./cmd/compliancecheck licenses` (needs the module cache) |
-| 2. Artifact | A built binary links only declared, allowed modules; the notices cover exactly what it links | `compliancecheck binary <file>`, `compliancecheck verify-notices` |
+| 2. Artifact | A built binary links only declared, allowed modules and embeds only declared, allowed third-party components; the notices cover exactly what it links and embeds | `compliancecheck binary <file>`, `compliancecheck verify-notices` |
 | 3a. Preliminary eligibility | A profile is refused until every supplier use it covers is approved or has a verified not-applicable determination. Reads the registry only; authorizes no artifact | `compliancecheck release -profile <id>` |
 | 3b. Final, artifact-bound verdict | One Go binary: its digest against the build evidence, its linked modules, its notices, its source obligations and the profile's supplier approvals, bound to the registry content and the commit | `compliancecheck approve ... -o verdict.json`, then `compliancecheck verify-verdict` wherever the file is about to be distributed |
 | 4. Distribution | An image's or appliance guest's package inventory matches the declared one | `compliancecheck packages -declared <file> -actual <file>` |
@@ -52,6 +56,24 @@ says nothing about an artifact.
   also needs a `suppliers.yaml` record with its terms.
 - **`references image X, which no supplier declares`**: a compose file tells
   customers to run a new image. Record its supplier and licence.
+- **`the built bundle contains npm package X, which frontend-packages.yaml
+  does not declare`**: the frontend build now puts a new package into a
+  shipped chunk. Run `go run ./cmd/compliancecheck frontend -propose`, read
+  the licence text in `frontend/bundle-inventory.json` yourself, and add the
+  entry in name order. `UNKNOWN` means the package ships no text the gate
+  recognises: that is a finding, not a formality.
+- **`frontend/dist/... has digest ..., but bundle-inventory.json describes
+  ...`**: the bundle and its inventory are from different builds. Run
+  `npm run build` in `frontend/` and commit both.
+- **`X embeds Y, which shipped-assets.yaml does not record`**: a new file
+  (a font, an image, a vendored script, a data file) is now embedded in a
+  binary. Record what it is, where it came from and under which licence, with
+  the licence text under `notices/third-party/`. If you cannot establish the
+  origin or the licence, say so under `open` or as `license: unverified`; do
+  not write a licence you did not read.
+- **`contains "<symbol id=" N time(s), the record was reviewed with M`** (or
+  an unrecorded licence banner): something was added to a file whose
+  third-party content was reviewed piece by piece. Record the new piece.
 - **a stale entry**: you removed the last use. Delete the declaration.
 
 ## Rules the checker enforces on the records
@@ -103,10 +125,14 @@ in this directory (the policy revision), the commit, and six checks:
 |---|---|
 | `artifact-digest` | the file is not the one the build recorded |
 | `source-revision` | no full commit id is given, the binary is stamped with another commit, or it was built from uncommitted changes |
-| `inventory` | the registry is invalid, or the binary links an undeclared or disallowed module |
-| `notices` | the notices do not cover every module the binary links |
+| `inventory` | the registry is invalid, or the binary links an undeclared or disallowed module, or embeds a third-party component the policy does not allow |
+| `notices` | the notices do not cover every module the binary links and every third-party component it embeds |
 | `source-obligations` | a modified module has no note saying where its source is offered, or a local copy is not marked modified |
 | `supplier-approval` | a supplier use the profile covers is not approved |
+
+`approve` issues no verdict at all, and fails, when what the binary embeds
+cannot be established from the tree: an embedded file with no record, or an
+admin UI bundle whose inventory is missing, stale or undeclared.
 
 The first five describe the file: `artifact_verified`. All six together are
 `distribution_approved`, and only that authorizes distribution under the
@@ -138,3 +164,17 @@ container image and the appliance have no verdict yet.
 - `ClassifyLicense` recognises the licence texts in this project's dependency
   graph. Anything else is `UNKNOWN`, which the policy denies.
 - The appliance guest has no committed package inventory (it is not on main).
+- What a binary embeds is not in its build record. The gate reads it from the
+  tree: the embed directives, the committed bundle and its inventory. It is
+  bound to an artifact only through the commit the artifact was built from
+  (the verdict's `source-revision` check) and the inventory's digests of the
+  bundle files. Nothing extracts the embedded files from the binary.
+- The bundle inventory is taken from the bundler's module list. Code a
+  package copies into its own published files from somewhere else is seen as
+  that package's.
+- `static/index.html` is hand-maintained. The gate pins its icon sprite and
+  refuses a licence banner it has no record for; a snippet pasted without a
+  banner is invisible to it.
+- The notices are a file beside the binary (in the image, with a release). A
+  binary copied on its own carries no notice text, for its modules or for
+  the admin UI.
