@@ -222,6 +222,7 @@ func remoteScanRefused(hash, class string) *Result {
 // visible. Recorded as the open half of CHAOS-101.
 func remoteScanOversize() {
 	AddScanSkipped()
+	noteRemoteScanOversize()
 	if degradedLogAllowed(&lastRemoteOversizeLog) {
 		obs.Warnf("ScanSvc: sidecar refused a body larger than ITS scan window — forwarding UNSCANNED (fail-open). " +
 			"The sidecar's security.max_scan_mb is smaller than this process's; align them")
@@ -233,6 +234,34 @@ func remoteScanOversize() {
 		Source: "size_limit",
 		Detail: "sidecar scan window exceeded",
 	})
+}
+
+// Sidecar window refusals, kept apart from the shared ScanSkipped counter so
+// the operator contract can tell "the SIDECAR's window is narrower than this
+// node's" (a misconfiguration to fix) from "the body was larger than this
+// node's own window" (an accepted cost). Observability only: nothing on the
+// request path reads them. remoteOversizeLast is the monotonic offset from
+// remoteOversizeEpoch of the latest refusal plus one, so 0 means "never".
+var (
+	statRemoteScanOversize int64
+	remoteOversizeEpoch    = time.Now()
+	remoteOversizeLast     atomic.Int64
+)
+
+func noteRemoteScanOversize() {
+	atomic.AddInt64(&statRemoteScanOversize, 1)
+	remoteOversizeLast.Store(int64(time.Since(remoteOversizeEpoch)) + 1)
+}
+
+// RemoteScanOversize reports how many bodies the sidecar refused as larger
+// than ITS scan window since startup (each forwarded unscanned, fail-open),
+// and how long ago the latest refusal was. ok is false when none happened.
+func RemoteScanOversize() (total int64, ago time.Duration, ok bool) {
+	last := remoteOversizeLast.Load()
+	if last == 0 {
+		return 0, 0, false
+	}
+	return atomic.LoadInt64(&statRemoteScanOversize), time.Since(remoteOversizeEpoch) - time.Duration(last-1), true
 }
 
 var (

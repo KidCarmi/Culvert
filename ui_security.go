@@ -2286,7 +2286,7 @@ func apiGeoIPConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if built, ok := geoip.BuildTime(); ok && !built.IsZero() {
 		resp["dbBuildDate"] = built.Format(time.RFC3339)
-		resp["dbAgeDays"] = int(time.Since(built).Hours() / 24)
+		resp["dbAgeDays"] = geoipDBAgeDays(time.Since(built))
 	}
 	// Surface a failed database load (bad path, corrupt/expired .mmdb) so an
 	// admin can tell "disabled — never configured" apart from "disabled — the

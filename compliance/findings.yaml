@@ -149,14 +149,16 @@ findings:
     external: "Owner: decide who answers a source request and for how long (a written offer runs three years)."
   - id: "F-007"
     original_ref: "R02, R21"
-    title: "The default URLhaus feed no longer answers: every fetch has failed since 21 October 2026"
+    title: "The default URLhaus download was refused when tested (HTTP 410), and the product cannot supply the account key abuse.ch requires"
     component: "internal/threatfeed"
     severity: "P0"
     confidence: "high"
     disposition: "CONFIRMED"
     evidence:
       - "internal/threatfeed/threatfeed.go:267 hard-coded https://urlhaus.abuse.ch/downloads/text/"
-      - "GET on 2026-12-23: HTTP 410, exports need an Auth-Key"
+      - "One GET on 2026-12-23: HTTP 410. This is a single observation; how long the address has been refused, and whether every earlier fetch failed, is not established. No node history was available to check."
+      - "abuse.ch announced that an Auth-Key is mandatory from 30 June 2025; its terms were last updated 21 October 2026. Neither date is evidence of when Culvert's fetches began to fail."
+      - "No Auth-Key was available to this review, so the behaviour with authorised access was not reproduced."
     commit: "5f3ca95f04aa73a74cf7422ad5ea536864d5b847"
     channels:
       - "binary"
