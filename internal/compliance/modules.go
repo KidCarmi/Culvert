@@ -42,9 +42,21 @@ func Requirements(name string, data []byte) ([]Requirement, error) {
 	return out, nil
 }
 
-// skipDir reports directories no tree walk enters.
-func skipDir(name string) bool {
-	return name == ".git" || name == "node_modules" || name == "testdata"
+// skipDir reports directories no tree walk enters: VCS metadata, vendored
+// JavaScript, test data, and a linked git worktree. A linked worktree is a
+// second checkout of this same repository that happens to sit inside the
+// directory (tooling creates them under .claude/worktrees); it is not part of
+// the tree being checked. Only a worktree is skipped: a submodule, whose .git
+// file points into .git/modules, is product source and stays in scope.
+func skipDir(root fs.FS, p string, name string) bool {
+	if name == ".git" || name == "node_modules" || name == "testdata" {
+		return true
+	}
+	if p == "." {
+		return false
+	}
+	data, err := fs.ReadFile(root, p+"/.git")
+	return err == nil && strings.HasPrefix(string(data), "gitdir:") && strings.Contains(string(data), "/worktrees/")
 }
 
 // FindModuleRoots returns every go.mod under root, slash-separated and sorted.
@@ -55,7 +67,7 @@ func FindModuleRoots(root fs.FS) ([]string, error) {
 			return err
 		}
 		if d.IsDir() {
-			if skipDir(d.Name()) {
+			if skipDir(root, p, d.Name()) {
 				return fs.SkipDir
 			}
 			return nil

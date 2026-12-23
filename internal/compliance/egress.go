@@ -76,7 +76,7 @@ func ScanEgress(pol *EgressPolicy, root fs.FS) ([]Sighting, error) {
 			return err
 		}
 		if d.IsDir() {
-			if skipDir(d.Name()) || pol.excluded(p) {
+			if skipDir(root, p, d.Name()) || pol.excluded(p) {
 				return fs.SkipDir
 			}
 			return nil
@@ -241,7 +241,7 @@ func CheckImages(r *Registry, root fs.FS) ([]string, error) {
 			return err
 		}
 		if d.IsDir() {
-			if skipDir(d.Name()) || r.Policy.Egress.excluded(name) {
+			if skipDir(root, name, d.Name()) || r.Policy.Egress.excluded(name) {
 				return fs.SkipDir
 			}
 			return nil

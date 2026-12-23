@@ -1,0 +1,255 @@
+# The preliminary legal audit, mapped onto this register.
+#
+# One entry per original finding, in the audit's own order. `findings` lists
+# the register entries that carry it; an original may map to several entries
+# and several originals to one. `assessment` is this review's position:
+#
+#   agreed           the independent review reached the same conclusion
+#   agreed-extended  same conclusion, with exposure the audit did not see
+#   agreed-narrowed  the conclusion holds for less than the audit feared
+#   challenged       the evidence contradicts part of the original conclusion
+#   outside-code     a legal or commercial question the tree cannot settle;
+#                    the register records the facts the tree does show
+#
+# The gate (internal/compliance) refuses a map with fewer than 24 entries, an
+# original that no entry carries, and any disagreement with the original_ref
+# fields in findings.yaml.
+version: 1
+source:
+  report: Culvert-Legal-Review-HE.html
+  evidence: Culvert-Legal-Evidence.zip (risks.csv and eight inventory tables)
+  dated: "2026-12-23"
+  baseline:
+    - "main a39d65fcacb32f8587e58220197655575bfc6378"
+    - "PR 1528 4524311ba9743abcf9df05e9955e2842eb48168c"
+    - "tag v1.0.259"
+  limits: >-
+    By its own statement the audit read 260 files through GitHub search, could
+    not clone the repository, inspected no built artifact and is not a legal
+    opinion. Its inventories list declared dependencies, not what ships.
+originals:
+  - ref: R01
+    priority: P0
+    title: OpenPhish is enabled on the normal install path
+    findings: [F-008]
+    assessment: agreed-extended
+    note: >-
+      Same conclusion from the same call chain. Added: the terms were read
+      (non-commercial community feed), and one storage-path flag enables the
+      feed together with the scanner, so there is no way to run one provider
+      without the other.
+  - ref: R02
+    priority: P0
+    title: URLhaus needs its own commercial decision
+    findings: [F-009, F-007]
+    assessment: agreed-extended
+    note: >-
+      The audit did not test the endpoint ("its behaviour on the network was
+      not checked"). This review did and found the unauthenticated export
+      refused, which is an operational defect independent of licensing
+      (F-007). The commercial question is F-009.
+  - ref: R03
+    priority: P0
+    title: Customised Ubuntu inside the OVA
+    findings: [F-014]
+    assessment: agreed
+    note: >-
+      Confirmed on the same PR head. The OVF names Ubuntu as the guest and the
+      artifact file name carries it; the guest is upgraded, kernels are
+      swapped and packages are added and purged.
+  - ref: R04
+    priority: P0
+    title: ClamAV as actually packaged, and GPL source
+    findings: [F-027, F-014]
+    assessment: agreed-extended
+    note: >-
+      The audit is right and this register was wrong: it recorded ClamAV as an
+      image the customer pulls, which is true on main and false for the OVA,
+      where a rebuilt ClamAV image archive is placed in the guest. F-027
+      records it and the supplier record now carries the embedded use.
+  - ref: R05
+    priority: P0
+    title: Operating system, Alpine and rollback versions
+    findings: [F-006, F-014, F-027]
+    assessment: agreed-narrowed
+    note: >-
+      Confirmed for the Alpine runtime image (BusyBox and apk-tools, F-006)
+      and the appliance guest (F-014). Narrowed: BusyBox in the final image is
+      verified, not a hypothesis, and there is no separate rollback image
+      format; rollback reuses an image digest already in the local store, so
+      the duty follows each image that was ever delivered.
+  - ref: R06
+    priority: P0
+    title: MIT at the root against a closed commercial product
+    findings: [F-021]
+    assessment: challenged
+    note: >-
+      The audit reasons that holding a private repository is not delivery to
+      the public. The repository is public (GitHub API, 2026-12-23) and
+      carries the MIT licence, so copies have been offered to everyone under
+      MIT. That strengthens the finding: MIT rights already granted cannot be
+      withdrawn, and only future versions can be licensed differently.
+  - ref: R07
+    priority: P0
+    title: Chain of title to the code and the brand
+    findings: [F-028]
+    assessment: outside-code
+    note: >-
+      Agreed that an account name proves no assignment. The tree adds one
+      fact the audit did not have: most commits were authored through AI
+      coding agents, which the chain-of-title file must address.
+  - ref: R08
+    priority: P0
+    title: Delivery of dependency licences and notices
+    findings: [F-001, F-002, F-026]
+    assessment: agreed-extended
+    note: >-
+      Confirmed: no artifact carried notices. Extended to the minified UI
+      bundle (F-002). One sub-point is cleared: the SAML fork keeps its
+      upstream licence and attribution (F-026). The notices now ship in the
+      image and with releases; the audit's request that they be reachable
+      offline is met for the image (/app/licenses).
+  - ref: R09
+    priority: P1
+    title: DB-IP Lite and geographic attribution
+    findings: [F-003, F-004, F-029]
+    assessment: agreed-extended
+    note: >-
+      Confirmed, including the misleading GeoLite2 file name (F-004). The
+      audit's last closure item, that a build without a valid database must
+      not present itself as geo-protected, is F-029.
+  - ref: R10
+    priority: P1
+    title: UT1 and distribution of category lists
+    findings: [F-005, F-010, F-023]
+    assessment: agreed-narrowed
+    note: >-
+      Attribution and the wrong documentation default are confirmed. Narrowed
+      on share-alike: each node downloads its own unmodified copy and Culvert
+      redistributes nothing, so share-alike is not triggered today. It would
+      be by a Culvert-run mirror or an appliance that preloads the lists.
+  - ref: R11
+    priority: P1
+    title: ClamAV signatures and YARA rules
+    findings: [F-011, F-030, F-027]
+    assessment: agreed
+    note: >-
+      No licence for the signature databases was found (F-011), and whether
+      the baked appliance archive contains them is not verified (F-027). The
+      YARA rules read as first-party but say nothing about authorship (F-030).
+  - ref: R12
+    priority: P1
+    title: Docker, system tools and the pull chain
+    findings: [F-031]
+    assessment: agreed
+    note: >-
+      Confirmed: Docker Engine packages are embedded in the appliance guest
+      and downloaded by the customer in the scripted install, which are two
+      different uses. No Docker Desktop is involved and no etcd image is
+      baked into the OVA.
+  - ref: R13
+    priority: P1
+    title: Grafana, Prometheus and monitoring configurations
+    findings: [F-032]
+    assessment: agreed-narrowed
+    note: >-
+      The audit could not tell whether the monitoring images are in the OVA.
+      They are not: the build saves only the Culvert and ClamAV images. Today
+      this is a pull reference in an optional compose file.
+  - ref: R14
+    priority: P1
+    title: Audit tools, MPL, CI and GitHub Actions
+    findings: [F-033, F-025]
+    assessment: agreed-narrowed
+    note: >-
+      The audit lists declared dependencies. The built binaries were read
+      instead: no copyleft module is linked (F-025). The AGPL audit tooling
+      stays on the build host. CodeQL and gitleaks terms are met while the
+      repository is public and user-owned.
+  - ref: R15
+    priority: P1
+    title: Network egress that is not fully described
+    findings: [F-012, F-023, F-013]
+    assessment: agreed-extended
+    note: >-
+      Confirmed for the public-IP lookup. Extended: the documentation also
+      omitted the ClamAV, signed-feed and upstream-probe destinations, and
+      every host a shipped file names is now declared in egress.yaml and
+      checked by a test.
+  - ref: R16
+    priority: P0
+    title: TLS decryption of employee, guest and third-party traffic
+    findings: [F-034]
+    assessment: outside-code
+    note: >-
+      A deployment-law question. The tree shows inspection is rule-driven and
+      CDR is off by default; it cannot show what a customer enabled or told
+      their users.
+  - ref: R17
+    priority: P1
+    title: Browsing logs, re-identification and retention
+    findings: [F-020, F-035]
+    assessment: agreed-extended
+    note: >-
+      The defaults the audit describes are confirmed (F-035). Added: with the
+      masking posture on, the process log and OTLP spans still carry the
+      destination in clear (F-020). This review first overstated F-020 as
+      covering client IP and identity; no setting covers those, and the entry
+      was corrected.
+  - ref: R18
+    priority: P1
+    title: Support, telemetry and transfers abroad
+    findings: [F-036]
+    assessment: outside-code
+    note: >-
+      The code facts match the audit: upload has no network code and every
+      export is operator-configured. The processor question depends on
+      support practice, not on the tree.
+  - ref: R19
+    priority: P1
+    title: File transfer to Sluice and to scanners
+    findings: [F-037, F-018]
+    assessment: agreed
+    note: >-
+      CDR is off by default and the Go client is MIT. The Sluice image was
+      not opened by either review. The default fail-open delivery of an
+      unsanitised file is the same reporting gap as F-018.
+  - ref: R20
+    priority: P1
+    title: A clean result is not necessarily a full scan
+    findings: [F-017, F-018, F-019, F-029]
+    assessment: agreed-extended
+    note: >-
+      Confirmed and located: a delegating node reports healthy while bodies
+      fail open (F-017), the request log has no scanned-or-not field (F-018),
+      an engine with no rules reads as healthy (F-019), and an empty GeoIP
+      database is tolerated at build (F-029).
+  - ref: R21
+    priority: P1
+    title: Wrongful blocks, outages and updates
+    findings: [F-038, F-007]
+    assessment: outside-code
+    note: >-
+      Contract terms. The engineering part is honest staleness reporting,
+      which the currently failing URLhaus source shows is not there yet.
+  - ref: R22
+    priority: P1
+    title: Incident response, keys and contractual liability
+    findings: [F-039]
+    assessment: outside-code
+    note: Neither review examined key custody in a deployment.
+  - ref: R23
+    priority: P2
+    title: Brand, patents and distribution materials
+    findings: [F-040]
+    assessment: outside-code
+    note: No search was performed by either review.
+  - ref: R24
+    priority: P1
+    title: Export from Israel and marketing in Europe
+    findings: [F-041]
+    assessment: outside-code
+    note: >-
+      Applicability depends on destinations and roles that were not provided.
+      The tree supplies inputs (SBOM, signed releases, a vulnerability
+      procedure), not a classification.
