@@ -30,6 +30,12 @@ protected:
   - .github/workflows/product-contracts.yml
 
 amended:
+  - id: POL-007
+    reason: "Widened, no registered test edited (ADR-0066 reader-wall stage 3a). The default policy action's owner moved from the root atomic.Uint64 defaultPolicyActionState (proxy.go) into internal/defaultaction: Word, the same packed word (bit 0 the allow flag, a set counter above it, every set strictly increasing, zero value deny at revision 0), read in one atomic load, and Decide, the pure validator parseDefaultAction now delegates to (only exactly allow and deny are canonical; every other string decides deny and is reported non-canonical). Every effect stays in package main: the live publish, the record fenced on the published word, the per-source counter, the log, the diagnostics row and keeping a non-canonical raw value in admin_settings.json. internal/defaultaction/defaultaction.go is added to the code paths so the moved decision stays covered; nothing is removed. Invariant, transitions and tests are unchanged; a differential test compares Decide and Word with frozen copies of the old code (0 differences). owner_approved stays false."
+  - id: POL-002
+    reason: "Widened, no registered test edited (ADR-0066 reader-wall stage 3a). How an explicit startup default action is enforced (exactly allow allows, anything else denies) now lives in internal/defaultaction (Decide and Word.Set), which setDefaultPolicyAction calls, so internal/defaultaction/defaultaction.go is added to the code paths. The empty-value derivation from the rule count stays in rewrite_default_action_startup.go, unchanged. Invariant and tests are unchanged. owner_approved stays false."
+  - id: POL-003
+    reason: "Widened, no registered test edited (ADR-0066 reader-wall stage 3a). The request path's no-match branch now reads the default action through internal/defaultaction's Word.Allows, the same single atomic load of the same word, so internal/defaultaction/defaultaction.go is added to the code paths. Invariant and tests are unchanged. owner_approved stays false."
   - id: CFG-001
     reason: "Owner decisions of 2026-12-20 on the five open CFG-001 ownership questions (centralized security governance with bounded local operational autonomy); this record supersedes the earlier amendment's open list and its statement that the DPI bypass hosts are node-owned. (1) Blocklist mode, blocklist exceptions and DPI bypass hosts are control-plane-owned on a managed data plane: the registry rows blocklist_mode and blocklist_exceptions now declare control-plane authority (reclassified from node-local by this record), /api/blocklist/mode is refused whole, and /api/blocklist/exceptions moves from a recorded local door to a handler-refused one (refuseManagedBlocklistExceptions); the snapshot and store semantics landed with #2407, the DPI bypass hosts landed with their own snapshot field and governed store in #2413, and with main merged in the registry row content_scan_bypass_hosts declares control-plane authority (reclassified from node-owned; TestConfigAuthority_LocalAuthorityView now asserts it, TestConfigAuthority_GovernedRollbackRowsArePinned pins it) and /api/dpi/bypass and its alias /api/content-scan/bypass are handler-refused doors; a managed data plane's rollback leaves the bypass hosts as published, and the store still refuses an addition if a rollback reaches it (TestGovernedDPIBypass_ImportAndRollbackCannotChangeControlPlaneList). (2) Local blocklist feeds and the threat-feed sync stay node operations, permitted only as separately attributed sources that cannot weaken control-plane policy; their store-level provenance lands in #2411, and the three route notes now record the decision instead of an open question. (3) Manual-block attribution: explicit provenance is the target; until it is unambiguous the blocklist stays split and import and rollback keep protecting it whole; legacy backups are never given invented provenance. The merge of #2407 into this branch keeps the manualSynced overlap record in allow mode as well, so removing an admin mark never removes the control plane's grant, while a manual mark is still never a grant: two new tests, each failing first against the naive merge resolution and against a delta that kept manual marks in allow mode; with #2411 merged in, a host the install re-injects for a local feed is no longer recorded as a control-plane overlap, so removing an admin mark on it cannot leave an unattributed entry that reads as the control plane's (TestManualSynced_LocalFeedOverlapIsNotTheControlPlanes, failing first on the merged tree). (4) MCP keeps the signed internal/mcp/cpdp contract as its sole authority; cross-contract conformance tests land in #2412. (5) An absent snapshot field means no authoritative update, permanently; the explicit-presence marker lands in #2414 (CLU-010). Nothing this contract guaranteed is relaxed: the invariant's exception list narrows from three open questions to the owner-decided local feeds with stated bounds, MCP being stated as governed by its own contract, and two forbidden transitions and two tests are added."
   - id: CFG-001
@@ -281,6 +287,7 @@ contracts:
     code:
       - "rewrite_default_action_startup.go"
       - "proxy.go"
+      - "internal/defaultaction/defaultaction.go"
     configs:
       - "default_action"
     transitions:
@@ -302,6 +309,7 @@ contracts:
     authority: "Proxy request path (proxy.go)."
     code:
       - "proxy.go"
+      - "internal/defaultaction/defaultaction.go"
     configs:
       - "default_action"
     transitions:
@@ -472,7 +480,7 @@ contracts:
     status: enforced
     owner_approved: false
     invariant: "A stored default action that is not exactly allow or deny is enforced as deny and reported, never reinterpreted as allow: admin settings warn (log, metric, diagnostics) and keep the stored value until an explicit set, rollback reports it in its response and audit, import ignores it with a warning, and a cluster snapshot carrying it is applied with a warning, not rejected."
-    authority: "Default-action ingestion (default_action_noncanonical.go) over setDefaultPolicyAction (proxy.go); owner decision D."
+    authority: "Default-action ingestion (default_action_noncanonical.go) over setDefaultPolicyAction (proxy.go) and the owner's pure Decide and Word (internal/defaultaction); owner decision D."
     code:
       - "default_action_noncanonical.go"
       - "admin_settings.go"
@@ -480,6 +488,7 @@ contracts:
       - "ui_config.go"
       - "controlplane_snapshot.go"
       - "proxy.go"
+      - "internal/defaultaction/defaultaction.go"
     configs:
       - "default_action"
     transitions:

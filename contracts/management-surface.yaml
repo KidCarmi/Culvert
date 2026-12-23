@@ -271,6 +271,50 @@ capabilities:
       persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
       invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
     rationale: "Operator SSL-bypass pattern list (glob or ~regex hosts never intercepted), cluster-synced, persisted to ssl_bypass.json under the data dir (#2291). Classified advanced_admin because its only GUI control is the legacy static/index.html panel, which discovery cannot extract (no data-capability binding); a React control with a binding and a GUI test moves it to customer_managed. The YAML seed keys (proxy.ssl_bypass_file, proxy.ssl_bypass_patterns[]) stay in the baseline: claiming them is a direct path the harness does not prove yet (Direct)."
+  # Reader wall stage 2 (ADR-0066): the IP filter mode and the per-IP rate
+  # limit, reclassified out of baseline.proxy.persisted.ip / .rate. Their
+  # admin_settings.json restore decision moved into internal/admission
+  # (IPFilter.ApplySaved, RateLimiter.ApplySaved), so the harness reloads the
+  # file through the decision the boot path makes instead of restating it.
+  # The list halves (ip_list, rate_limit_exempt) stay in the baseline: the
+  # security.update audit entry does not record which entry an ipAdd or
+  # rateLimitExemptAdd added, so their audit phase has nothing to match.
+  # Both rows change traffic handling (design §16.6), so they declare Traffic
+  # and the harness also drives requests through the real proxy handler.
+  - id: proxy.security.ip_filter_mode
+    class: advanced_admin
+    owner: security
+    owner_accessor: [ipf]
+    claims:
+      - "surface:proxy:ip_filter_mode"
+    surfaces:
+      api_read: "proxy:GET /api/security"
+      api_write: "proxy:POST /api/security"
+      effective_state: "proxy:GET /api/security"
+    tests:
+      applies: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      rbac: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      audit: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+    rationale: "Cluster-synced IP filter mode (allow/block; empty = off). Classified advanced_admin while its legacy GUI control carries no data-capability binding; binding it moves it to customer_managed. The config.yaml seed (security.ip_filter_mode) stays in baseline.proxy.file.security."
+  - id: proxy.security.rate_limit_rpm
+    class: advanced_admin
+    owner: security
+    owner_accessor: [rl]
+    claims:
+      - "surface:proxy:rate_limit_rpm"
+    surfaces:
+      api_read: "proxy:GET /api/security"
+      api_write: "proxy:POST /api/security"
+      effective_state: "proxy:GET /api/security"
+    tests:
+      applies: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      rbac: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      audit: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+    rationale: "Cluster-synced per-IP requests-per-minute limit (0 = off). Classified advanced_admin while its legacy GUI control carries no data-capability binding; binding it moves it to customer_managed. The config.yaml seeds (security.rate_limit, security.rate_limit_rpm) stay in baseline.proxy.file.security."
   - id: baseline.maint.env
     class: unclassified
     owner: platform
@@ -871,7 +915,6 @@ capabilities:
     class: unclassified
     owner: platform
     claims:
-      - "surface:proxy:ip_filter_mode"
       - "surface:proxy:ip_list"
   - id: baseline.proxy.persisted.legacy
     class: unclassified
@@ -937,7 +980,6 @@ capabilities:
     owner: platform
     claims:
       - "surface:proxy:rate_limit_exempt"
-      - "surface:proxy:rate_limit_rpm"
   - id: baseline.proxy.persisted.require
     class: unclassified
     owner: platform

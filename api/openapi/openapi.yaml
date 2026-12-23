@@ -2453,7 +2453,7 @@ components:
       description: Partial update — supply only the fields to change.
       additionalProperties: false
       properties:
-        ipFilterMode: { type: string, enum: ["", allow, block] }
+        ipFilterMode: { type: string, enum: ["", allow, block], x-culvert-capability: proxy.security.ip_filter_mode }
         ipAdd: { type: string }
         ipRemove: { type: string }
         ipList:
@@ -2469,7 +2469,7 @@ components:
             in the same body. Cannot be combined with ipAdd or ipRemove (400).
             Any invalid entry refuses the whole request with 400 naming the
             entry, and no field of the request is applied.
-        rateLimitRPM: { type: integer }
+        rateLimitRPM: { type: integer, x-culvert-capability: proxy.security.rate_limit_rpm }
         rateLimitExemptAdd: { type: string }
         rateLimitExemptDel: { type: string }
     UpstreamUpdate:
