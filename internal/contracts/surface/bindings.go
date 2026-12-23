@@ -30,14 +30,16 @@ type probeVectors struct {
 	path           string
 	valid, invalid []string // source text of each literal element
 	direct         bool
+	traffic        bool
 }
 
 // BindingRow is one capability's row of the binding table, as the gate reads
-// it: the route path, the literal probe vectors and Direct.
+// it: the route path, the literal probe vectors, Direct and Traffic.
 type BindingRow struct {
 	Path           string
 	Valid, Invalid []string
 	Direct         bool
+	Traffic        bool
 }
 
 // parseRows reads the binding rows of a binding-table source (nil when src is
@@ -52,7 +54,7 @@ func parseRows(src []byte) map[string]BindingRow {
 	}
 	out := map[string]BindingRow{}
 	for id, v := range bindingVectors(src, f) {
-		out[id] = BindingRow{Path: v.path, Valid: v.valid, Invalid: v.invalid, Direct: v.direct}
+		out[id] = BindingRow{Path: v.path, Valid: v.valid, Invalid: v.invalid, Direct: v.direct, Traffic: v.traffic}
 	}
 	return out
 }
@@ -297,6 +299,9 @@ func rowVectors(row *ast.CompositeLit, text func(ast.Node) string) (string, prob
 		case "Direct":
 			b, ok := val.(*ast.Ident)
 			v.direct = ok && b.Name == "true"
+		case "Traffic":
+			b, ok := val.(*ast.Ident)
+			v.traffic = ok && b.Name == "true"
 		case "Path":
 			if lit, ok := val.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 				v.path, _ = strconv.Unquote(lit.Value)
@@ -319,7 +324,8 @@ func literalElems(e ast.Expr, text func(ast.Node) string) []string {
 }
 
 // CompareBindingVectors checks the probe vectors against the base: a capability's probe vectors may
-// grow but not lose a value, and Direct may not be switched off, unless the
+// grow but not lose a value, and Direct and Traffic (the data-path probe
+// through the real proxy, design §16.6) may not be switched off, unless the
 // capability has a new amended record whose digest the owner signed
 // (ASTRA rounds 3 and 5): recorded holds only approved records.
 func CompareBindingVectors(baseSrc, headSrc []byte, recorded map[string]bool) []string {
@@ -345,6 +351,9 @@ func CompareBindingVectors(baseSrc, headSrc []byte, recorded map[string]bool) []
 		}
 		if b.direct && !h.direct {
 			p = append(p, id+": Direct switched off: the host path would no longer be proven (no approved amended record)")
+		}
+		if b.traffic && !h.traffic {
+			p = append(p, id+": Traffic switched off: the data path would no longer be probed through the real proxy (no approved amended record)")
 		}
 	}
 	return p

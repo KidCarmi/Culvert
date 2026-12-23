@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -175,6 +176,144 @@ func TestApiDiagnostics_UsernameRowDetailIsAdminOnly(t *testing.T) {
 				t.Errorf("role %q: row leaked roster-derived fact %q; detail=%q", role, tok, detail)
 			}
 		}
+	}
+}
+
+// fetchContractAtRole drives the real /api/diagnostics handler at role.
+func fetchContractAtRole(t *testing.T, role UIRole) OperatorContract {
+	t.Helper()
+	r := roleCtx(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/diagnostics", http.NoBody), role)
+	w := httptest.NewRecorder()
+	apiDiagnostics(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("role %q: status = %d, want 200", role, w.Code)
+	}
+	return decodeContract(t, w)
+}
+
+// The entries the state_file_outside_backup gate looks for.
+const (
+	stateGateRosterNamed = "-ui-users-file (ui_users.json)"
+	stateGateSSLNamed    = "proxy.ssl_bypass_file (ssl_bypass.json)"
+)
+
+// stateGateBelowAdmin are the roles the gate withholds the roster entry from.
+var stateGateBelowAdmin = []UIRole{RoleViewer, RoleOperator}
+
+// bootStateBackupGate puts every owner the row reads at its artifact in the
+// data dir, except the roster file and/or the SSL-bypass list, which go to
+// another directory.
+func bootStateBackupGate(t *testing.T, rosterOutside, sslOutside bool) {
+	t.Helper()
+	dir := withDataDirForInspectionTest(t)
+	t.Chdir(t.TempDir())
+	outside := t.TempDir()
+	fc := &FileConfig{}
+	if sslOutside {
+		fc.Proxy.SSLBypassFile = filepath.Join(outside, "ssl_bypass.json")
+	}
+	bootInspectionRulesForTest(t, dir, fc)
+	paths := archivedStateOwnerPaths(dir)
+	if rosterOutside {
+		paths.UIUsers = filepath.Join(outside, "ui_users.json")
+	}
+	pointStateOwnersForTest(t, paths)
+}
+
+// TestApiDiagnostics_StateBackupRosterEntryIsAdminOnly is the gate for the
+// state_file_outside_backup row's roster entry (ADR-0066). Whether the admin
+// roster file (-ui-users-file) is covered by backup is admin-roster posture:
+// below admin the entry is omitted, and when it is the only one the row is
+// DROPPED, not left ok or empty, so neither its presence, its count nor the
+// verdict discloses the roster state. Every other entry stays visible.
+func TestApiDiagnostics_StateBackupRosterEntryIsAdminOnly(t *testing.T) {
+	t.Run("only the roster file outside", stateGateOnlyRoster)
+	t.Run("the roster file and the SSL-bypass list outside", stateGateRosterAndSSL)
+	t.Run("nothing outside", stateGateNothingOutside)
+	t.Run("the dropped row leaves the verdict", stateGateVerdict)
+	t.Run("no viewer rendering", stateGateNoViewerRendering)
+}
+
+// (a) The admin sees the row naming the roster file; below admin there is no
+// row, and the verdict is the roll-up of the rows actually returned.
+func stateGateOnlyRoster(t *testing.T) {
+	bootStateBackupGate(t, true, false)
+	admin := findDiagnosticCheck(fetchContractAtRole(t, RoleAdmin), stateFileOutsideBackupCode)
+	if admin == nil || admin.Status != diagWarn || !strings.Contains(admin.Message, stateGateRosterNamed) {
+		t.Fatalf("admin: row = %+v, want a warn row naming %s", admin, stateGateRosterNamed)
+	}
+	for _, role := range stateGateBelowAdmin {
+		c := fetchContractAtRole(t, role)
+		if row := findDiagnosticCheck(c, stateFileOutsideBackupCode); row != nil {
+			t.Errorf("role %q: the row is present (%+v); its presence discloses that the roster file is outside the backup", role, row)
+		}
+		if want := rollUpVerdict(c.Checks); c.Verdict != want {
+			t.Errorf("role %q: verdict %q, but the rows returned roll up to %q: the hidden row still counts", role, c.Verdict, want)
+		}
+	}
+}
+
+// (b) Below admin the row names the SSL-bypass list only, and counts one.
+func stateGateRosterAndSSL(t *testing.T) {
+	bootStateBackupGate(t, true, true)
+	admin := findDiagnosticCheck(fetchContractAtRole(t, RoleAdmin), stateFileOutsideBackupCode)
+	if admin == nil || !strings.HasPrefix(admin.Message, "2 ") ||
+		!strings.Contains(admin.Message, stateGateRosterNamed) || !strings.Contains(admin.Message, stateGateSSLNamed) {
+		t.Fatalf("admin: row = %+v, want both entries", admin)
+	}
+	for _, role := range stateGateBelowAdmin {
+		row := findDiagnosticCheck(fetchContractAtRole(t, role), stateFileOutsideBackupCode)
+		if row == nil || row.Status != diagWarn || !strings.Contains(row.Message, stateGateSSLNamed) {
+			t.Fatalf("role %q: row = %+v, want a warn row naming %s", role, row, stateGateSSLNamed)
+		}
+		if strings.Contains(row.Message, "-ui-users-file") || !strings.HasPrefix(row.Message, "1 ") {
+			t.Errorf("role %q: the row discloses the roster entry or counts it: %q", role, row.Message)
+		}
+	}
+}
+
+// (c) No row for anyone.
+func stateGateNothingOutside(t *testing.T) {
+	bootStateBackupGate(t, false, false)
+	for _, role := range append([]UIRole{RoleAdmin}, stateGateBelowAdmin...) {
+		if row := findDiagnosticCheck(fetchContractAtRole(t, role), stateFileOutsideBackupCode); row != nil {
+			t.Errorf("role %q: row = %+v, want none", role, row)
+		}
+	}
+}
+
+// The verdict half, from the real renderers: the test environment always
+// carries other warn rows (storage_path, root_ca, ...), so the handler's
+// verdict cannot show on its own that the hidden row stopped counting. Here it
+// is the only non-ok row.
+func stateGateVerdict(t *testing.T) {
+	bootStateBackupGate(t, true, false)
+	checks := []OperatorContractCheck{{Code: "zz_other", Status: diagOK, Message: "fine"}}
+	viewer := appendStateFileOutsideBackupRow(&checks)
+	full := OperatorContract{Verdict: rollUpVerdict(checks), Checks: checks, stateBackupViewerRow: &viewer}
+	if full.Verdict != diagWarn {
+		t.Fatalf("premise: the admin verdict is %q, want warn", full.Verdict)
+	}
+	got := redactContractForRole(full, false)
+	if findDiagnosticCheck(got, stateFileOutsideBackupCode) != nil || got.Verdict != diagOK {
+		t.Errorf("below admin: verdict %q, rows %+v; want the row dropped and the verdict ok", got.Verdict, got.Checks)
+	}
+}
+
+// Fail closed: a hand-assembled contract carrying the admin row but no viewer
+// rendering drops the row below admin rather than passing the admin text
+// through, and the input contract is not mutated.
+func stateGateNoViewerRendering(t *testing.T) {
+	msg := "1 ...: " + stateGateRosterNamed
+	full := OperatorContract{Verdict: diagWarn, Checks: []OperatorContractCheck{{
+		Code: stateFileOutsideBackupCode, Status: diagWarn, Message: msg, OperatorAction: "move it",
+	}}}
+	got := redactContractForRole(full, false)
+	if len(got.Checks) != 0 || got.Verdict != diagOK {
+		t.Errorf("below admin: %+v, want the row dropped and the verdict ok", got)
+	}
+	if len(full.Checks) != 1 || full.Checks[0].Message != msg {
+		t.Errorf("the input contract was mutated: %+v", full)
 	}
 }
 
