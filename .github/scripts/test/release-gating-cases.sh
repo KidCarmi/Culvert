@@ -501,6 +501,7 @@ complete_list() {
   for a in amd64 arm64; do echo "culvert-maint-linux-$a 100"; echo "culvert-maint-linux-$a.sigstore.json 100"; done
   for s in culvert.sbom.cdx.json culvert-maint.sbom.cdx.json; do echo "$s 100"; echo "$s.sigstore.json 100"; done
   for s in THIRD_PARTY_NOTICES.culvert.txt THIRD_PARTY_NOTICES.culvert-maint.txt; do echo "$s 100"; echo "$s.sigstore.json 100"; done
+  for s in compliance-verdict.culvert-linux-amd64.json compliance-verdict.culvert-maint-linux-amd64.json; do echo "$s 100"; echo "$s.sigstore.json 100"; done
   echo "culvert-release-catalog-v1.2.3.tar.gz 100"
   echo "multiple.intoto.jsonl 100"
 }
@@ -533,6 +534,16 @@ complete_list | sed 's|^THIRD_PARTY_NOTICES.culvert.txt 100|THIRD_PARTY_NOTICES.
 if ASSERT_RELEASE_ASSETS_FILE="$WORK/assets" bash "$SCRIPTS/assert-release-complete.sh" v1.2.3 >/dev/null 2>&1; then
   bad "an empty third-party notices file blocks publication" "a 0-byte notices file counted as present"
 else ok "an empty third-party notices file blocks publication"; fi
+
+complete_list | grep -v '^compliance-verdict.culvert-linux-amd64.json ' > "$WORK/assets"
+if ASSERT_RELEASE_ASSETS_FILE="$WORK/assets" bash "$SCRIPTS/assert-release-complete.sh" v1.2.3 >/dev/null 2>&1; then
+  bad "a missing compliance verdict blocks publication" "published without the proxy's artifact-bound verdict"
+else ok "a missing compliance verdict blocks publication"; fi
+
+complete_list | grep -v '^compliance-verdict.culvert-maint-linux-amd64.json.sigstore.json ' > "$WORK/assets"
+if ASSERT_RELEASE_ASSETS_FILE="$WORK/assets" bash "$SCRIPTS/assert-release-complete.sh" v1.2.3 >/dev/null 2>&1; then
+  bad "an unsigned compliance verdict blocks publication" "published with a verdict that has no signature bundle"
+else ok "an unsigned compliance verdict blocks publication"; fi
 
 complete_list | grep -v '^culvert-windows-amd64.exe ' > "$WORK/assets"
 if ASSERT_RELEASE_ASSETS_FILE="$WORK/assets" bash "$SCRIPTS/assert-release-complete.sh" v1.2.3 >/dev/null 2>&1; then
@@ -775,7 +786,8 @@ ${n}.sigstore.json 100
 "
 done
 for n in culvert-maint-linux-amd64 culvert-maint-linux-arm64 culvert.sbom.cdx.json culvert-maint.sbom.cdx.json \
-         THIRD_PARTY_NOTICES.culvert.txt THIRD_PARTY_NOTICES.culvert-maint.txt; do
+         THIRD_PARTY_NOTICES.culvert.txt THIRD_PARTY_NOTICES.culvert-maint.txt \
+         compliance-verdict.culvert-linux-amd64.json compliance-verdict.culvert-maint-linux-amd64.json; do
   full="${full}${n} 100
 ${n}.sigstore.json 100
 "
