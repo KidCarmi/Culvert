@@ -31,7 +31,7 @@ func inspectTextScan(t *testing.T, body string) (scanBodyOutcome, *spyResponder,
 		Body:          io.NopCloser(bytes.NewReader([]byte(body))),
 	}
 	br := &spyResponder{}
-	out := scanInspectBody(req, req, resp, br, nil, ProxyIdentity{ClientIP: "198.51.100.12"}, "docs.example.com", nil)
+	out := scanInspectBody(req, req, resp, br, nil, ProxyIdentity{ClientIP: "198.51.100.12"}, "docs.example.com", nil, nil)
 	var delivered []byte
 	if out == scanClean {
 		var err error

@@ -42,7 +42,7 @@ func TestContentShape_ShortFirstRecordIsNotWithheld(t *testing.T) {
 						got <- "handled"
 						return
 					}
-				} else if out := scanInspectBody(chaos129Req(), chaos129Req(), resp, &spyResponder{}, nil, ProxyIdentity{}, "files.example.com", nil); out != scanClean {
+				} else if out := scanInspectBody(chaos129Req(), chaos129Req(), resp, &spyResponder{}, nil, ProxyIdentity{}, "files.example.com", nil, nil); out != scanClean {
 					got <- "not clean"
 					return
 				}
@@ -133,7 +133,7 @@ func TestContentShape_MidFileRange(t *testing.T) {
 			}
 			iresp := mk()
 			defer func() { _ = iresp.Body.Close() }()
-			out := scanInspectBody(r, r, iresp, &spyResponder{}, nil, ProxyIdentity{}, "files.example.com", nil)
+			out := scanInspectBody(r, r, iresp, &spyResponder{}, nil, ProxyIdentity{}, "files.example.com", nil, nil)
 			if (out == scanBlocked) != tc.block {
 				t.Errorf("inspected HTTPS: outcome=%v, want blocked=%v", out, tc.block)
 			}

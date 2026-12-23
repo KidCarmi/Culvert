@@ -210,6 +210,40 @@ The asymmetry between the first two rows is intentional and is the subject of
 register row WK-1b. If your risk posture requires the daemon-down case to fail
 closed as well, that is a product change, not a configuration one — raise it.
 
+### 6.0 What one request-log row says about the scan (`inspection`)
+
+The counters and alerts above describe the node. A request-log row can carry
+the answer for one response body in an optional `inspection` field (ring,
+JSONL file, history store, syslog/SIEM export, `GET /api/logs`, both consoles):
+
+| Value | The body was | Meaning |
+|---|---|---|
+| `scanned_clean` | forwarded | Every engine configured for it answered; none matched. On a node that delegates to the scan service this means the service answered with an affirmative clean verdict. |
+| `scanned_partial` | forwarded | The scan window was clean; the rest of the body was forwarded unscanned. |
+| `blocked` | refused | A finding: antivirus/YARA, content pattern, blocked archive, polyglot, or a decompression-ratio refusal. |
+| `failed_closed` | refused | The scan did not finish (scan budget, or the scan service at capacity). |
+| `failed_open` | forwarded **unscanned** | An engine was unavailable: scan service unreachable/erroring, ClamAV error, engine panic. |
+| `skipped_size` | forwarded **unscanned** | Larger than a scan window (declared length, or the scan service's 413). |
+| `skipped_type` | forwarded **unscanned** | Only the text-pattern engine is on and the content is not text. |
+| `skipped_disabled` | forwarded **unscanned** | No body-scanning engine is enabled. |
+| `skipped_excluded` | forwarded **unscanned** | Host or content hash is on the scan allowlist (or the pattern-bypass list). |
+| `not_applicable` | forwarded | No body bytes. |
+
+**Which rows carry it.** Only rows written *after* the body-scan stage:
+
+- every scan-stage block row (`SCAN_BLOCKED`, `DPI_BLOCKED`, and the
+  magic-byte `FILE_BLOCKED` / `POLYGLOT_BLOCKED`), on plain HTTP and inside
+  inspected tunnels — `blocked` or `failed_closed`;
+- the per-request `OK` row of an inspected tunnel, which exists only when the
+  matched rule has **log full URL** on — any value above.
+
+**Which rows do not.** The `OK` row of a plain-HTTP request and the `CONNECT`
+row of a tunnel are written at the policy decision, before the upstream is
+contacted, so they carry no `inspection` key. Absent means *not recorded on
+this row* — never *clean*. For those requests the node-level signals in §2
+remain the evidence that bodies were forwarded unscanned. CDR rows
+(`CDR_SANITIZED`, `CDR_ERROR`, `CDR_BLOCKED`) are not covered either.
+
 ### 6.1 The remote scan sidecar
 
 The sidecar is a second implementation of the same control, and it now carries

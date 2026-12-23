@@ -20,6 +20,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/decryptobs"
 	"github.com/KidCarmi/Culvert/internal/fileblock"
+	"github.com/KidCarmi/Culvert/internal/secscan"
 )
 
 // relayBufSize is the size of each pooled relay buffer.
@@ -1402,7 +1403,7 @@ relayLoop:
 			<-done
 			return
 		case exDelivered:
-			logInspectedInnerRequest(clientIP, req, hostOnly, match, id, decBlock)
+			logInspectedInnerRequest(clientIP, req, hostOnly, match, id, decBlock, out.inspection)
 			if out.closeAfter {
 				break relayLoop
 			}
@@ -1450,11 +1451,15 @@ func readFinalInspectResponse(br *bufio.Reader, rq *http.Request) (*http.Respons
 // CONNECT was already counted by the allow path, so this per-URL entry must not
 // re-increment request stats. Extracted from runH1InspectLoop to keep its keep-alive loop
 // under the cyclop threshold.
-func logInspectedInnerRequest(clientIP string, req *http.Request, hostOnly string, match *PolicyMatch, id ProxyIdentity, decBlock *DecryptionBlock) {
+//
+// This row is written AFTER the response was scanned and delivered, so it is the one
+// allow row that can say what content inspection did with the body (F-018): inspection
+// is the exchange's final outcome, including a scan window the body ran past.
+func logInspectedInnerRequest(clientIP string, req *http.Request, hostOnly string, match *PolicyMatch, id ProxyIdentity, decBlock *DecryptionBlock, inspection secscan.Outcome) {
 	if match == nil || match.Rule == nil || !match.Rule.LogFullURI || !ruleLogsTraffic(match.Rule) {
 		return
 	}
-	recordRequestLogOnly(clientIP, req.Method, hostOnly, "OK", match.Rule.Name, string(ActionAllow), id.Identity, "inspect", policyLogURI(hostOnly, req.URL.Path), AuthLogFields{RuleID: match.Rule.ID, Dec: decBlock, AuthSource: id.AuthSource})
+	recordRequestLogOnly(clientIP, req.Method, hostOnly, "OK", match.Rule.Name, string(ActionAllow), id.Identity, "inspect", policyLogURI(hostOnly, req.URL.Path), AuthLogFields{RuleID: match.Rule.ID, Dec: decBlock, AuthSource: id.AuthSource, Inspection: inspection})
 }
 
 // exchangeOutcomeKind is the result of one protocol-neutral inspection exchange.
@@ -1487,6 +1492,10 @@ type exchangeOutcome struct {
 	kind       exchangeOutcomeKind
 	resp       *http.Response
 	closeAfter bool
+	// inspection is what content inspection did with the delivered body
+	// (exDelivered only). Read after delivery, so it includes a body that ran
+	// past the scan window while it was being relayed.
+	inspection secscan.Outcome
 }
 
 // inspectExchange is the protocol-neutral inspection contract (invariant C5): the
@@ -1510,6 +1519,10 @@ type inspectExchange struct {
 	// session). It rides the BLOCK-log rows too — a blocked inspected session is the
 	// highest-value dec.* drill-down target — not just the delivered LogFullURI entry.
 	dec *DecryptionBlock
+	// inspection is this exchange's content-inspection outcome, set by the scan
+	// stage and by the scan-window overflow signal during delivery. A value
+	// field: it shares the exchange's allocation.
+	inspection inspectionTrack
 }
 
 // runInspectExchange applies the protocol-neutral inspection pipeline to one
@@ -1571,7 +1584,7 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 	// Unified scan buffer: magic/polyglot + CDR + DPI + ClamAV + YARA. Buffers up
 	// to maxScanBufferBytes() before forwarding so any match blocks the response
 	// entirely (true prevention).
-	switch scanInspectBody(ex.outer, ex.req, resp, ex.responder, ex.match, ex.id, ex.host, ex.dec) {
+	switch scanInspectBody(ex.outer, ex.req, resp, ex.responder, ex.match, ex.id, ex.host, ex.dec, &ex.inspection) {
 	case scanBlocked:
 		return exchangeOutcome{kind: exBlocked}
 	case scanReadError:
@@ -1591,7 +1604,7 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 		return exchangeOutcome{kind: exDeliverError}
 	}
 	resp.Body.Close() //nolint:errcheck // best-effort cleanup after delivery
-	return exchangeOutcome{kind: exDelivered, closeAfter: closeAfter}
+	return exchangeOutcome{kind: exDelivered, closeAfter: closeAfter, inspection: ex.inspection.final()}
 }
 
 // inspectURLThreatBlocked applies the threat feed's exact-URL check to one
@@ -1751,7 +1764,7 @@ func inspectMagicBlock(br blockResponder, origBody io.ReadCloser, match *PolicyM
 	origBody.Close()
 	atomic.AddInt64(&statFileBlocked, 1)
 	atomic.AddInt64(&statBlocked, 1)
-	recordInspectBlock(id, status, detail, "", hostOnly, path, match, dec)
+	recordInspectScanBlock(id, status, detail, "", hostOnly, path, match, dec, secscan.OutcomeBlocked)
 	emitFileBlock(br, hostOnly, path, detail, source)
 }
 
@@ -1781,6 +1794,56 @@ func inspectMagicStage(req *http.Request, br blockResponder, origBody io.ReadClo
 	return false
 }
 
+// inspectEngineStage runs the scanners proper over a buffered, decompressed
+// inspect-path body — the local content-pattern (DPI) scan, then the body scan
+// (remote scan service, or local ClamAV + YARA) — and reports whether one of
+// them refused it (block row and block page already written, origBody closed).
+//
+// For a body that was NOT refused, inspection says what the engines did with
+// it (F-018); for a refused one it is the outcome already stamped on the block
+// row. Extracted from scanInspectBody as one stage, like inspectMagicStage
+// before it: the code is the code that ran inline, in the same order.
+func inspectEngineStage(req *http.Request, br blockResponder, origBody io.ReadCloser, match *PolicyMatch, scanBody []byte, ct, hostOnly string, id ProxyIdentity, dec *DecryptionBlock) (blocked bool, inspection secscan.Outcome) {
+	// Read the remote-scanner toggle ONCE so the DPI gate and the body-scan
+	// branch below can't observe different values if an admin flips it
+	// mid-request (preserves the original's single-read semantics).
+	remoteScan := globalRemoteScanner.Enabled()
+
+	// Local-only: DPI regex scan (text content only) before the body scan.
+	// Tier 3.4: respect per-host DPI bypass list. The remote scan service
+	// folds DPI into its single call, so this only runs on the local path.
+	patternScanned := !remoteScan && !dpiScanner.IsBypassHost(hostOnly) && dpiScanner.Enabled() && isTextContentType(ct)
+	if patternScanned {
+		if pattern, matched := safeDPIScan(scanBody); matched {
+			origBody.Close()
+			recordInspectScanBlock(id, "DPI_BLOCKED", "", pattern, hostOnly, req.URL.Path, match, dec, secscan.OutcomeBlocked)
+			dpiBlock(br, hostOnly, pattern)
+			return true, secscan.OutcomeBlocked
+		}
+	}
+
+	// Body scan: remote (ClamAV + YARA + DPI in one call) when the remote scan
+	// service is active, otherwise local ClamAV + YARA. Both surface the same
+	// *SecurityScanResult and are handled identically. The content type hint
+	// is passed only on the remote branch, exactly as before.
+	scanCT := ""
+	if remoteScan {
+		scanCT = ct
+	}
+	scanResult, engineOutcome := safeScanBodyOutcome(scanBody, scanCT)
+	if scanResult != nil {
+		if scanResult.Source == "timeout" {
+			fireScanTimeoutAlert(id.ClientIP, hostOnly, scanResult.Reason)
+		}
+		origBody.Close()
+		atomic.AddInt64(&statBlocked, 1)
+		recordInspectScanBlock(id, "SCAN_BLOCKED", scanResult.Source, scanResult.Reason, hostOnly, req.URL.Path, match, dec, engineOutcome)
+		scanBlockConn(br, hostOnly, scanResult.Reason, scanResult.Source)
+		return true, engineOutcome
+	}
+	return false, deliveredInspection(engineOutcome, patternScanned)
+}
+
 // scanInspectBody buffers and scans a decrypted tunnel response body: magic-byte
 // archive/polyglot detection, then CDR (content disarm), then either the remote
 // scan service or local DPI + ClamAV/YARA. The returned scanBodyOutcome tells the
@@ -1797,11 +1860,16 @@ func inspectMagicStage(req *http.Request, br blockResponder, origBody io.ReadClo
 //     let this surface as a clean, empty success. Conflating it with scanBlocked
 //     produced a silent empty 200 on the H2 path (an on-path origin reset became a
 //     cacheable success); keeping it distinct is the fail-closed contract.
-func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponder, match *PolicyMatch, id ProxyIdentity, hostOnly string, dec *DecryptionBlock) scanBodyOutcome {
+//
+// insp receives what content inspection did with the body (F-018) for the row
+// the caller writes after delivery; nil when the caller records none. It is
+// written on branches this function takes anyway and decides nothing.
+func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponder, match *PolicyMatch, id ProxyIdentity, hostOnly string, dec *DecryptionBlock, insp *inspectionTrack) scanBodyOutcome {
 	ct := resp.Header.Get("Content-Type")
 	// Tier 3.3/3.4: admin-managed host allowlists short-circuit buffering —
 	// and, deliberately, the content-shape stage with it.
 	if globalScanExclusions.IsHostExcluded(hostOnly) {
+		insp.set(unbufferedInspection(true))
 		return scanClean
 	}
 	// CHAOS-129: this arm used to `return scanClean` outright, which is how the
@@ -1811,6 +1879,9 @@ func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponde
 	// text is active. They are evaluated over a bounded prefix instead; see
 	// content_shape.go.
 	if !bodyNeedsBuffering(ct) {
+		// No engine reads this body; the bounded shape check below is not a
+		// scan, so a forwarded body is still a skip (F-018).
+		insp.set(unbufferedInspection(false))
 		return inspectContentShape(req, br, resp, match, hostOnly, id, dec)
 	}
 
@@ -1824,6 +1895,7 @@ func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponde
 	// actually relayed toward the client.
 	scanLimit := maxScanBufferBytes()
 	body, rest, readErr := readScanPrefix(origBody, scanLimit, resp.ContentLength, func() {
+		insp.noteOverflow()
 		logScanLimitExceeded(hostOnly, id.ClientIP, scanLimit)
 	})
 	if readErr != nil {
@@ -1842,7 +1914,7 @@ func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponde
 		// decompression refusal and a block are indistinguishable downstream.
 		origBody.Close()
 		atomic.AddInt64(&statBlocked, 1)
-		recordInspectBlock(id, "SCAN_BLOCKED", scanDecompressSource, scanDecompressReason, hostOnly, req.URL.Path, match, dec)
+		recordInspectScanBlock(id, "SCAN_BLOCKED", scanDecompressSource, scanDecompressReason, hostOnly, req.URL.Path, match, dec, secscan.OutcomeBlocked)
 		scanBlockConn(br, hostOnly, scanDecompressReason, scanDecompressSource)
 		return scanBlocked
 	}
@@ -1863,42 +1935,13 @@ func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponde
 	body = cdrDecision.body
 	scanBody = cdrDecision.scanBody
 
-	// Read the remote-scanner toggle ONCE so the DPI gate and the body-scan
-	// branch below can't observe different values if an admin flips it
-	// mid-request (preserves the original's single-read semantics).
-	remoteScan := globalRemoteScanner.Enabled()
-
-	// Local-only: DPI regex scan (text content only) before the body scan.
-	// Tier 3.4: respect per-host DPI bypass list. The remote scan service
-	// folds DPI into its single call, so this only runs on the local path.
-	if !remoteScan && !dpiScanner.IsBypassHost(hostOnly) && dpiScanner.Enabled() && isTextContentType(ct) {
-		if pattern, matched := safeDPIScan(scanBody); matched {
-			origBody.Close()
-			recordInspectBlock(id, "DPI_BLOCKED", "", pattern, hostOnly, req.URL.Path, match, dec)
-			dpiBlock(br, hostOnly, pattern)
-			return scanBlocked
-		}
-	}
-
-	// Body scan: remote (ClamAV + YARA + DPI in one call) when the remote scan
-	// service is active, otherwise local ClamAV + YARA. Both surface the same
-	// *SecurityScanResult and are handled identically.
-	var scanResult *SecurityScanResult
-	if remoteScan {
-		scanResult = safeScanBodyWithCT(scanBody, ct)
-	} else {
-		scanResult = safeScanBody(scanBody)
-	}
-	if scanResult != nil {
-		if scanResult.Source == "timeout" {
-			fireScanTimeoutAlert(id.ClientIP, hostOnly, scanResult.Reason)
-		}
-		origBody.Close()
-		atomic.AddInt64(&statBlocked, 1)
-		recordInspectBlock(id, "SCAN_BLOCKED", scanResult.Source, scanResult.Reason, hostOnly, req.URL.Path, match, dec)
-		scanBlockConn(br, hostOnly, scanResult.Reason, scanResult.Source)
+	// The scanners proper: content patterns, then the antivirus/YARA body scan
+	// (or the scan service, which does both in one call).
+	blocked, engineOutcome := inspectEngineStage(req, br, origBody, match, scanBody, ct, hostOnly, id, dec)
+	if blocked {
 		return scanBlocked
 	}
+	insp.set(engineOutcome)
 
 	// No match in the window we could see. If the body runs past that window,
 	// rest's deferred signal records the delivery of the first uninspected

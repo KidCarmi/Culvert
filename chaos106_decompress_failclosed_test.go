@@ -102,7 +102,7 @@ func chaos106InspectFixture(t *testing.T, body []byte, encoding string) (*spyRes
 		Body:          spyBody,
 	}
 	br := &spyResponder{}
-	out := scanInspectBody(req, req, resp, br, nil, ProxyIdentity{ClientIP: "198.51.100.44"}, "cdn.example.com", nil)
+	out := scanInspectBody(req, req, resp, br, nil, ProxyIdentity{ClientIP: "198.51.100.44"}, "cdn.example.com", nil, nil)
 	return br, spyBody, out
 }
 
@@ -146,7 +146,7 @@ func TestCHAOS106_ScanInspectBody_StillDeliversOrdinaryGzip(t *testing.T) {
 		Body:          io.NopCloser(bytes.NewReader(wire)),
 	}
 	br := &spyResponder{}
-	out := scanInspectBody(req, req, resp, br, nil, ProxyIdentity{ClientIP: "198.51.100.45"}, "cdn.example.com", nil)
+	out := scanInspectBody(req, req, resp, br, nil, ProxyIdentity{ClientIP: "198.51.100.45"}, "cdn.example.com", nil, nil)
 	t.Cleanup(func() { _ = resp.Body.Close() })
 
 	if out != scanClean {

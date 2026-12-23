@@ -406,7 +406,7 @@ func TestCHAOS129_Inspect_PolyglotBlockedWithNoScannerConfigured(t *testing.T) {
 	}
 	br := &spyResponder{}
 
-	out := scanInspectBody(req, req, resp, br, nil, ProxyIdentity{ClientIP: "198.51.100.9"}, "files.example.com", nil)
+	out := scanInspectBody(req, req, resp, br, nil, ProxyIdentity{ClientIP: "198.51.100.9"}, "files.example.com", nil, nil)
 
 	if out != scanBlocked {
 		t.Fatalf("outcome = %v, want scanBlocked — the inspect leg forwarded a ZIP served as text/plain "+
@@ -435,7 +435,7 @@ func TestCHAOS129_Inspect_CleanBodyPassesIntact(t *testing.T) {
 	}
 	br := &spyResponder{}
 
-	out := scanInspectBody(req, req, resp, br, nil, ProxyIdentity{ClientIP: "198.51.100.9"}, "files.example.com", nil)
+	out := scanInspectBody(req, req, resp, br, nil, ProxyIdentity{ClientIP: "198.51.100.9"}, "files.example.com", nil, nil)
 
 	if out != scanClean {
 		t.Fatalf("outcome = %v, want scanClean for ordinary content", out)

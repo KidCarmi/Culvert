@@ -277,3 +277,28 @@ func TestRulePosture_ExactResolution(t *testing.T) {
 		t.Error("fallback: a definite true result must fire")
 	}
 }
+
+// MatchDegraded tells a caller that an empty match list is not a completed
+// inspection: true when a regex string was undetermined and its posture
+// admitted the body, false when every string was decided or the posture was
+// fail_closed (which blocks rather than admits).
+func TestMatchDegraded_ReportsAnAdmittedUndeterminedString(t *testing.T) {
+	withDegradedHarness(t, true)
+	y := newYARASet(t, yaraRule("EvilUnlessVendor", negatedRule, "$a and not $re"))
+
+	withPostures(t, FailOpenWithAlert, FailOpenWithAlert, 5, 0) // every regex undetermined, admitted
+	matched, degraded := y.MatchDegraded([]byte("this body is evil"))
+	if len(matched) != 0 || !degraded {
+		t.Fatalf("admit posture: matched=%v degraded=%v, want no match and degraded", matched, degraded)
+	}
+
+	SetOnSaturation(FailClosed)
+	if _, degraded := y.MatchDegraded([]byte("this body is evil")); degraded {
+		t.Fatal("fail_closed: reported degraded, but nothing was admitted on an unfinished match")
+	}
+
+	SetMaxInflight(1000) // regexes complete
+	if _, degraded := y.MatchDegraded([]byte("this body is evil")); degraded {
+		t.Fatal("a completed match reported degraded")
+	}
+}

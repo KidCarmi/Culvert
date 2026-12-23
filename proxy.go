@@ -13,6 +13,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/autoexclude"
 	"github.com/KidCarmi/Culvert/internal/decryptobs"
 	"github.com/KidCarmi/Culvert/internal/defaultaction"
+	"github.com/KidCarmi/Culvert/internal/secscan"
 	"github.com/KidCarmi/Culvert/internal/ssrf"
 )
 
@@ -304,8 +305,18 @@ func policyLogURI(host, path string) string {
 // id is the typed server-resolved identity context (F6): the row carries the
 // authenticated identity and auth-source provenance — never a header value.
 func recordInspectBlock(id ProxyIdentity, status, ruleMatched, actionTaken, hostOnly, path string, match *PolicyMatch, dec *DecryptionBlock) {
+	recordInspectScanBlock(id, status, ruleMatched, actionTaken, hostOnly, path, match, dec, secscan.OutcomeNone)
+}
+
+// recordInspectScanBlock is recordInspectBlock for a block raised by the
+// BODY-SCAN stage, where the response body was actually inspected: the row
+// additionally carries the content-inspection outcome (F-018) — blocked for a
+// finding, failed_closed for a scan that did not finish. Blocks decided before
+// the body was fetched (URL threat feed, extension and header file blocks) go
+// through recordInspectBlock and carry none.
+func recordInspectScanBlock(id ProxyIdentity, status, ruleMatched, actionTaken, hostOnly, path string, match *PolicyMatch, dec *DecryptionBlock, inspection secscan.Outcome) {
 	uri := ""
-	auth := AuthLogFields{Dec: dec, AuthSource: id.AuthSource} // ADR-0011: block rows carry the inspected dec block too
+	auth := AuthLogFields{Dec: dec, AuthSource: id.AuthSource, Inspection: inspection} // ADR-0011: block rows carry the inspected dec block too
 	if match != nil && match.Rule != nil {
 		if match.Rule.LogFullURI {
 			uri = policyLogURI(hostOnly, path)

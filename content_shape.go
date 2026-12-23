@@ -75,6 +75,7 @@ import (
 	"sync/atomic"
 
 	"github.com/KidCarmi/Culvert/internal/filemagic"
+	"github.com/KidCarmi/Culvert/internal/secscan"
 )
 
 // readShapePrefix reads only as much of body as the verdict needs: it stops at
@@ -230,7 +231,7 @@ func httpMagicStage(w http.ResponseWriter, r *http.Request, scanData []byte, con
 		cip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		atomic.AddInt64(&statFileBlocked, 1)
 		atomic.AddInt64(&statBlocked, 1)
-		recordRequestAuthURI(cip, r.Method, r.Host, "FILE_BLOCKED", "magic:"+archType, "", id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
+		recordRequestAuthURI(cip, r.Method, r.Host, "FILE_BLOCKED", "magic:"+archType, "", id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource, Inspection: secscan.OutcomeBlocked})
 		logger.Printf("FILE_BLOCKED (magic) %s -> %q (type=%s)", cip, logDestHost(r.Host), archType)
 		serveBlockPage(w, r.Host+r.URL.Path, "File Block", "magic:"+archType)
 		return true
@@ -241,7 +242,7 @@ func httpMagicStage(w http.ResponseWriter, r *http.Request, scanData []byte, con
 		cip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		atomic.AddInt64(&statFileBlocked, 1)
 		atomic.AddInt64(&statBlocked, 1)
-		recordRequestAuthURI(cip, r.Method, r.Host, "POLYGLOT_BLOCKED", reason, "", id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
+		recordRequestAuthURI(cip, r.Method, r.Host, "POLYGLOT_BLOCKED", reason, "", id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource, Inspection: secscan.OutcomeBlocked})
 		logger.Printf("POLYGLOT_BLOCKED %s -> %q (%s)", cip, logDestHost(r.Host), sanitizeLog(reason))
 		serveBlockPage(w, r.Host+r.URL.Path, "Polyglot Detection", reason)
 		return true

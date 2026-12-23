@@ -13286,6 +13286,17 @@ paths:
         keep the legacy offset/limit/total behavior unchanged. A malformed
         cursor, a cursor from a different query, or a cursor outside the
         requested window is a controlled 400.
+        Each log entry may carry an optional `inspection` string: what
+        content inspection did with that row's response body. It is one of
+        scanned_clean, scanned_partial (scan window clean, remainder forwarded
+        unscanned), blocked, failed_closed (scan did not finish, body refused),
+        failed_open (scan engine unavailable, body forwarded unscanned),
+        skipped_size, skipped_type, skipped_disabled, skipped_excluded,
+        not_applicable (no body). It is present only on rows written after
+        the body-scan stage — scan-stage block rows and the per-request row
+        of an inspected tunnel whose rule logs the full URL. A row written at
+        the policy decision, and every record older than the field, omits
+        it: absent means "not recorded on this row", never "clean".
       security:
         - sessionCookie: []
         - basicAuth: []

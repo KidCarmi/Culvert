@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/secscan"
 	"github.com/KidCarmi/Culvert/internal/upstream"
 )
 
@@ -371,7 +372,7 @@ func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Res
 		// nothing downstream can inspect what this response would deliver.
 		cip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		atomic.AddInt64(&statBlocked, 1)
-		recordRequestAuthURI(cip, r.Method, r.Host, "SCAN_BLOCKED", scanDecompressSource, scanDecompressReason, id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
+		recordRequestAuthURI(cip, r.Method, r.Host, "SCAN_BLOCKED", scanDecompressSource, scanDecompressReason, id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource, Inspection: secscan.OutcomeBlocked})
 		logger.Printf("SCAN_BLOCKED %s -> %q (%q: %q)", cip, logDestHost(r.Host), scanDecompressSource, scanDecompressReason)
 		scanBlock(w, r.Host, scanDecompressReason, scanDecompressSource)
 		return true, nil
@@ -385,14 +386,19 @@ func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Res
 		return true, nil
 	}
 
-	if scanResult := safeScanBodyWithCT(scanData, resp.Header.Get("Content-Type")); scanResult != nil {
+	// The outcome separates the two reasons a scan refuses a body — a finding
+	// (blocked) and a scan that did not finish (failed_closed) — on the block
+	// row. A body that is NOT refused produces no row here: this path's allow
+	// row was written at the policy decision, before the upstream was contacted
+	// (see scan_inspection_outcome.go).
+	if scanResult, inspection := safeScanBodyOutcome(scanData, resp.Header.Get("Content-Type")); scanResult != nil {
 		cip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		atomic.AddInt64(&statBlocked, 1)
 		// Fire scan_timeout alert for infrastructure monitoring (Finding 8.3).
 		if scanResult.Source == "timeout" {
 			fireScanTimeoutAlert(cip, r.Host, scanResult.Reason)
 		}
-		recordRequestAuthURI(cip, r.Method, r.Host, "SCAN_BLOCKED", scanResult.Source, scanResult.Reason, id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
+		recordRequestAuthURI(cip, r.Method, r.Host, "SCAN_BLOCKED", scanResult.Source, scanResult.Reason, id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource, Inspection: inspection})
 		logger.Printf("SCAN_BLOCKED %s -> %q (%q: %q)", cip, logDestHost(r.Host), sanitizeLog(scanResult.Source), sanitizeLog(scanResult.Reason))
 		scanBlock(w, r.Host, scanResult.Reason, scanResult.Source)
 		return true, nil
