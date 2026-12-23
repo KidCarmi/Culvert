@@ -9,6 +9,12 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The CDR → Audit tab lists CDR events again.** The tab in the admin panel
+  asked for a route that does not exist (`GET /api/requests`) and showed the
+  failure as "No events match the filter yet", so it was empty on every
+  deployment even while files were being sanitized or blocked. It now reads the
+  sanitized, blocked and error events from the request log (`GET /api/logs`,
+  up to 200 per status), and a load that fails says so in the table.
 - **Cluster state, the cluster CA and the HA configuration now default to the
   data directory.** With no `-cluster-db` and no `cluster.state_db` (the
   Control Plane command in `docs/deployment-guide.md`, and a control plane
