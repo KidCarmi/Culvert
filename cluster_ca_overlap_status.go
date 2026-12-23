@@ -28,10 +28,14 @@ import (
 //
 // A standby does not serve nodes, and it receives the rotation record without
 // the leader's overlap, so it reports nothing until it is promoted.
+//
+// The overlap is not the only trust: the operator's own client-CA file is in
+// the pool too, and nodes stay connected when it holds the previous CA.
 func clusterCAStrandedNodes() []string {
 	stranded := []string{}
 	rot := globalClusterStore.CARotationStatus()
-	if rot == nil || globalClusterCA.SecondaryActive() || clusterInsecure || globalHA.Status().Role == "standby" {
+	if rot == nil || globalClusterCA.SecondaryActive() || clusterInsecure || globalHA.Status().Role == "standby" ||
+		cpBaseCATrusts(rot.OldFingerprint) {
 		return stranded
 	}
 	nodes := globalClusterStore.ListNodes()

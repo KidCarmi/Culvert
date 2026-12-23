@@ -5689,7 +5689,7 @@
             "type": "boolean"
           },
           "key_source": {
-            "description": "Where the active signing key came from. env is CULVERT_SESSION_SECRET; persisted is this node's key file (a key rotated here or received from the HA leader); config is config.yaml session_secret; random was generated at this start, so admin sessions do not survive a restart; runtime was installed after start and is not in this node's key file (received from the cluster leader, or a rotation whose save failed). Never the key itself.",
+            "description": "Where the active signing key came from. env is CULVERT_SESSION_SECRET; persisted is this node's key file (a key rotated here or received from the HA leader); config is config.yaml session_secret; random was generated at this start, so admin sessions do not survive a restart; runtime means the active key is not in this node's key file: it was installed after start (received from the cluster leader, or a rotation whose save failed), or the file was removed or replaced since. Never the key itself.",
             "enum": [
               "env",
               "persisted",

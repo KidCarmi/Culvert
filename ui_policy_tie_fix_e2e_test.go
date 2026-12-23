@@ -123,3 +123,59 @@ func assertPolicyTieResolved(t *testing.T, ids map[string]string) {
 		t.Errorf("evaluation order changed: %s", got)
 	}
 }
+
+// Another administrator deletes the first tied rule while it is open. The save
+// is refused with a version conflict, and the form is re-bound to the new
+// version so a deliberate retry works. That retry must not go through on
+// ?priority=5: the only rule left there is a different one, and it would be
+// replaced by the deleted rule's contents.
+func TestUIE2E_PolicyTie_RetryAfterConflictDoesNotOverwriteAnotherRule(t *testing.T) {
+	const adminUser, pass = "admin-tieconf-e2e", "Tieconf-e2e-pass-1!" // #nosec G101 -- test-only fixture credentials
+
+	snapshotPolicyForIDTest(t)
+	policyStore.ReplaceAll([]PolicyRule{
+		{Priority: 5, Name: "tie-first", Action: ActionAllow, DestFQDN: "a.example.com"},
+		{Priority: 5, Name: "tie-second", Action: ActionDrop, DestFQDN: "b.example.com"},
+	})
+	seeded := policyStore.List()
+	firstID, secondID := seeded[0].ID, seeded[1].ID
+
+	uiSrv := httptest.NewServer(newAdminUIHandler())
+	t.Cleanup(uiSrv.Close)
+	seedUIRoster(t, adminUser, "viewer-tieconf-e2e", pass)
+	browser := uiE2EBrowser(t)
+	assert := playwright.NewPlaywrightAssertions(8000)
+	_, page := newAuthedUIPage(t, browser, uiSrv.URL, adminUser, RoleAdmin)
+	if err := page.Locator(`.nav-item[data-view="policy"]`).First().Click(); err != nil {
+		t.Fatalf("open policy panel: %v", err)
+	}
+	if err := page.Locator(`tr[data-rule-id="` + firstID + `"] button[data-click="editPolicy"]`).Click(); err != nil {
+		t.Fatalf("edit tie-first: %v", err)
+	}
+	if err := page.Locator("#pol-tie-priority").Fill("4"); err != nil {
+		t.Fatalf("fill priority: %v", err)
+	}
+
+	if !policyStore.DeleteByID(firstID) {
+		t.Fatal("could not delete tie-first behind the form")
+	}
+	submit := func() {
+		t.Helper()
+		if err := page.Locator("#policy-submit-btn").Click(); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+	}
+	submit()
+	if err := assert.Locator(page.Locator("#toasts")).ToContainText("Another admin changed the rulebase"); err != nil {
+		t.Fatalf("the first save should be refused as a version conflict: %v", err)
+	}
+	submit()
+	if err := assert.Locator(page.Locator("#policy-form-panel")).ToContainText("Nothing was saved"); err != nil {
+		t.Errorf("the retry should be stopped in the form: %v", err)
+	}
+	rules := policyStore.List()
+	if len(rules) != 1 || rules[0].ID != secondID || rules[0].Name != "tie-second" ||
+		rules[0].Action != ActionDrop || rules[0].Priority != 5 {
+		t.Fatalf("the remaining rule was overwritten: %+v", rules)
+	}
+}

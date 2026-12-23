@@ -191,8 +191,10 @@ import (
 // fails if they diverge, so this constant cannot be changed alone.
 const geoipDBStaleAfterDays = 90
 
-// geoipDBStaleAfter is geoipDBStaleAfterDays as a duration.
-const geoipDBStaleAfter = geoipDBStaleAfterDays * 24 * time.Hour
+// geoipDBAgeDays is a database age in whole days, rounded down. GET /api/geoip,
+// the Diagnostics row and the staleness verdict all use it, so no surface can
+// call a database stale while another, showing the same number of days, does not.
+func geoipDBAgeDays(age time.Duration) int { return int(age.Hours() / 24) }
 
 // geoipDBFutureSkew is how far ahead of now a build timestamp may sit before
 // it is treated as unmeasurable rather than as "very fresh".
@@ -266,7 +268,7 @@ func geoipDBFreshness() geoipDBFreshnessSnapshot {
 	if age := now.Sub(built); age > 0 {
 		snap.Age = age
 	}
-	snap.Stale = snap.Age > geoipDBStaleAfter
+	snap.Stale = geoipDBAgeDays(snap.Age) > geoipDBStaleAfterDays
 	return snap
 }
 
@@ -286,7 +288,7 @@ func geoipDBWritePrometheus(w *strings.Builder) {
 		return
 	}
 
-	w.WriteString("\n# HELP culvert_geoip_database_loaded 1 when a MaxMind GeoLite2 country database is loaded and serving destination-country lookups (absent when GeoIP is not configured)\n")
+	w.WriteString("\n# HELP culvert_geoip_database_loaded 1 when a GeoIP country database (.mmdb) is loaded and serving destination-country lookups (absent when GeoIP is not configured)\n")
 	w.WriteString("# TYPE culvert_geoip_database_loaded gauge\n")
 	w.WriteString("culvert_geoip_database_loaded 1\n")
 
@@ -294,11 +296,11 @@ func geoipDBWritePrometheus(w *strings.Builder) {
 	// blocklist_feed_health.go records: the unmeasurable case has no
 	// timestamp to subtract from, and that is precisely the case an operator
 	// most needs to see rather than silently treat as zero.
-	w.WriteString("\n# HELP culvert_geoip_database_age_seconds Age of the loaded GeoIP database, from the MaxMind build timestamp embedded in the .mmdb (not the file's mtime); 0 when the age cannot be measured — read culvert_geoip_database_age_unknown alongside it\n")
+	w.WriteString("\n# HELP culvert_geoip_database_age_seconds Age of the loaded GeoIP database, from the build timestamp embedded in the .mmdb (not the file's mtime); 0 when the age cannot be measured — read culvert_geoip_database_age_unknown alongside it\n")
 	w.WriteString("# TYPE culvert_geoip_database_age_seconds gauge\n")
 	fmt.Fprintf(w, "culvert_geoip_database_age_seconds %d\n", int64(snap.Age.Seconds()))
 
-	w.WriteString("\n# HELP culvert_geoip_database_build_timestamp_seconds Unix time of the loaded GeoIP database's embedded MaxMind build timestamp (0 when it is absent or unreadable)\n")
+	w.WriteString("\n# HELP culvert_geoip_database_build_timestamp_seconds Unix time of the loaded GeoIP database's embedded build timestamp (0 when it is absent or unreadable)\n")
 	w.WriteString("# TYPE culvert_geoip_database_build_timestamp_seconds gauge\n")
 	fmt.Fprintf(w, "culvert_geoip_database_build_timestamp_seconds %d\n", geoipDBBuildUnix(snap))
 
@@ -345,23 +347,23 @@ func checkGeoDatabaseAge() []OperatorContractCheck {
 			Status: diagWarn,
 			Message: fmt.Sprintf("The loaded GeoIP database reports a build timestamp in the future (%s), so its age cannot be measured and staleness is not being checked on this node",
 				snap.Built.UTC().Format(time.RFC3339)),
-			OperatorAction: "Check this node's clock (and NTP) first, since a node running behind real time reports every database as future-dated. If the clock is right, the .mmdb's metadata is wrong — re-download it from MaxMind.",
+			OperatorAction: "Check this node's clock (and NTP) first, since a node running behind real time reports every database as future-dated. If the clock is right, the .mmdb's metadata is wrong — download the database again.",
 		})
 	case !snap.Measurable:
 		rows = append(rows, OperatorContractCheck{
 			Code:           "geoip_database_age",
 			Status:         diagWarn,
-			Message:        "The loaded GeoIP database carries no readable MaxMind build timestamp, so its age cannot be measured and staleness is not being checked on this node",
-			OperatorAction: "Re-download the GeoLite2-Country database from MaxMind and restart. A .mmdb with no build_epoch in its metadata is not a file MaxMind publishes; check for a truncated or hand-assembled download.",
+			Message:        "The loaded GeoIP database carries no readable build timestamp, so its age cannot be measured and staleness is not being checked on this node",
+			OperatorAction: "Download the country database again and restart. A published .mmdb always carries a build_epoch in its metadata; check for a truncated or hand-assembled download.",
 		})
 	case snap.Stale:
-		days := int(snap.Age.Hours() / 24)
+		days := geoipDBAgeDays(snap.Age)
 		rows = append(rows, OperatorContractCheck{
 			Code:   "geoip_database_age",
 			Status: diagWarn,
 			Message: fmt.Sprintf("The loaded GeoIP database was built %d days ago (%s), over the %d-day threshold. Culvert never refreshes this file, so destination-country rules are enforcing against IP allocations that are %d days out of date — traffic may be allowed or blocked as the wrong country.",
 				days, snap.Built.UTC().Format("2006-01-02"), geoipDBStaleAfterDays, days),
-			OperatorAction: fmt.Sprintf("Download a current GeoLite2-Country.mmdb from MaxMind, replace the file at the configured path, and RESTART the proxy — a loaded database is never re-read (see the %s row once the file is in place).", "geoip_database_pending_restart"),
+			OperatorAction: fmt.Sprintf("Get a current country database: update the container image, which bundles DB-IP Country Lite, or download a DB-IP or MaxMind country .mmdb and replace the file at the configured path. Then RESTART the proxy — a loaded database is never re-read (see the %s row once the file is in place).", "geoip_database_pending_restart"),
 		})
 	}
 

@@ -116,3 +116,26 @@ func TestSessionKeySource_ReceivedKeyWithoutFileIsRuntime(t *testing.T) {
 	}
 	assertSessionKeyStatus(t, getSessionSecretStatus(t), sessionKeySourceRuntime, false, false)
 }
+
+// A key booted from this node's key file stops being "persisted" when the file
+// is removed or replaced: the next start will not find it.
+func TestSessionKeySource_KeyFileGoneSinceBoot(t *testing.T) {
+	dir := withSessionSecretState(t)
+	withSessionKeyBootRecord(t)
+	path := filepath.Join(dir, sessionSecretFileName)
+	writeSessionSecretFile(t, dir, bytes.Repeat([]byte{0x41}, 32), 0o600)
+	sessionSecretBoot(t, "")
+	assertSessionKeyStatus(t, getSessionSecretStatus(t), sessionKeySourcePersisted, false, false)
+
+	writeSessionSecretFile(t, dir, bytes.Repeat([]byte{0x42}, 32), 0o600)
+	assertSessionKeyStatus(t, getSessionSecretStatus(t), sessionKeySourceRuntime, false, false)
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	assertSessionKeyStatus(t, getSessionSecretStatus(t), sessionKeySourceRuntime, false, false)
+
+	// Control: with the same key back in the file, a restart keeps it.
+	writeSessionSecretFile(t, dir, bytes.Repeat([]byte{0x41}, 32), 0o600)
+	assertSessionKeyStatus(t, getSessionSecretStatus(t), sessionKeySourcePersisted, false, false)
+}

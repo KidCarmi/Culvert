@@ -29,7 +29,7 @@ const (
 	sessionKeySourcePersisted = "persisted" // this node's .session_secret file
 	sessionKeySourceConfig    = "config"    // config.yaml session_secret
 	sessionKeySourceRandom    = "random"    // generated at this start
-	sessionKeySourceRuntime   = "runtime"   // installed after boot, not in the key file
+	sessionKeySourceRuntime   = "runtime"   // active, but not in the key file and not a boot source
 )
 
 // sessionKeyBootRecord is what boot resolved. fp is a SHA-256 of the key
@@ -74,10 +74,12 @@ func sessionKeyStatus() (source string, configRejected, fileUnusable bool) {
 		configRejected = boot.configRejected
 	}
 	curFP := sha256.Sum256(cur)
+	// A key booted from the file counts as persisted only while the file still
+	// holds it: once the file is removed or replaced, a restart loses the key.
 	switch {
 	case fileKey != nil && subtle.ConstantTimeCompare(fileKey, cur) == 1:
 		source = sessionKeySourcePersisted
-	case boot != nil && subtle.ConstantTimeCompare(boot.fp[:], curFP[:]) == 1:
+	case boot != nil && boot.source != sessionKeySourcePersisted && subtle.ConstantTimeCompare(boot.fp[:], curFP[:]) == 1:
 		source = boot.source
 	default:
 		source = sessionKeySourceRuntime

@@ -2,7 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -124,5 +129,45 @@ func TestClusterCAStranded_GuidedRecoveryClears(t *testing.T) {
 	}
 	if rows := checkClusterCA(); len(rows) != 1 || rows[0].Status != diagOK {
 		t.Errorf("cluster_ca = %+v, want ok after recovery", rows)
+	}
+}
+
+// The operator's own client-CA file is in the pool beside the cluster CA. When
+// it holds the previous CA, nodes that did not renew still authenticate.
+func TestClusterCAStranded_OperatorBundleStillTrustsPreviousCA(t *testing.T) {
+	strandedFixture(t, false)
+	snapshotCPTLSConfig(t)
+	bundle := filepath.Join(t.TempDir(), "client-ca.pem")
+	load := func(certs ...*x509.Certificate) {
+		t.Helper()
+		var data []byte
+		for _, c := range certs {
+			data = append(data, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+		}
+		if err := os.WriteFile(bundle, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cpTLSConfig.mu.Lock()
+		cpTLSConfig.cfg, cpTLSConfig.baseCAF = &tls.Config{MinVersion: tls.VersionTLS13}, bundle
+		cpTLSConfig.mu.Unlock()
+		rebuildCPCertPool()
+	}
+	other, _ := covIsoSecSelfSignedCA(t, "unrelated", time.Now().Add(time.Hour))
+	previous, _ := covIsoSecSelfSignedCA(t, "previous", time.Now().Add(time.Hour))
+	sum := sha256.Sum256(previous.Raw)
+	globalClusterStore.mu.Lock()
+	globalClusterStore.st.CARotation.OldFingerprint = hex.EncodeToString(sum[:])
+	globalClusterStore.mu.Unlock()
+
+	load(other)
+	if got := clusterCAStrandedNodes(); len(got) != 2 {
+		t.Fatalf("an unrelated client CA hides the lockout: %v", got)
+	}
+	load(other, previous)
+	if got := clusterCAStrandedNodes(); len(got) != 0 {
+		t.Errorf("nodes the client-CA bundle still trusts reported stranded: %v", got)
+	}
+	if rows := checkClusterCA(); len(rows) != 1 || rows[0].Status != diagOK {
+		t.Errorf("cluster_ca = %+v, want ok", rows)
 	}
 }

@@ -1261,27 +1261,30 @@ func diffStringList(field string, a, b []string, out *[]configChange) {
 	}
 }
 
-// diffPolicyRules compares policy rules by priority.
+// diffPolicyRules compares policy rules by priority. Rules that share a
+// priority are paired in stored order, which is the order they evaluate in. A
+// rule whose name is unchanged but whose action, conditions or options differ
+// is reported as changed: a rollback replaces the whole rule, so its preview
+// must not call that "no difference".
 func diffPolicyRules(a, b []PolicyRule, out *[]configChange) {
-	mapA := make(map[int]string, len(a))
-	for i := range a {
-		mapA[a[i].Priority] = a[i].Name
-	}
-	mapB := make(map[int]string, len(b))
-	for i := range b {
-		mapB[b[i].Priority] = b[i].Name
-	}
+	keysA, mapA := policyRuleSlots(a)
+	keysB, mapB := policyRuleSlots(b)
 	var added, removed, changed []string
-	for pri, name := range mapB {
-		if oldName, ok := mapA[pri]; !ok {
+	for i := range b {
+		pri, name := b[i].Priority, b[i].Name
+		old, ok := mapA[keysB[i]]
+		switch {
+		case !ok:
 			added = append(added, fmt.Sprintf("p%d:%s", pri, name))
-		} else if oldName != name {
-			changed = append(changed, fmt.Sprintf("p%d:%s->%s", pri, oldName, name))
+		case old.Name != name:
+			changed = append(changed, fmt.Sprintf("p%d:%s->%s", pri, old.Name, name))
+		case !policyRuleContentEqual(old, &b[i]):
+			changed = append(changed, fmt.Sprintf("p%d:%s (settings differ)", pri, name))
 		}
 	}
-	for pri, name := range mapA {
-		if _, ok := mapB[pri]; !ok {
-			removed = append(removed, fmt.Sprintf("p%d:%s", pri, name))
+	for i := range a {
+		if _, ok := mapB[keysA[i]]; !ok {
+			removed = append(removed, fmt.Sprintf("p%d:%s", a[i].Priority, a[i].Name))
 		}
 	}
 	if len(added) > 0 || len(removed) > 0 || len(changed) > 0 {
@@ -1291,6 +1294,64 @@ func diffPolicyRules(a, b []PolicyRule, out *[]configChange) {
 			To:    map[string]any{"count": len(b), "added": added},
 		})
 	}
+}
+
+// policyRuleSlot is a rule's place in a ruleset: its priority, and its
+// position among the rules stored at that priority.
+type policyRuleSlot struct{ priority, nth int }
+
+func policyRuleSlots(rules []PolicyRule) ([]policyRuleSlot, map[policyRuleSlot]*PolicyRule) {
+	keys := make([]policyRuleSlot, len(rules))
+	bySlot := make(map[policyRuleSlot]*PolicyRule, len(rules))
+	seen := make(map[int]int, len(rules))
+	for i := range rules {
+		pri := rules[i].Priority
+		keys[i] = policyRuleSlot{pri, seen[pri]}
+		seen[pri]++
+		bySlot[keys[i]] = &rules[i]
+	}
+	return keys, bySlot
+}
+
+// policyRuleContentEqual reports whether two rules say the same thing. It
+// ignores what is not part of the rule's meaning: counters, edit stamps and
+// the rule's own identity. A reference ID counts only when both rules carry
+// one, since IDs are backfilled beside the name on older rules. Unset optional
+// switches equal their documented default.
+func policyRuleContentEqual(a, b *PolicyRule) bool {
+	ca, cb := policyRuleForCompare(a), policyRuleForCompare(b)
+	for _, ref := range [][2]*string{
+		{&ca.DestCategoryGroupID, &cb.DestCategoryGroupID},
+		{&ca.FileProfileID, &cb.FileProfileID},
+		{&ca.DecryptionProfileID, &cb.DecryptionProfileID},
+	} {
+		if *ref[0] == "" || *ref[1] == "" {
+			*ref[0], *ref[1] = "", ""
+		}
+	}
+	ja, errA := json.Marshal(ca)
+	jb, errB := json.Marshal(cb)
+	return errA == nil && errB == nil && bytes.Equal(ja, jb)
+}
+
+func policyRuleForCompare(r *PolicyRule) *PolicyRule {
+	c := *r
+	c.HitCount, c.LastHit = 0, ""
+	c.CreatedAt, c.ModifiedAt, c.ModifiedBy = "", "", ""
+	c.ID = ""
+	if len(c.DestCountry) == 0 {
+		c.DestCountry = nil
+	}
+	if c.RuleType == "" {
+		c.RuleType = ruleTypeAccess
+	}
+	on := true
+	for _, sw := range []**bool{&c.LogTraffic, &c.StripALPN, &c.Enabled} {
+		if *sw == nil {
+			*sw = &on
+		}
+	}
+	return &c
 }
 
 // diffRewriteRules compares rewrite rules IDENTITY-aware (2D-C final §18):

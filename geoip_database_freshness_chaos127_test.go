@@ -181,21 +181,28 @@ func TestCHAOS127FreshDatabaseIsQuiet(t *testing.T) {
 // is the difference between a fleet that pages a day early and one that never
 // does, and the constant is shared with the GUI.
 func TestCHAOS127StalenessBoundary(t *testing.T) {
+	const threshold = geoipDBStaleAfterDays * 24 * time.Hour
 	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name      string
 		age       time.Duration
 		wantStale int64
 	}{
-		{"one second inside the threshold", geoipDBStaleAfter - time.Second, 0},
-		{"exactly at the threshold", geoipDBStaleAfter, 0},
-		{"one second past the threshold", geoipDBStaleAfter + time.Second, 1},
+		{"exactly 90 days", threshold, 0},
+		{"90 days and a half: the panel shows 90, not over 90", threshold + 12*time.Hour, 0},
+		{"one second short of 91 days", threshold + 24*time.Hour - time.Second, 0},
+		{"91 days", threshold + 24*time.Hour, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			geoipDBTestSeams(t, now)
 			loadedAt(now.Add(-tc.age))
 			if got := mustSeries(t, scrapeGeoIPDB(), "culvert_geoip_database_stale"); got != tc.wantStale {
 				t.Errorf("stale = %d at age %s, want %d", got, tc.age, tc.wantStale)
+			}
+			// The panel judges the whole-day age GET /api/geoip reports, so the
+			// same rule applied to that number must give the same verdict.
+			if panel := geoipDBAgeDays(tc.age) > geoipDBStaleAfterDays; panel != (tc.wantStale == 1) {
+				t.Errorf("panel verdict %v at age %s disagrees with the metric (%d)", panel, tc.age, tc.wantStale)
 			}
 		})
 	}

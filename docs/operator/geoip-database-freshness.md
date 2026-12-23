@@ -1,9 +1,11 @@
 # GeoIP database freshness
 
-**Applies to:** the MaxMind GeoLite2-Country database this node serves
+**Applies to:** the country database (`.mmdb`) this node serves
 destination-country lookups from, as reported under **Security → GeoIP
 Database**, on `/api/diagnostics`, and as the `culvert_geoip_database_*`
-metrics.
+metrics. The container image bundles DB-IP Country Lite, downloaded when the
+image is built, under the file name `GeoLite2-Country.mmdb`; a MaxMind
+GeoLite2-Country file works the same way.
 
 For the *resolution* side of GeoIP — the warmer, the bounded resolver pool and
 what happens when a destination cannot be resolved to a country at all — see
@@ -54,9 +56,9 @@ normally.
 
 | | Value |
 |---|---|
-| Source | the `build_epoch` in the `.mmdb` file's own MaxMind metadata — **not** the file's mtime |
+| Source | the `build_epoch` in the `.mmdb` file's own metadata — **not** the file's mtime |
 | Read | once, when the database is opened at startup |
-| Stale threshold | **90 days** since the build date |
+| Stale threshold | more than **90 days** since the build date, in whole days as the panel shows it |
 | Alert | **none** — see [Why there is no alert](#why-there-is-no-alert) |
 
 The build epoch is used rather than the file's modification time because mtime
@@ -68,15 +70,16 @@ The 90-day threshold is the one the admin panel has always used; this is now
 judged in the process so that Prometheus and the GUI give the same answer, and
 a test fails if the two drift apart. If you want tighter alerting, threshold
 `culvert_geoip_database_age_seconds` yourself rather than changing the
-constant. MaxMind republishes GeoLite2-Country twice a week, so 90 days is
-roughly two dozen missed releases.
+constant. DB-IP publishes Country Lite monthly and MaxMind updates
+GeoLite2-Country about twice a week, so 90 days is several missed releases of
+either.
 
 ---
 
 ## Metrics
 
 Emitted only when a database is actually loaded. A node with GeoIP not
-configured — the default — exports **none** of them, rather than a row of
+configured exports **none** of them, rather than a row of
 zeros that a fleet-wide `age > X` rule would be silently satisfied by.
 
 | Series | Meaning |
@@ -84,7 +87,7 @@ zeros that a fleet-wide `age > X` rule would be silently satisfied by.
 | `culvert_geoip_database_loaded` | always `1` when present; `absent()` means GeoIP is not configured on this node, not that it is broken |
 | `culvert_geoip_database_age_seconds` | age from the embedded build timestamp; `0` when the age cannot be measured — check `age_unknown` before trusting a `0` |
 | `culvert_geoip_database_build_timestamp_seconds` | Unix build time (`0` when absent or unreadable) |
-| `culvert_geoip_database_stale` | `1` when older than 90 days |
+| `culvert_geoip_database_stale` | `1` when more than 90 whole days old |
 | `culvert_geoip_database_age_unknown` | `1` when the file carries no readable build epoch, or one dated in the future |
 
 The family is deliberately **unlabelled** and carries no path: `/metrics` is
@@ -115,9 +118,11 @@ database built this morning and for one whose build epoch could not be read.
 Fully manual, and it has **two** steps. This is the part that most often goes
 half-done.
 
-1. **Download a current `GeoLite2-Country.mmdb`** from MaxMind (a free account
-   and a licence key are required) and put it at the configured path — the one
-   shown under **Security → GeoIP Database**.
+1. **Get a current database.** With the bundled file, update to a newer
+   container image; that also restarts the node. Otherwise download a country
+   `.mmdb` from DB-IP (no account needed) or MaxMind (free account and licence
+   key) and put it at the configured path, the one shown under
+   **Security → GeoIP Database**.
 2. **Restart the proxy.** A loaded database is never re-read. `InitGeoDB` runs
    at startup only, and the one runtime load that exists (`TryDeferredLoad`)
    publishes only while *no* reader is loaded, so on a working node it does
@@ -152,7 +157,7 @@ still serving the old database *until* it restarts.
 `culvert_geoip_database_age_unknown == 1` has two causes, and the row's text
 distinguishes them:
 
-- **No readable build epoch.** Not a file MaxMind publishes — check for a
+- **No readable build epoch.** Published files always carry one — check for a
   truncated or hand-assembled download, and re-download.
 - **A build timestamp in the future.** Check this node's clock and NTP first; a
   node running behind real time reports every database as future-dated. If the
