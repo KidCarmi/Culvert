@@ -369,7 +369,7 @@ fix, with a positive control that prevents a vacuous pass:
 request; they are the authorities for their own checks, and a passing local
 check is not a passing merge gate. The frontend vitest suite needs
 `frontend/node_modules`, absent here — no frontend source was changed by these
-fixes. 
+fixes.
 
 ---
 

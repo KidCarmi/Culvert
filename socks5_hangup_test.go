@@ -283,6 +283,7 @@ func TestSOCKS5RelayPrefixed_CountsEarlyBytes(t *testing.T) {
 // nothing was demonstrated about the destination; only the attempt is kept.
 func TestSOCKS5_AbandonedPreflightStillRecordsTheAttempt(t *testing.T) {
 	setupProxyTest(t)
+	installPolicyForTest(t, nil, "allow") // transport test: SOCKS5 is policy-enforced, so admit the destination
 	t.Cleanup(reqlog.SwapRingForTest())
 	w := installWedgedGuardResolver(t)
 	ln := startSOCKS5Listener(t)
@@ -312,6 +313,7 @@ func TestSOCKS5_AbandonedPreflightStillRecordsTheAttempt(t *testing.T) {
 // real SSRF refusal.
 func TestSOCKS5_DemonstratedPrivateDestinationStillRecordsBlocked(t *testing.T) {
 	setupProxyTest(t)
+	installPolicyForTest(t, nil, "allow") // transport test: SOCKS5 is policy-enforced, so admit the destination
 	t.Cleanup(reqlog.SwapRingForTest())
 	t.Cleanup(ssrf.SetLookupHostForTest(func(_ context.Context, _ string) ([]string, error) {
 		return []string{"127.0.0.1"}, nil
