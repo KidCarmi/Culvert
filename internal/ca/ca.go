@@ -94,6 +94,9 @@ type Manager struct {
 	caCert      *x509.Certificate
 	caKey       *ecdsa.PrivateKey
 	keyProvider KeyProvider // optional external HSM/KMS signer
+	// keyMismatch records that caKey is not caCert's key, so nothing can be
+	// signed (see ErrCAKeyMismatch). Set by installCALocked; guarded by mu.
+	keyMismatch bool
 	// provenance is who may renew caCert; legacyProvenance is the operator's
 	// classification for bundles that carry no record; caChainRaw is caCert's
 	// DER when it is an intermediate that must be served with every leaf.
@@ -876,7 +879,20 @@ func (cm *Manager) Ready() bool {
 // same host onto ONE sign (signflight.go). The hit path below is untouched by
 // that: it takes no flight lock and never allocates.
 func (cm *Manager) GetCert(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return cm.GetCertFor(hello, "")
+}
+
+// GetCertFor is GetCert with a name to issue for when the client sent no SNI.
+// A client omits the server_name extension whenever the URL names an IP address
+// (RFC 6066 §3 forbids a literal there), and some non-browser clients omit it
+// for names too; the caller passes the destination the connection was
+// authorized for. With neither, the leaf is issued for the placeholder
+// "unknown", which no client accepts.
+func (cm *Manager) GetCertFor(hello *tls.ClientHelloInfo, fallbackHost string) (*tls.Certificate, error) {
 	host := hello.ServerName
+	if host == "" {
+		host = fallbackHost
+	}
 	if host == "" {
 		host = "unknown"
 	}
@@ -1110,9 +1126,16 @@ func (cm *Manager) signLeaf(host string) (*tls.Certificate, error) {
 		Subject:      pkix.Name{CommonName: host},
 		NotBefore:    notBefore,
 		NotAfter:     notAfter,
-		DNSNames:     []string{host},
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	// Exactly one SAN either way. An address needs an iPAddress SAN: clients
+	// match an IP only against those (RFC 9110 §4.3.4) and never against a
+	// dNSName that merely spells it.
+	if ip := net.ParseIP(host); ip != nil {
+		template.IPAddresses = []net.IP{ip}
+	} else {
+		template.DNSNames = []string{host}
 	}
 	certDER, err := x509.CreateCertificate(rand.Reader, template, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {
