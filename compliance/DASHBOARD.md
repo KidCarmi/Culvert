@@ -22,7 +22,7 @@ mapped.
 | Remediated in the product | 0 |
 | Verified closed | 0 |
 | Suppliers recorded | 21 |
-| Go modules declared | 141 (96 linked into `culvert`, 2 into `culvert-maint`) |
+| Go modules declared | 140 (94 linked into `culvert`, 2 into `culvert-maint`) |
 | Hosts declared | 21 |
 
 ## Release readiness
@@ -50,7 +50,7 @@ mapped.
 | Undeclared host or compose image in a shipped file | Enforced in the test suite |
 | Expired, open-ended or pattern exception | Enforced in the test suite |
 | Licence-policy weakening | Enforced in the test suite |
-| Licence text against declaration (exact versions) | Command; run locally on 142 module versions; not yet a workflow step |
+| Licence text against declaration (exact versions) | Command; run locally on 141 module versions; not yet a workflow step |
 | Built binary against declarations; notices against binary | Command; run locally on both real binaries; not yet a workflow step |
 | Release profile eligibility and artifact digest | Command; not yet a workflow step |
 | OS package inventory of the image or appliance | Mechanism and tests only; no inventory committed |
