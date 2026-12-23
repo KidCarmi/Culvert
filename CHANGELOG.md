@@ -9,6 +9,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Diagnostics reports a refused config-file reload (`config_file_reload`).**
+  A SIGHUP reload whose `config.yaml` could not be opened, parsed or validated
+  keeps the running configuration, and used to say so only in the log, so an
+  operator saw unchanged values in the GUI with no hint the file was rejected.
+  The row now warns with the time and class of the refusal (never the loader's
+  error text, which can quote file content), also warns when SIGHUP reaches a
+  process started without `-config`, and returns to OK on the next accepted
+  reload.
+
 - **An IP address on the blocklist is blocked however it is written.** Entries
   were matched as text, so `::ffff:192.0.2.7` reached a blocked `192.0.2.7`.
   Blocklist exceptions and allow-list mode follow the same rule.
