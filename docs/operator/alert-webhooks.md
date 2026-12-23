@@ -167,6 +167,11 @@ The names are the panel's checkbox values. `—` means the event has no guide ye
 | `disk_critical` | The log disk is critically full; access logs are no longer recorded. | — |
 | `syslog_feed_down` | The SIEM / syslog feed is not delivering. | [SIEM feed](siem-feed-delivery.md) |
 | `release_catalog_stale`, `release_catalog_refresh_failing`, `release_catalog_recovered` | Release-catalog freshness changed. | [catalog re-sign](catalog-resign-runbook.md) |
+| `maint_agent_runtime_unhealthy` | The maintenance agent reports the running proxy image unhealthy or stale. | [maintenance agent](release-management-agent.md) |
+| `maint_agent_runtime_recovery` | The agent's runtime recovery restored the previous image, failed to, or refused to. | [maintenance agent](release-management-agent.md) |
+| `maint_agent_recovery_required` | An interrupted or failed upgrade, rollback or restore needs an operator. | [maintenance agent](release-management-agent.md) |
+| `maint_agent_policy_changed`, `maint_agent_policy_invalid` | An admin saved a change to the agent's recovery policy, or the agent ignored that change as invalid. | [maintenance agent](release-management-agent.md) |
+| `publication_gate_not_ancestry`, `publication_gate_contradiction`, `publication_gate_recovered` | Data planes hold configuration this control plane never received, a data plane's provenance contradicts the record, or the condition has been clear for ten minutes. | — |
 | `mcp_gateway_down` | MCP was enabled but is not serving. | — |
 | `panic_contained` | A component panicked and was recovered. One alert per component per hour. | — |
 
