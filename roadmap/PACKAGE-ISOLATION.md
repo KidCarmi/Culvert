@@ -1638,10 +1638,11 @@ An extraction made by an engineering-lead decision for ADR-0066 (MGT-001,
   route assembly and cross-domain apply stay in main, as that row requires.
 - **Evidence.**
   - A golden fixture with every serialized field set was generated on main
-    from the unmoved type (commit `5e74b78bd`; its test passes unchanged
-    against the moved type) and moved beside the owner. A reflection check
-    fails on any zero field.
-  - A differential test runs over 525 inputs. Every top-level name is removed
+    from the unmoved type (commit `5e74b78bd`) and moved beside the owner. It
+    was regenerated when main added eight saved-setting fields; main's unmoved
+    type at `6f9f7dcd2` decodes it with unknown fields refused and re-marshals
+    the same bytes (80 fields). A reflection check fails on any zero field.
+  - A differential test runs over 581 inputs. Every top-level name is removed
     or retyped, plus legacy, non-canonical, unknown, case-folded, duplicate,
     null and malformed shapes. It compares a frozen copy of the pre-move
     decode with `Decode`. Accepted inputs re-encode identically. Refused

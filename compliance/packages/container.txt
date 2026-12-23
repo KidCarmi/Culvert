@@ -1,7 +1,7 @@
 # Declared operating-system package inventory of the proxy container image
-# (Alpine 3.24 runtime stage of the Dockerfile): package name, then its licence
-# as Alpine records it. Read from the built image on 2026-12-23
-# (`apk info --license`). .github/scripts/image-compliance.sh compares the
+# (Alpine 3.25 runtime stage of the Dockerfile): package name, then its licence
+# as Alpine records it. Read from the built Alpine 3.24 image on 2026-12-23
+# (`apk info --license`); names and licences are the same in the 3.25 index. .github/scripts/image-compliance.sh compares the
 # names against /lib/apk/db/installed of the image the Deep PR Gate builds:
 # a package that appears or disappears fails until this list says so.
 #

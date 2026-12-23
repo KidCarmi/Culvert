@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"golang.org/x/tools/go/packages"
 )
 
 // jsonMaxForward bounds how many wrapper levels a forwarded decode target is
@@ -468,11 +470,12 @@ func (w *jsonWalk) fieldGov(owner *types.Named, f *types.Var, inherited string) 
 	if owner == nil || !w.ix.boundStruct(owner) {
 		return inherited
 	}
-	b, ok := w.ix.surfaces[owner.Obj().Name()+"."+f.Name()]
+	key := structKey(owner) + "." + f.Name()
+	b, ok := w.ix.surfaces[key]
 	if !ok {
 		return ""
 	}
-	w.ix.persisted[owner.Obj().Name()+"."+f.Name()] = true
+	w.ix.persisted[key] = true
 	return KindSurface + ":" + w.ix.comp + ":" + b.row
 }
 
@@ -524,22 +527,42 @@ func jsonLeafValue(t types.Type) bool {
 
 // jsonSurfaceBinding is one configSurfaces binding of a struct field.
 type jsonSurfaceBinding struct {
+	name      string // "Struct.Field" as the row spells it
 	row       string
 	sensitive bool
 }
 
 func (ix *jsonIndex) boundStruct(n *types.Named) bool {
-	if n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != ix.surfacePkg {
-		return false
+	return ix.surfaceStructs[structKey(n)]
+}
+
+// structKey identifies a named type by its package and name.
+func structKey(n *types.Named) string {
+	if n.Obj().Pkg() == nil {
+		return n.Obj().Name()
 	}
-	return ix.surfaceStructs[n.Obj().Name()]
+	return n.Obj().Pkg().Path() + "." + n.Obj().Name()
+}
+
+// boundStructKey is the structKey of the type a row's Struct name stands for
+// in the registry's package. An alias (a schema moved into an internal owner)
+// stands for the type it names, so its fields stay bound. A name that does
+// not resolve, or an alias of a generic instance (its key would bind every
+// instance), keeps the registry package's own key, which binds nothing else.
+func boundStructKey(pkg *types.Package, name string) string {
+	if tn, ok := pkg.Scope().Lookup(name).(*types.TypeName); ok {
+		if n, ok := types.Unalias(tn.Type()).(*types.Named); ok && n.TypeArgs().Len() == 0 {
+			return structKey(n)
+		}
+	}
+	return pkg.Path() + "." + name
 }
 
 func (ix *jsonIndex) sensitive(owner *types.Named, f *types.Var) bool {
 	if owner == nil || !ix.boundStruct(owner) {
 		return false
 	}
-	return ix.surfaces[owner.Obj().Name()+"."+f.Name()].sensitive
+	return ix.surfaces[structKey(owner)+"."+f.Name()].sensitive
 }
 
 // surfaceBindings reads the Struct/Field bindings of every configSurfaces
@@ -548,20 +571,19 @@ func (ix *jsonIndex) surfaceBindings() map[string]jsonSurfaceBinding {
 	out := map[string]jsonSurfaceBinding{}
 	ix.surfaceStructs = map[string]bool{}
 	for _, r := range ix.registryInits {
-		ix.surfacePkg = r.pkg.PkgPath
-		info := r.pkg.TypesInfo
 		for _, el := range r.lit.Elts {
 			row, ok := el.(*ast.CompositeLit)
 			if !ok {
 				continue
 			}
-			ix.surfaceRow(info, keyed(row), out)
+			ix.surfaceRow(r.pkg, keyed(row), out)
 		}
 	}
 	return out
 }
 
-func (ix *jsonIndex) surfaceRow(info *types.Info, fields map[string]ast.Expr, out map[string]jsonSurfaceBinding) {
+func (ix *jsonIndex) surfaceRow(pkg *packages.Package, fields map[string]ast.Expr, out map[string]jsonSurfaceBinding) {
+	info := pkg.TypesInfo
 	id, ok := constString(info, fields["ID"])
 	if !ok {
 		return
@@ -585,8 +607,9 @@ func (ix *jsonIndex) surfaceRow(info *types.Info, fields map[string]ast.Expr, ou
 		if !ok1 || !ok2 {
 			continue
 		}
-		ix.surfaceStructs[st] = true
-		out[st+"."+fd] = jsonSurfaceBinding{row: id, sensitive: sens}
+		key := boundStructKey(pkg.Types, st)
+		ix.surfaceStructs[key] = true
+		out[key+"."+fd] = jsonSurfaceBinding{name: st + "." + fd, row: id, sensitive: sens}
 	}
 }
 
@@ -595,7 +618,7 @@ func (ix *jsonIndex) crossCheck() {
 	var unread []string
 	for _, k := range sortedMapKeys(ix.surfaces) {
 		if !ix.persisted[k] {
-			unread = append(unread, k+" (row "+ix.surfaces[k].row+")")
+			unread = append(unread, ix.surfaces[k].name+" (row "+ix.surfaces[k].row+")")
 		}
 	}
 	ix.d.jsonUnread = append(ix.d.jsonUnread, unread...)
