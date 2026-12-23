@@ -111,8 +111,6 @@ modules:
     license: MIT
   - path: github.com/golang/protobuf
     license: BSD-3-Clause
-  - path: github.com/google/certificate-transparency-go
-    license: Apache-2.0
   - path: github.com/google/flatbuffers
     license: Apache-2.0
   - path: github.com/google/go-cmp
@@ -156,6 +154,8 @@ modules:
     license: ISC
   - path: github.com/oschwald/maxminddb-golang
     license: ISC
+  - path: github.com/pandatix/go-abnf
+    license: MIT
   - path: github.com/pkg/errors
     license: BSD-2-Clause
   - path: github.com/prometheus/client_golang
@@ -287,8 +287,6 @@ modules:
     license: BSD-3-Clause
   - path: gopkg.in/natefinch/lumberjack.v2
     license: MIT
-  - path: k8s.io/klog/v2
-    license: Apache-2.0
   - path: k8s.io/utils
     license: Apache-2.0
   - path: mvdan.cc/sh/v3
