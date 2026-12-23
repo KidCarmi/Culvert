@@ -17300,7 +17300,11 @@ function renderTacTrust(d) {
     return '<tr><td>' + escHtml(String(k.key_id)) + active + '</td><td>' + escHtml(String(k.source || '')) +
       '</td><td style="font-family:monospace;font-size:.72rem">' + escHtml(String(k.fingerprint || '')) + '</td></tr>';
   }).join('');
-  el.innerHTML = '<table class="tbl"><thead><tr><th>Key id</th><th>Source</th><th>SHA-256 fingerprint (verify out-of-band)</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  const unresolved = d.active_key_unresolved
+    ? '<p class="hint" role="alert" style="color:var(--red)">No key is active: CULVERT_TAC_ACTIVE_KEY_ID=' + escHtml(JSON.stringify(String(d.active_key_unresolved))) +
+      ' names none of the keys below, so Upload to TAC is refused. Set it to one of these key ids, or unset it to use the first key, then restart.</p>'
+    : '';
+  el.innerHTML = unresolved + '<table class="tbl"><thead><tr><th>Key id</th><th>Source</th><th>SHA-256 fingerprint (verify out-of-band)</th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
 
 async function loadUploads() {

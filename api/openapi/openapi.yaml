@@ -2160,6 +2160,7 @@ components:
         max: { type: integer, description: "Maximum trust keys accepted." }
         alg: { type: string, description: "Expected key algorithm." }
         error: { type: string, description: "Sanitized configuration error (present only on misconfiguration)." }
+        active_key_unresolved: { type: string, description: "The CULVERT_TAC_ACTIVE_KEY_ID value, present only when keys are trusted but that value names none of them (no key is active, so upload is refused)." }
     SupportTelemetryPreview:
       type: object
       description: >-
