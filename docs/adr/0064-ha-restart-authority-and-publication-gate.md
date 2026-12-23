@@ -800,7 +800,7 @@ the node join that peer on a later attempt once it answers as leader.
 >   its lineage ended), like an unwritten lineage. The arming records the promotion's lineage, the
 >   promoted-from segment (the record's newest segment when capped: the followed leader at the version
 >   applied) and its window. A promotion that does not complete disarms what it armed; HA genesis starts
->   unarmed; leaving the leader role disarms in memory (under the HA lock, writing nothing). The gate is
+>   unarmed unless its own grant's evidence says otherwise (CHAOS-146, below); leaving the leader role disarms in memory (under the HA lock, writing nothing). The gate is
 >   in effect only on the HA leader, and a restart keeps the stored state. It disarms automatically,
 >   audited, once every enrolled, non-revoked node ID has been classified trusted since the arming (at
 >   once with none enrolled), checked on the alerts' evaluation tick. Arming and disarming are audited.
@@ -830,8 +830,20 @@ the node join that peer on a later attempt once it answers as leader.
 >   recorded"), and the record clears only once a resume's decision is durable. A record that cannot be
 >   written means no acquire (the evidence stays in etcd): the resume takes the unknown-fence stance
 >   (read-only leader, recovery armed) and a recovery round is skipped. An unreadable record counts
->   every earlier grant as pending. A promotion arms before its acquire and genesis starts unarmed, so
->   neither records one. The acquire reads the lineage once and uses it for both the pending record and
+>   every earlier grant as pending. A promotion arms before its acquire, so it records none.
+>   *Genesis (CHAOS-146):* genesis was exempted for the same reason, and the exemption did not hold.
+>   `EnableAsLeader`'s only precondition is that THIS PROCESS holds no HA role, which is a property of
+>   the process and not of the cluster: a replacement node whose predecessor's data planes are still
+>   enrolled satisfies it. Its grant then reads exactly the previous value a resume arms on, consumes it
+>   in the same transaction, and — before this amendment — both started unarmed and left nothing a later
+>   grant could arm from. Genesis therefore now records its grant as pending before the acquire, like a
+>   resume and a recovery, and takes the same decision from the evidence
+>   (`resumeArmReason`, reason prefixed `HA genesis: `), arming for the genesis activation's lineage
+>   durably before the leader role is visible; a gate that cannot be written refuses the enable and
+>   abandons the staged grant. "Genesis starts unarmed" is preserved where it was argued: a fresh
+>   backend reports no previous value, so nothing arms, and a genesis whose history names this node's
+>   own grant for a lineage its record holds arms nothing either. When nothing armed, the genesis reset
+>   runs exactly as before. The acquire reads the lineage once and uses it for both the pending record and
 >   the note, so an activation opened in between (an admin HA enable racing a delayed-bind resume) never
 >   leaves a grant naming a lineage that is not pending (Codex, second round). HA genesis resets the
 >   gate only once its enable has claimed the role: an enable that fails (its lease denied by a resume's
