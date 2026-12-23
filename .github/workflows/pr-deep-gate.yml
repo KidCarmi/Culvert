@@ -106,6 +106,12 @@ jobs:
               Dockerfile*|docker-compose*.yml|.dockerignore|.trivyignore) docker=true ;;
               .github/scripts/assert-static-binary.sh|.github/scripts/trivy-suppression-report.sh|.github/scripts/security-exceptions.py|.github/scripts/test/security-evidence-test.py|.github/scripts/candidate-verify-contents.sh)
                 docker=true ;;
+              # The image compliance check reads the registry, the declared
+              # package inventory and its own script and tool: a change to any
+              # of them must re-run the check it feeds, or a bad inventory
+              # merges green and breaks the next unrelated image PR.
+              compliance/*|internal/compliance/*|cmd/compliancecheck/*|.github/scripts/image-compliance.sh)
+                docker=true ;;
             esac
             case "$f" in
               go.mod|go.sum) deps=true ;;
