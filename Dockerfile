@@ -118,6 +118,35 @@ RUN VER="${VERSION:-}" && \
 RUN want="$(sed -n 's/^toolchain //p' /tmp/culvert-root.go.mod)" && go version /culvert-maint && \
     [ -n "${want}" ] && [ "$(go version /culvert-maint | cut -d' ' -f2)" = "${want}" ]
 
+# ── Stage 1c: third-party notices ───────────────────────────────────────────
+# The licences of the code linked into the two binaries require their notices
+# to travel with every copy. This stage generates them from the binaries
+# THEMSELVES (the module list the Go linker embedded), not from a manifest, and
+# refuses to finish if a binary links a module compliance/go-modules.yaml does
+# not declare, if a linked module ships no licence text, or if the generated
+# notices do not cover exactly what was linked. Operator guide:
+# compliance/README.md (the *.md files are not in the build context).
+#
+# `go run`, not `go build`: compliancecheck is a build-HOST tool, so it must
+# not take the image's target GOOS/GOARCH (dockerfile_crossbuild_test.go).
+# The maintenance agent is a separate module with its own module cache, hence
+# the second -modcache.
+FROM builder AS notices
+COPY --from=maintbuilder /culvert-maint /tmp/culvert-maint
+COPY --from=maintbuilder /go/pkg/mod /tmp/maint-modcache
+RUN mkdir /licenses && \
+    go run ./cmd/compliancecheck binary culvert /tmp/culvert-maint && \
+    go run ./cmd/compliancecheck notices -binary culvert -name culvert \
+      -o /licenses/THIRD_PARTY_NOTICES.culvert.txt && \
+    go run ./cmd/compliancecheck notices -binary /tmp/culvert-maint -name culvert-maint \
+      -modcache /tmp/maint-modcache -o /licenses/THIRD_PARTY_NOTICES.culvert-maint.txt && \
+    go run ./cmd/compliancecheck verify-notices -binary culvert \
+      -notices /licenses/THIRD_PARTY_NOTICES.culvert.txt && \
+    go run ./cmd/compliancecheck verify-notices -binary /tmp/culvert-maint \
+      -notices /licenses/THIRD_PARTY_NOTICES.culvert-maint.txt && \
+    cp LICENSE /licenses/LICENSE && \
+    cp compliance/notices/DATA-ATTRIBUTION.txt /licenses/DATA-ATTRIBUTION.txt
+
 # ── GeoIP stage ───────────────────────────────────────────────────────────────
 # Downloads the DB-IP free country database (CC BY 4.0, ~6 MB) at image build
 # time so no runtime network access or manual download is required.
@@ -162,6 +191,12 @@ WORKDIR /app
 COPY --from=builder --chown=proxy:proxy /app/culvert .
 COPY --from=builder --chown=proxy:proxy /app/VERSION ./VERSION
 COPY --from=geoip   --chown=proxy:proxy /GeoLite2-Country.mmdb ./GeoLite2-Country.mmdb
+
+# Licence texts and attributions that must accompany the image: Culvert's own
+# licence, the notices of every module linked into the two binaries, and the
+# attribution for the bundled GeoIP data. Readable offline:
+#   docker run --rm --entrypoint cat <image> /app/licenses/THIRD_PARTY_NOTICES.culvert.txt
+COPY --from=notices --chown=proxy:proxy /licenses/ ./licenses/
 
 # Default config (mount your own at /app/config.yaml)
 COPY --chown=proxy:proxy config.example.yaml ./config.example.yaml

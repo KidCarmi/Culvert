@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -56,6 +57,13 @@ type OperatorContract struct {
 	// the switch is clear, when the contract carries no such row. Unexported
 	// for the same reason as above.
 	killSwitchViewerRow *OperatorContractCheck
+
+	// stateBackupViewerRow is the state_file_outside_backup row's below-admin
+	// rendering, built from the SAME read as the admin row in Checks
+	// (appendStateFileOutsideBackupRow): it omits the admin roster file.
+	// Ok when nothing but that file is outside, and the row is then dropped
+	// below admin. Unexported for the same reason as above.
+	stateBackupViewerRow *OperatorContractCheck
 }
 
 // OperatorContractCheck is one row in the diagnostics report.
@@ -342,6 +350,10 @@ func buildOperatorContract() OperatorContract {
 	// unsynced), per file — survives the process-wide storage_path recovery.
 	// Contributes nothing while every registered store file is current.
 	checks = append(checks, checkConfigStoreDurability()...)
+	// Admin-managed state files configured outside the backup artifacts: a
+	// restore loses them (ADR-0066). Contributes nothing when every listed
+	// store persists to its archived name in the data directory.
+	stateBackupViewer := appendStateFileOutsideBackupRow(&checks)
 	checks = append(checks, checkConfigRestartTrust()...)
 	// OTLP export enabled but its latest push was not delivered. Contributes
 	// nothing when export is off or the latest attempt succeeded.
@@ -386,8 +398,9 @@ func buildOperatorContract() OperatorContract {
 		Checks:          checks,
 		rosterViewerRow: &rosterViewer,
 
-		accessCIDRViewerRow: &accessCIDRViewer,
-		killSwitchViewerRow: killSwitchViewer,
+		accessCIDRViewerRow:  &accessCIDRViewer,
+		killSwitchViewerRow:  killSwitchViewer,
+		stateBackupViewerRow: &stateBackupViewer,
 	}
 }
 
@@ -1008,11 +1021,22 @@ func redactContractForRole(c OperatorContract, isAdmin bool) OperatorContract {
 			}
 		case authExemptKillSwitchCode:
 			checks[i] = killSwitchRowBelowAdmin(c.killSwitchViewerRow, checks[i].Status)
+		case stateFileOutsideBackupCode:
+			// Replaced by the rendering from the same read without the admin
+			// roster file (whether the roster survives a restore is roster
+			// posture). With nothing else outside it is DROPPED below, not
+			// left ok or empty: its presence, like a count, would disclose
+			// that the roster file is outside the backup. The admin row is
+			// warn, so a viewer rendering is warn or dropped: the verdict is
+			// recomputed only when a row was dropped.
+			checks[i] = stateBackupRowBelowAdmin(c.stateBackupViewerRow)
 		}
 	}
-	c.Checks = checks
+	kept := slices.DeleteFunc(checks, droppedBelowAdmin)
+	statusChanged = statusChanged || len(kept) != len(c.Checks)
+	c.Checks = kept
 	if statusChanged {
-		c.Verdict = rollUpVerdict(checks)
+		c.Verdict = rollUpVerdict(kept)
 	}
 	return c
 }
