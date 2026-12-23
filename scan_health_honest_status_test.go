@@ -497,7 +497,7 @@ func TestSecScanStatus_RemoteModeUnreachable(t *testing.T) {
 	if state != engineReadyWarn || engines[engineRemote] != engineStateUnreachable {
 		t.Fatalf("engines_ready = %q %v", state, engines)
 	}
-	if !strings.Contains(summary, "forwarded without scanning") {
+	if !strings.Contains(summary, "forwarded without scanning") || !strings.Contains(summary, "blocked") {
 		t.Fatalf("summary must name the consequence: %q", summary)
 	}
 }

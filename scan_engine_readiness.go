@@ -64,11 +64,13 @@ var engineDisplayName = map[string]string{
 }
 
 // engineProblemText says, per engine and degraded state, what is wrong and
-// what it means for traffic. States absent from this table are not problems on
+// what it means for traffic. The remote sentence names both outcomes: a failed
+// status check alone does not tell a refused connection (fail-open) from a
+// hung service (scans run out of time and are blocked). States absent from this table are not problems on
 // their own (off, disabled, unknown, ready).
 var engineProblemText = map[string]map[string]string{
 	engineRemote: {
-		engineStateUnreachable: "The remote scan service is not answering, so content is forwarded without scanning.",
+		engineStateUnreachable: "The remote scan service is not answering. Content is forwarded without scanning if it refuses connections, or blocked if it accepts them and does not reply in time; the Diagnostics page shows which is happening.",
 		engineStateStarting:    "The remote scan service has not answered its first check yet.",
 	},
 	engineClamAV: {
