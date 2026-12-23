@@ -14,6 +14,7 @@ claims that Culvert is compliant with any licence or regulation.
 | `egress.yaml` | Every host a shipped file names, who contacts it, and how to turn it off |
 | `exceptions.yaml` | Bounded, exact-target suspensions of a fast check |
 | `findings.yaml` | The canonical finding register |
+| `qualification.yaml` | Engineering qualification of each incumbent and candidate: one recommendation, and the state the work actually reached (researched, built, tested, qualified, approved, migrated). Separate from legal eligibility; adoption needs both. Evidence is under `qualification/` |
 | `packages/container.txt` | Operating-system packages of the container image |
 | `notices/DATA-ATTRIBUTION.txt` | Attribution for bundled third-party data; shipped in the image |
 | `DASHBOARD.md` | Campaign status, release readiness and the owner decision register |

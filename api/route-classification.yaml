@@ -2387,6 +2387,26 @@ routes:
     audit_expected: true
     danger_level: medium
     documented: true
+  - route: "/api/security-scan/feeds/sources"
+    method: "GET"
+    handler: "apiSecFeedSources"
+    domain: "security"
+    visibility: admin-supported
+    min_role: "viewer"
+    mutating: false
+    audit_expected: false
+    danger_level: none
+    documented: true
+  - route: "/api/security-scan/feeds/sources"
+    method: "POST"
+    handler: "apiSecFeedSources"
+    domain: "security"
+    visibility: admin-supported
+    min_role: "admin"
+    mutating: true
+    audit_expected: true
+    danger_level: medium
+    documented: true
   - route: "/api/security-scan/feeds/sync"
     method: "POST"
     handler: "apiSecFeedsSync"

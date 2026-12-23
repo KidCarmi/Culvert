@@ -374,11 +374,18 @@ func (r *RevocationList) tokenRevokedLocked(token string) bool {
 }
 
 // RevokeUser invalidates all sessions for a username. Active session cookies
-// for this user are rejected until the revocation expiry (max session TTL).
+// for this user are rejected until the revocation expiry.
 // Called when a user account is deleted (Finding 5.2).
+//
+// The expiry covers sessions minted before the TTL was last lowered
+// (userRevocationExpiry), and an existing later entry is kept: like
+// MergeRevocations, a repeat delete never shortens the window.
 func (r *RevocationList) RevokeUser(username string) {
+	exp := userRevocationExpiry(time.Now())
 	r.mu.Lock()
-	r.users[username] = time.Now().Add(TTL())
+	if cur, exists := r.users[username]; !exists || exp.After(cur) {
+		r.users[username] = exp
+	}
 	r.mu.Unlock()
 }
 
@@ -1077,6 +1084,11 @@ func (r *RevocationList) LoadRevocations() error {
 var (
 	ttl   = 8 * time.Hour
 	ttlMu sync.RWMutex
+	// sessionsOutstandingUntil is the latest instant at which a cookie minted
+	// under an EARLIER, longer TTL can still be accepted. SetTTL advances it
+	// whenever the lifetime is lowered; see userRevocationExpiry. Guarded by
+	// ttlMu. In memory only: a restart forgets it.
+	sessionsOutstandingUntil time.Time
 )
 
 // TTL returns the current session lifetime.
@@ -1100,8 +1112,37 @@ func SetTTL(d time.Duration) {
 		d = MaxSessionLifetime
 	}
 	ttlMu.Lock()
+	if d < ttl {
+		// Cookies already issued keep the Exp they were signed with: now+ttl
+		// bounds every one of them, and they outlive the shorter lifetime.
+		if until := time.Now().Add(ttl); until.After(sessionsOutstandingUntil) {
+			sessionsOutstandingUntil = until
+		}
+	}
 	ttl = d
 	ttlMu.Unlock()
+}
+
+// userRevocationExpiry is how long an account revocation recorded at now must
+// stand to outlive every session this process could have issued.
+//
+// now+TTL covers cookies minted from here on, but a cookie's Exp was stamped
+// with the TTL in force at LOGIN, and the timeout is a runtime setting
+// (POST /api/session-timeout). After it is lowered, cookies minted under the
+// longer value are still accepted by Decode until sessionsOutstandingUntil, so
+// a revocation that stopped at now+TTL would expire first and the deleted
+// account's cookie would verify again.
+//
+// Never later than now+MaxSessionLifetime (SetTTL clamps), so the entry still
+// passes the untrusted far-future bound on peers and on reload.
+func userRevocationExpiry(now time.Time) time.Time {
+	ttlMu.RLock()
+	defer ttlMu.RUnlock()
+	exp := now.Add(ttl)
+	if sessionsOutstandingUntil.After(exp) {
+		exp = sessionsOutstandingUntil
+	}
+	return exp
 }
 
 // ---------------------------------------------------------------------------

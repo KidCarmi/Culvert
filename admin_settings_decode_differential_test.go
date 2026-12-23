@@ -127,6 +127,12 @@ func preMoveDecode(data []byte) ([]byte, error) {
 		PolicyLearningSaved                   bool                     `json:"policy_learning_saved"`
 		PolicyLearningEnabled                 bool                     `json:"policy_learning_enabled"`
 		PolicyLearningRecommendableCategories []string                 `json:"policy_learning_recommendable_categories"`
+		// Added after the move, with the same names and types in both
+		// decodes: the fixture now carries them, and a field only the moved
+		// type knew would read as a difference the move did not make.
+		ThreatFeedURLhausOff     bool   `json:"threat_feed_urlhaus_off,omitempty"`
+		ThreatFeedOpenPhishOff   bool   `json:"threat_feed_openphish_off,omitempty"`
+		ThreatFeedURLhausAuthKey string `json:"threat_feed_urlhaus_auth_key,omitempty"`
 	}
 	var s AdminSettings
 	if err := json.Unmarshal(data, &s); err != nil {

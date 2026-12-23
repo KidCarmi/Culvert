@@ -243,6 +243,8 @@ type Registry struct {
 	Exceptions Exceptions
 	Findings   Findings
 	Audit      AuditMap
+	// Qualifications is the engineering qualification register.
+	Qualifications Qualifications
 }
 
 // Load reads and strictly parses every registry file from dir. An unknown key
@@ -260,6 +262,7 @@ func Load(dir fs.FS) (*Registry, error) {
 		{ExceptionsFile, &r.Exceptions},
 		{FindingsFile, &r.Findings},
 		{AuditFile, &r.Audit},
+		{QualificationFile, &r.Qualifications},
 	} {
 		data, err := fs.ReadFile(dir, f.name)
 		if err != nil {
@@ -343,6 +346,7 @@ func Validate(r *Registry, today time.Time) []string {
 	validateExceptions(&p, r, today)
 	validateFindings(&p, r, supplierIDs)
 	validateAudit(&p, r)
+	validateQualifications(&p, r, supplierIDs)
 	return p
 }
 

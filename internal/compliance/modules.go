@@ -60,19 +60,31 @@ func skipDir(root fs.FS, p string, name string) bool {
 }
 
 // isLinkedWorktreeGitfile reports whether a .git file's content points at a
-// linked worktree's own metadata directory, <repo>/.git/worktrees/<name>.
-// The match is on the last two path elements only. A looser "contains
-// /worktrees/" also matched a submodule checked out inside a linked worktree
-// (.../worktrees/<name>/modules/<sub>) and any submodule of a repository
-// that merely lives under a directory called worktrees, and silently took
-// product source out of every scan.
+// linked worktree's own metadata directory, <git dir>/worktrees/<name>. The
+// git directory is usually <repo>/.git but need not be (git init
+// --separate-git-dir), so its name is not part of the test.
+//
+// A submodule's pointer always runs through a modules directory
+// (<git dir>/modules/<path>), including one checked out inside a linked
+// worktree and one whose own path ends in worktrees/<name>. Any pointer with
+// a modules element is therefore treated as a submodule and stays in scope:
+// when the two readings are both possible, scanning too much fails loudly
+// and skipping product source fails silently.
 func isLinkedWorktreeGitfile(content string) bool {
 	rest, ok := strings.CutPrefix(strings.TrimSpace(content), "gitdir:")
 	if !ok {
 		return false
 	}
 	dir := path.Clean(strings.ReplaceAll(strings.TrimSpace(rest), `\`, "/"))
-	return path.Base(path.Dir(dir)) == "worktrees" && path.Base(path.Dir(path.Dir(dir))) == ".git"
+	if path.Base(path.Dir(dir)) != "worktrees" {
+		return false
+	}
+	for _, el := range strings.Split(dir, "/") {
+		if el == "modules" {
+			return false
+		}
+	}
+	return true
 }
 
 // FindModuleRoots returns every go.mod under root, slash-separated and sorted.
