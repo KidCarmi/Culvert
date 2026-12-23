@@ -125,6 +125,10 @@ func chaos142Client(reply json.RawMessage) (*DataPlaneClient, *atomic.Int32) {
 // two numbers are comparable on whatever machine runs them.
 func TestChaos142_FencedSnapshotIsNotMaterialized(t *testing.T) {
 	bindFreshAdmissionOwners(t)
+	// The assertion below reads a process-wide latch. Start it clear, or a
+	// content rejection an EARLIER test left behind fails this one under
+	// -shuffle (seed 1798027918129268293).
+	resetConfigSnapshotApplyHealth(t)
 	const hosts = 1 << 20
 	chaos142Epochs(t, 9)
 	stale := chaos142Snapshot(100, 3, hosts) // epoch 3 < last seen 9: fenced out
