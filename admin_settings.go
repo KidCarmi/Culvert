@@ -752,11 +752,9 @@ func applyAdminServices(s *AdminSettings) {
 func applyAdminOTLP(s *AdminSettings) {
 	switch {
 	case s.OTLPEndpoint != "":
-		globalOTLP.Configure(s.OTLPEndpoint, s.OTLPHeaders)
-		globalOTLPTraces.Configure(s.OTLPEndpoint, s.OTLPHeaders)
+		configureOTLPPair(s.OTLPEndpoint, s.OTLPHeaders) // one transition for the pair (CHAOS-130)
 	case s.OTLPSaved:
-		globalOTLP.Stop()
-		globalOTLPTraces.Stop()
+		stopOTLPPair()
 	}
 }
 

@@ -2400,7 +2400,9 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 	// is the explicit disable; without it (an older CP) an omitted endpoint
 	// is "" and stops them, exactly as before the marker existed.
 	if snap.OTLPEndpoint != nil || !snap.PresenceExplicit {
-		applySnapshotOTLPEndpoint(derefOr(snap.OTLPEndpoint, ""))
+		// CHAOS-130: each exporter is reconciled from its own state, so one
+		// stopped on its own is restored and a disable reaches both.
+		reconcileOTLPPairToEndpoint(derefOr(snap.OTLPEndpoint, ""))
 	}
 
 	// Node groups.
@@ -2409,21 +2411,6 @@ func applySnapshotExtendedState(snap ConfigSnapshot) {
 	}
 
 	reportDroppedStartupOrderSlices(snap)
-}
-
-// applySnapshotOTLPEndpoint applies an authoritative OTLP endpoint: a
-// non-empty one (re)configures both exporters when it differs from the live
-// one; "" stops both, the same disable as the local admin's (apiOTLPConfig).
-func applySnapshotOTLPEndpoint(endpoint string) {
-	if endpoint != "" {
-		if !globalOTLP.Enabled() || globalOTLP.Endpoint() != endpoint {
-			globalOTLP.Configure(endpoint, nil)
-			globalOTLPTraces.Configure(endpoint, nil)
-		}
-	} else if globalOTLP.Enabled() {
-		globalOTLP.Stop()
-		globalOTLPTraces.Stop()
-	}
 }
 
 // reportDroppedStartupOrderSlices logs any CP-authoritative snapshot slice that
