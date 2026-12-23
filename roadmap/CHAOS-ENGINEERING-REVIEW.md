@@ -1465,6 +1465,65 @@ move. #2343 is adjacent and is NOT duplicated: it rewrites the READ
 file; this round is based on `origin/main` and mixes none of that branch's
 behavior in.**
 
+**2026-12-24 — `CHAOS-152` CLAIMED (placeholder, commit one). Domain: the
+STARTUP GATE BUILT ONE DAY EARLIER TO STOP A SUPPLIER REQUEST THE OPERATOR
+FORBADE, AND THE FAULT THAT OPENS IT ANYWAY.** #2481 (merged
+`e7d7793e`, 2026-12-23) gave the operator a per-node switch for each
+third-party threat list, "so an operator whose use a supplier's terms do not
+permit" can comply, and it recognised at once that the choice is restored LATER
+in startup than the feed is started. Hence the gate: `HoldSources` before
+`Start` (`scanning_startup.go:72`) under the comment stating exactly what it is
+for — *"a node restarting with a list turned off sends that supplier nothing
+from the defaults"* (`scanning_startup.go:68-71`) — and `ReleaseSources` once
+the saved choice is installed (`persistent_admin_state_startup.go:69`). The
+gate has TWO states and the decision has THREE. `LoadAdminSettings` reaches
+`applyAdminServices` → `applyAdminThreatFeedSources` (`admin_settings.go:184`,
+`:400`) only on a file it decoded; an EXISTING file it could not read
+(EACCES/EIO/EISDIR, `admin_settings.go:121-135`) and one whose JSON did not
+decode (`admin_settings.go:137-155`, quarantined) both return BEFORE it, so
+`tf.sources` stays at the compiled `DefaultSources()` — both lists ON, no
+Auth-Key. `persistent_admin_state_startup.go:69` then releases the gate
+UNCONDITIONALLY, under a comment that names only two of the three cases: *"The
+saved choice of threat lists is installed (or there was none and the defaults
+stand)"*. A file that exists and could not be read is neither. The round that
+follows reads `plan()` (`internal/threatfeed/sources.go:331-351`) from those
+defaults and fetches BOTH lists — the node sends the supplier the request its
+operator revoked, and a node that had configured an Auth-Key silently falls
+back to the credential-less legacy export, so the supplier sees UNAUTHENTICATED
+traffic from the one customer who went to the trouble of presenting a
+credential. The fault is ordinary and is in this register's own simulate list:
+permission denied, disk read-only, a torn write from a power loss. It is loud
+in the right place and silent in the one that matters — `noteStateFileUnreadable`
+raises an alert and a diagnostics row, `quarantineCorruptStateFile` a `/readyz`
+fail row, and both say "every GUI-saved admin setting is using its default", but
+NOTHING stops the request, and the per-list surface the same PR added reports
+the list as `Enabled: true`, `healthy` (`statusLocked`,
+`internal/threatfeed/sources.go:371-392`) — the compiled default presented as
+the operator's choice. The defect is the shape CHAOS-139 (an unreadable admin
+roster is not a fresh install), CHAOS-143 (a read fault on the enable sentinel
+is not "never enabled") and CHAOS-148 (an unreadable HA config must not erase
+the synced-standby record) each settled in their own subsystem, re-entered by a
+gate written to prevent precisely this: **a read fault is being read as "nobody
+chose".** THE SECOND HALF, in the one mutator the same PR added: `ApplySources`
+(`internal/threatfeed/sources.go:182-205`) replaces `tf.urls`/`tf.domains` and
+`publishLocked()`s them WITHOUT `tf.markLocked()` — the only production writer
+of those fields that does not (`applySync`, `threatfeed.go:521-523`, and
+`installClusterFeed`, `:1839-1845`, both do) — so for a `genTracked` ledger
+target (`config_store_generations.go:49`) `Tracker.Ahead()` never lists the feed
+DB while memory is ahead of it, which is the exact G1 race
+`config_store_generations.go` exists to close; and its save is gated on
+`removed > 0`, a count of DOMAIN entries only, so a removal that touched the URL
+table alone is published to the request path and never written to disk, with the
+ledger reporting the file current either way. Id claimed in this committed row
+before any code was written, per the convention below and checked against
+`origin/main` rather than the working tree per the 2026-09-25 amendment:
+`CHAOS-151` is the highest id anywhere on `origin/main` (at `2697db1`), and the
+open-PR sweep of all 38 open pull requests finds none that claims a chaos id, so
+the highest claimed anywhere is 151 and this round takes 152 and will not move.
+#2498 and #2499 touch the adjacent traffic-record inspection vocabulary (F-018)
+and are NOT duplicated: they occupy the scan-outcome plane, this round the
+threat-list source gate, and nothing of either branch's behavior is mixed in.**
+
 The 2026-12-23 round is recorded in
 [the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-23.md) —
 CHAOS-151 (THE ON-SWITCH THAT WAS NEVER WRITTEN DOWN). An operator enabled a
