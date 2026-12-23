@@ -382,3 +382,71 @@ records:
     requalify_on:
       - Not planned
     summary: Saves 0.1 MB over minimal Alpine and gives up operability and a maintained trust store. Rejected.
+
+  # ── Appliance guest operating system ────────────────────────────────────
+  - id: Q-UBUNTU-GUEST
+    role: incumbent
+    supplier: SUP-CANONICAL-UBUNTU
+    component: Ubuntu 24.04 guest operating system of the appliance
+    version: "appliance 1.0.259 built from PR 1528 head 4524311b with a sandbox-only apt mirror patch (git_dirty)"
+    channel: ova
+    mode: embedded
+    profile: commercial-ova
+    decision: KEEP_WITH_COMPLIANCE_CHANGES
+    state: TESTED
+    security: not-assessed
+    functional: partial
+    performance: partial
+    operational: not-assessed
+    distribution: not-assessed
+    evidence:
+      - compliance/qualification/appliance-guest-poc-2026-12-23.md
+      - "Checked independently of the agent that built it: OVA file size 2,443,161,600 bytes; 680 packages in the built image's package list"
+    benchmark: "compliance/qualification/appliance-guest-poc-2026-12-23.md (QEMU software emulation, no KVM, AHCI disk; warm boot to login 68-82 s and stack ready 283-328 s over 3 runs)"
+    artifact_digest: "sha256:8faccbce8e853e8a44955e05b29f2776e4885a25c51894d49411c577266e6e66"
+    date: "2026-12-23"
+    price: "Free of charge"
+    blockers:
+      - Nothing ran on ESXi. QEMU results do not show ESXi compatibility.
+      - The shipped LSI Logic disk controller was not exercised; the test used AHCI.
+      - Offline first boot needed the test harness to retag the baked ClamAV image (culvert/clamav:1.5.4-culvert.1) to the name the v1.0.259 compose file asks for (clamav/clamav:1.4). Not yet shown whether this is a pairing artefact of the test or a defect.
+      - Finding F-014, redistribution of a modified Ubuntu under its trademarks, is open.
+    requalify_on:
+      - The appliance build recipe or the Ubuntu release changes
+      - ESXi lab access becomes available
+    summary: Stays the production guest. Built and booted under QEMU only; the trademark question (F-014) is the compliance change it needs.
+
+  - id: Q-DEBIAN-GUEST
+    role: candidate
+    against: Q-UBUNTU-GUEST
+    supplier_name: Debian project
+    component: Debian 13 guest operating system of the appliance
+    version: "appliance 1.0.259 built from experiment commit 3b7b09f2f on the unpushed branch claude/exp-debian-ova-poc"
+    channel: ova
+    mode: embedded
+    profile: commercial-ova
+    decision: QUALIFY_ALTERNATIVE
+    state: TESTED
+    legal: unverified
+    security: not-assessed
+    functional: partial
+    performance: partial
+    operational: not-assessed
+    distribution: not-assessed
+    evidence:
+      - compliance/qualification/appliance-guest-poc-2026-12-23.md
+      - "Checked independently of the agent that built it: OVA file size 1,160,714,240 bytes; 375 packages in the built image's package list"
+    benchmark: "compliance/qualification/appliance-guest-poc-2026-12-23.md (same QEMU setup; warm boot to login 54-60 s and stack ready 209-253 s over 3 runs; 48% of the Ubuntu OVA size)"
+    artifact_digest: "sha256:856c5c02b01dcf26e11b7c7fe3314c83e85d176c637503dfc5c3545be256c1a2"
+    date: "2026-12-23"
+    price: "Free of charge"
+    blockers:
+      - Nothing ran on ESXi, and VMware-side support for Debian 13 guests is unresearched.
+      - 19 of the 27 qualification items have no evidence on either guest.
+      - Debian's cloud image checksums are unsigned; free security support ends 2028-08 against 2029-05 for Ubuntu; open-vm-tools is older (12.5 against 13.0); the image adds an LLMNR listener on port 5355.
+      - Debian is not in the supplier register; its terms have not been reviewed.
+      - Same offline first-boot ClamAV image name mismatch as the Ubuntu guest.
+    requalify_on:
+      - The experiment branch changes or is pushed
+      - ESXi lab access becomes available
+    summary: Builds from the same pipeline and boots the same application stack under QEMU, smaller and faster there. Not qualified; no migration without the owner's decision.
