@@ -1041,6 +1041,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Diagnostics says when PAC exception governance records were lost at startup
+  (Product Experience).** A corrupt or unreadable `pac_exceptions.json` made the
+  governance store start empty, so every DIRECT bypass suddenly read
+  `ungoverned` with only a server-log line explaining why. The new
+  `pac_exceptions_load_failed` warn row on Infrastructure → Diagnostics states
+  it and points to re-entering governance from the DIRECT Bypass Inventory card.
+  Report-only; the served PAC and the store's load behavior are unchanged.
+
 - **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
   value other than exactly `culvert-managed` or `imported` (for example
   `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,

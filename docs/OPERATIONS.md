@@ -230,6 +230,13 @@ for example, `policy_loaded` is **informational** in `/ready`
   replaces a log-only warning; the message names no paths (the startup log
   has them). It is a boot-time fact and clears at the next restart after the
   files are reconciled.
+* **`pac_exceptions_load_failed`.** `warn` row, present only when startup could
+  not load the PAC DIRECT-exception governance store (`pac_exceptions.json`
+  unreadable, or corrupt and quarantined to `pac_exceptions.json.corrupt`). The
+  store then starts empty, so DIRECT-capable profiles read `ungoverned`. It
+  replaces a log-only warning and names no paths or record contents; the served
+  PAC is unaffected. It is a boot-time fact and clears at the next start that
+  loads the store cleanly.
 * **What `storage_path` does and does not check.** The `storage_path`
   row reports the result of a **one-shot writability probe** that runs
   once at startup against the configured data directory. The probe
