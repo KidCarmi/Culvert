@@ -147,8 +147,14 @@ detect_distro() {
   case "$DISTRO_ID" in
     ubuntu|debian|linuxmint|pop)
       DISTRO_FAMILY="debian"
-      # Mint and Pop use Ubuntu repos
-      if [[ "$DISTRO_ID" == "linuxmint" || "$DISTRO_ID" == "pop" ]]; then
+      # Mint and Pop use Ubuntu repos — except Linux Mint Debian Edition
+      # (ID=linuxmint, ID_LIKE=debian, no UBUNTU_CODENAME), which is built on
+      # Debian and names its base in DEBIAN_CODENAME. Its VERSION_CODENAME is
+      # the Mint name (e.g. "faye"), which exists in neither Docker repo.
+      if [[ "$DISTRO_ID" == "linuxmint" && -z "${UBUNTU_CODENAME:-}" && -n "${DEBIAN_CODENAME:-}" ]]; then
+        DISTRO_ID="debian"
+        DISTRO_CODENAME="${DEBIAN_CODENAME}"
+      elif [[ "$DISTRO_ID" == "linuxmint" || "$DISTRO_ID" == "pop" ]]; then
         DISTRO_ID="ubuntu"
         # Map to Ubuntu codename
         DISTRO_CODENAME="${UBUNTU_CODENAME:-$DISTRO_CODENAME}"
@@ -301,10 +307,13 @@ case "$DISTRO_FAMILY" in
     done
     ;;
   amzn)
-    if rpm -q docker &>/dev/null; then
-      info "Removing Amazon Linux docker package..."
-      sudo yum remove -y docker 2>/dev/null || true
-    fi
+    # Nothing to remove. The distro `docker` package IS the engine this script
+    # installs on Amazon Linux (`yum install -y docker` below — there is no
+    # Docker CE repo for amzn), so removing it here uninstalled the working
+    # engine on every re-run, stopping every Culvert container, and left the
+    # install step to put it back — which also needs a fresh api.github.com
+    # lookup for the Compose plugin and aborts the run if that fails.
+    info "Amazon Linux — keeping the distro docker package (it is the engine this script installs)"
     ;;
   arch)
     info "Arch Linux — skipping package removal (pacman handles conflicts)"
@@ -331,9 +340,26 @@ else
       apt_install_with_repair ca-certificates curl gnupg
 
       sudo install -m 0755 -d /etc/apt/keyrings
-      if [[ ! -f /etc/apt/keyrings/docker.gpg ]]; then
-        curl -fsSL "https://download.docker.com/linux/${DISTRO_ID}/gpg" | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-        sudo chmod a+r /etc/apt/keyrings/docker.gpg
+      # `-s`, not `-f`, and dearmor into a temp file first: `gpg --dearmor -o F`
+      # creates F before reading any input, so a failed key download used to
+      # leave a ZERO-byte docker.gpg behind. Every re-run then skipped the
+      # download as "already present" and died on `apt-get update` (NO_PUBKEY,
+      # repository not signed) until the file was deleted by hand. The keyring
+      # is now only ever written from a complete, non-empty dearmored key, and
+      # an empty leftover from an earlier run is replaced.
+      #
+      # gpg runs WITHOUT sudo: the temp file belongs to the invoking user, and
+      # fs.protected_regular (2 on Ubuntu) refuses root opening another user's
+      # file for writing in sticky /tmp, which would fail every fresh install.
+      if [[ ! -s /etc/apt/keyrings/docker.gpg ]]; then
+        docker_key_tmp="$(mktemp)"
+        if ! curl -fsSL "https://download.docker.com/linux/${DISTRO_ID}/gpg" | gpg --batch --yes --dearmor -o "$docker_key_tmp" \
+           || [[ ! -s "$docker_key_tmp" ]]; then
+          rm -f "$docker_key_tmp"
+          error "Could not download Docker's apt signing key from https://download.docker.com/linux/${DISTRO_ID}/gpg. Check connectivity (and any HTTP proxy) and re-run."
+        fi
+        sudo install -m 0644 "$docker_key_tmp" /etc/apt/keyrings/docker.gpg
+        rm -f "$docker_key_tmp"
       fi
 
       echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/${DISTRO_ID} ${DISTRO_CODENAME} stable" | \
@@ -548,6 +574,11 @@ step "Setting up Culvert"
 if [[ -f "./docker-compose.yml" ]] && grep -q "culvert" ./docker-compose.yml 2>/dev/null; then
   info "Already inside a Culvert checkout/deployment dir: $(pwd)"
   INSTALL_DIR="$(pwd)"
+  # A fresh clone has no .env (it is never committed) yet shares the same
+  # compose project + volumes as a prior stack dir whose basename also
+  # lowercases to "culvert" — the same hazard as a newly provisioned dir
+  # below. No-op when this dir already has a .env.
+  carry_forward_prior_secrets
 elif [[ -f "$INSTALL_DIR/docker-compose.yml" ]]; then
   info "Culvert deployment already exists at $INSTALL_DIR"
 else
@@ -1569,7 +1600,8 @@ is_fresh_deployment() {
 # docker compose resolves as NON-EMPTY". Exit 0 = set, 1 = absent or empty,
 # 2 = FILE could not be read (verdict unknown).
 #
-# Compose also accepts an `export ` prefix and leading blanks before KEY=, so
+# Compose also accepts an `export ` prefix, leading blanks before KEY, blanks
+# around the separator and a YAML-style `:` separator (`KEY = v`, `KEY: v`), so
 # those lines count; otherwise an operator's own passphrase reads as absent and
 # a second one is generated and appended (last wins), orphaning the CA key.
 #
@@ -1599,8 +1631,8 @@ is_fresh_deployment() {
 env_file_value_set() {
   local var="$1" file="$2" last=""
   [[ -r "$file" ]] || return 2
-  last="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${var}=" <(tr -d '\r' <"$file" 2>/dev/null) | tail -n 1)" || true
-  grep -Eq "^[[:space:]]*(export[[:space:]]+)?${var}=([^[:space:]\"']|[[:space:]]+([^[:space:]\"'#]|\"([^\"]|$)|'([^']|$))|\"([^\"]|$)|'([^']|$))" <<<"$last"
+  last="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*[=:]" <(tr -d '\r' <"$file" 2>/dev/null) | tail -n 1)" || true
+  grep -Eq "^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*[=:]([^[:space:]\"']|[[:space:]]+([^[:space:]\"'#]|\"([^\"]|$)|'([^']|$))|\"([^\"]|$)|'([^']|$))" <<<"$last"
 }
 
 # secret_already_set VAR — true if VAR is non-empty in the host env or in .env.
@@ -2080,7 +2112,7 @@ setup_at_rest_encryption() {
     if [[ -f "$envfile" ]]; then
       # CR stripped as in env_file_value_set, which already counted a CRLF
       # line as set; a trailing CR would otherwise fail the charset guard.
-      existing_pass="$(tr -d '\r' <"$envfile" | grep -E '^[[:space:]]*(export[[:space:]]+)?CULVERT_LOG_PASSPHRASE=' | tail -1 | cut -d= -f2-)" || true
+      existing_pass="$(tr -d '\r' <"$envfile" | grep -E '^[[:space:]]*(export[[:space:]]+)?CULVERT_LOG_PASSPHRASE[[:space:]]*[=:]' | tail -1 | sed -E 's/^[[:space:]]*(export[[:space:]]+)?CULVERT_LOG_PASSPHRASE[[:space:]]*[=:]//')" || true
       # Resolve the value as compose's dotenv parser does, so the charset
       # guard below judges the passphrase and not its .env syntax: drop
       # leading blanks; a quoted value is the inside of ONE matching pair

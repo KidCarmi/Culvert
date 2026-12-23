@@ -8,6 +8,596 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-11-25 — `CHAOS-128` CLAIMED (placeholder, commit one). Domain: the
+SUPPORT-EVIDENCE UPLOAD DRAIN'S COMMIT ORDER — what happens to a consented
+bundle when the DURABLE WRITE that records its outcome fails. `finishUploadDrain`
+persists the post-attempt entry, treats a persist failure as LOG-ONLY and does
+NOT return (`support_upload_worker.go:83-85`), then unconditionally performs the
+two IRREVERSIBLE side effects that are only valid if that write landed: it
+deletes the sealed blob (`removeSealedUpload` → `os.Remove`,
+`support_upload_wire.go:241`) and writes the `support.bundle.upload` audit
+record claiming delivery, whose own comment asserts *"the receipt lives on the
+persisted queue entry"* (`support_upload_worker.go:93-95`) — the artifact that
+just failed to persist. On an ENOSPC/EROFS/EIO volume the durable entry still
+reads `queued, attempts=0, next_retry_at=0` with no `UploadID` and no
+`Receipt`, while the only copy of the bytes `BundleSHA256` was computed over is
+gone and the audit trail already says the evidence was delivered. The next
+attempt opens the deleted blob, gets a plain (non-`GatewayError`) ENOENT
+(`support_upload_wire.go:305-307`), is therefore classified TRANSIENT, burns the
+6-attempt budget and lands `deferred` with `last_error="open sealed bundle: no
+such file or directory"` — so the GUI/API and `support.bundle.upload_deferred`
+say the upload FAILED while `support.bundle.upload` says it SUCCEEDED, and the
+gateway's signed receipt, the only proof of delivery, is lost for good. The
+naive repair (return before the side effects) trades the integrity defect for an
+availability one, because the retained entry is immediately due again and the
+30 s worker (`supportUploadTick`) would re-send the whole bundle to the vendor
+every tick for as long as the volume stays unwritable: a local disk fault
+amplified into unbounded egress. Id claimed in this committed row before any
+code was written, per the convention below and checked against `origin/main`
+rather than the working tree per the 2026-09-25 amendment: `CHAOS-126` is the
+highest id anywhere on `origin/main` (at `f4f9379`), and open PR #2075
+(`feat(geoip): export the country database's freshness, and gate the class`)
+holds `CHAOS-127`, so this sweep takes 128 and will not move. Of the other open
+PRs none is a chaos sweep and none claims a chaos id.
+
+The 2026-11-25 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-11-25.md) —
+CHAOS-128 (THE SIDE EFFECTS THAT RAN ON A WRITE THAT FAILED). `finishUploadDrain`
+persisted a consented upload's post-attempt entry, logged a persist error
+WITHOUT returning, and then ran the two irreversible side effects that are valid
+only if that write landed: `os.Remove` of the sealed blob — the only copy of the
+bytes `BundleSHA256` was computed over — and the `support.bundle.upload` audit
+record claiming delivery, whose own comment asserted *"the receipt lives on the
+persisted queue entry"*, naming the artifact that had just failed to persist. On
+an ENOSPC/EROFS/EIO volume one consented upload therefore lost BOTH the evidence
+bytes and the gateway's SIGNED RECEIPT (the node's only proof of delivery) while
+the compliance record said the evidence had been delivered; the stale on-disk
+entry then sent the next attempt at the deleted blob, where a plain ENOENT is
+not a `GatewayError` and is classified TRANSIENT, burning the 6-attempt budget
+down to `deferred` — so `support.bundle.upload` and
+`support.bundle.upload_deferred` ended up asserting OPPOSITE outcomes for the
+same bundle. The same lost write also unbounded the ladder: a transient
+failure's entire bookkeeping is `Attempts++` plus a backoff `NextRetryAt`, so
+with that write lost the disk keeps `attempts=0, next_retry_at=0`, the entry is
+due on every tick, and the cap that exists to reach `deferred` can never trip
+(measured: 8 ticks, 8 transfers). **The round's real content is why the repair is
+a HOLD and not an early return.** Returning before the side effects fixes
+integrity and buys an availability defect in its place, because the retained
+entry is immediately due again and the 30 s worker re-uploads the WHOLE bundle to
+the vendor every tick for as long as the volume stays unwritable — a local disk
+fault amplified into unbounded egress of operator evidence (measured: 5 ticks, 5
+transfers). Shipped: the persist is AUTHORITATIVE; the outcome is held in RAM
+until its write lands, whatever its state, so the receipt is not thrown away AND
+the bundle is not re-sent (measured after: 1 transfer in both probes, and on
+recovery the entry lands `uploaded` with its receipt, the blob is released and
+the delivery is audited exactly once); held outcomes commit ABOVE the
+`uploadEnabled()` gate, because committing one is a local write plus an audit
+record for a transfer that already happened and dials nothing — disabling upload
+must pause EGRESS, not strand the record of a delivery the node already made;
+and two scrapeable series (`culvert_support_upload_commit_held` gauge,
+`culvert_support_upload_commit_held_total` counter) plus a log line carrying the
+unpersisted receipt signature, which is the only form in which it survives.
+**Refused, with reasons in the file comments and §6:** no durable journal for the
+hold (it would need the volume that is refusing writes), no alert of its own
+(`storage_write_failed` already fires from the `AtomicWrite` observer on the root
+cause, and a second alert competes with real threat alerts in the bounded retry
+queue — the WK-12/RS-5 lesson), no operator setting (there is no defensible
+configuration in which an unrecorded outcome authorizes deleting the evidence),
+no reclassification of the missing-blob ENOENT as terminal (it treats a symptom
+and would make a genuinely transient open error terminal), and NOT the
+last-writer-wins write-back, which is real and already recorded as `L4` in the
+2026-07-24 secure-upload review — folding it in would make one PR two.
+**Mutation testing earned its keep on the three decisions the headline defect
+does not force:** 5 mutations, all caught, and M3 (hold but never release), M5
+(commit below the egress gate) and M6 (hold only terminal states) each failed
+EXACTLY ONE gate, which is the evidence that none of those three is carried by
+another. **RESIDUAL, and deliberate:** a restart while an outcome is held
+re-sends that bundle — the in-RAM receipt is genuinely gone, the durable entry
+still reads `queued` and the blob is still there, so a fresh receipt is the only
+way to hold proof again; the alternative is the defect this round closed.
+**Two findings from the same sweep are RECORDED, NOT FIXED** (dated review §8),
+both verified first-hand at `f4f9379` with zero prior coverage anywhere in
+`roadmap/` or `docs/`, because each belongs to an owner this PR does not touch:
+**CL-1** — `nodeMetrics` (`controlplane.go:163-166`) has one writer
+(`controlplane_server.go:348`) and NO `delete` anywhere in the tree, tests
+included, so a revoked node's last `MetricsReport` is frozen for the process
+lifetime (`verifyNode` refuses its `PushMetrics`, `controlplane_server.go:50-53`;
+`RevokeNode` never touches the map, `enrollment.go:609-635`). The file disagrees
+with itself: the two numbers printed side by side to answer "is our centralized
+audit trail complete?" derive from two different notions of the fleet —
+`auditClusterPushUnreportingNodes` iterates the ENROLLED ROSTER
+(`controlplane.go:217-233`) while `auditClusterPushDropsTotal` iterates THE MAP
+(`controlplane.go:184-199`) and so sums a decommissioned node's drops forever —
+and two siblings in the same file DO prune (`rateLimitAggregator.generation`'s
+`rlNodeStaleAfter` cutoff, `controlplane.go:319-332`; `enrollRateLimit.attempts`,
+`controlplane.go:855-864`). `computeFleetConvergence`
+(`cluster_convergence.go:60-87`) iterates it too, so `culvert_cluster_config_straggler_nodes`
+(`cluster_metrics.go:167-170`) stays pinned at >= 1 after any decommission,
+clearable only by restarting the CP, which makes a REAL lagging DP
+indistinguishable from a retired node's remains. A fix must take the roster via
+`ListNodes()` and release before touching `nodeMetricsMu` (`checkHeartbeats`
+holds `cs.mu` for its whole body, `enrollment.go:793-814` — the CHAOS-118
+lock-pairing lesson), must sweep NOTHING on an empty roster (indistinguishable
+from a store that failed to load, which is CHAOS-117's shape), and must keep
+`disconnected`/`draining` entries, which are legitimate stragglers.
+**MCP-1** — `internal/mcp/approval.Store`'s `byID` map (`store.go:82`) is
+documented as a "bounded, in-memory projection" (`store.go:75-78`) and has no
+`delete` in the package; the caps count PENDING only (`store.go:126-132`,
+`301-309`), so a decided or TTL-lapsed request frees capacity while the
+`*Request` is retained for the process lifetime. The sharper half is not memory:
+`List` walks a Go map in RANDOMIZED order and truncates at 200 with no ordering,
+cursor or truncation signal (`store.go:160-178`; callers hardcode the limit at
+`ui_mcp.go:573, 698`), so once a few hundred terminal requests accumulate a LIVE
+pending four-eyes request can fall outside the page an approver is looking at —
+the sibling decision surface got both a scan bound and a cursor
+(`internal/mcp/adminapi/decisions.go:271, 323`), approvals got neither, and
+`PublicationService.sweepPending` (`publication.go:152-171`) states this exact
+threat model and fixes it one layer up only. Mitigated today by `appCommit`
+always being `mcpDisabledCommitter` (`ui_mcp.go:51-57, 104`), so no decision can
+commit. **Also observed and NOT a defect:** an AST sweep of all 112 `go`
+statements in package main found every periodic round covered by `runGuarded` or
+`obs.SafeCall`, but `chaos105Workers` (`chaos105_worker_guard_test.go:133`)
+asserts only that every REGISTERED worker is guarded and never that the
+inventory is COMPLETE — and two genuinely-guarded workers added since are
+already missing from it (`dpCertRenewalLoop`, `dp_enrollment.go:353-366`;
+`retryCPAddrPublish`, `cp_addr_publish.go:586-596`). The contract holds; the gate
+that protects it does not yet enumerate, which is a completeness gate a later
+round should write.
+
+**2026-12-11 — `CHAOS-140` CLAIMED (placeholder, commit one). Domain: WHAT THE TAC
+UPLOAD GATEWAY IS ALLOWED TO MAKE THIS NODE ALLOCATE, and what happens to the
+retry ladder when that allocation fails. The support-upload client treats the
+gateway as UNTRUSTED by construction — https-only origin, `ssrf.SafeDialContext`
+on the dial, `ssrf.PrivateHost` on every redirect hop, a 64 KiB cap on every
+response body, `url.PathEscape` on the returned session id, an advance check on
+the returned offset, and a re-verification of the returned receipt hash
+(`internal/supportupload/upload.go`, `support_upload_wire.go:341-360`). ONE field
+in the gateway's `:init` response escapes that treatment, and it is the one that
+sizes memory: `chunk_size` reaches `make([]byte, chunkSize)`
+(`support_upload_wire.go:341`, and again at `internal/supportupload/upload.go:239`
+in the engine's own `Upload`) with a floor at `cs <= 0` and NO CEILING
+(`internal/supportupload/upload.go:160-180`). The asymmetry is internal to this
+tree: the CDR chunk size, which an OPERATOR configures, is validated to 16–3072
+KiB at `config.go:744`; the one a REMOTE PEER chooses is unvalidated. Measured
+through the production path with a 12-byte bundle, `chunk_size` is the allocation:
+1 GiB advertised → 1,073,741,968 bytes allocated; `1<<62` advertised →
+`runtime error: makeslice: len out of range` out of `transferSealed`. SECOND LIMB,
+same attempt: that panic unwinds through `drainUploadEntry` BEFORE
+`finishUploadDrain` reaches `saveUploadQueueEntry` (`support_upload_worker.go:79-81`),
+so the on-disk entry keeps `state=queued attempts=0 next_retry_at=0` and is DUE
+AGAIN on the next 30 s tick — measured over three consecutive guarded ticks, all
+three identical. `Attempts` never advances, so `maxUploadAttempts`
+(`support_upload_queue.go:46`) can never trip and the entry can never reach
+`deferred`: an unbacked-off panic loop for the life of the process, whose only
+trace is one crash record per tick, and the worker's own comment claims the
+opposite ("A fault in one entry costs one tick", `support_upload_worker.go:52-54`).
+NOT the same finding as `CHAOS-128` (#2119, open): that round reached the same
+UNBOUNDED LADDER from a different cause — a persist write that FAILS — and its
+hold-in-RAM repair cannot help here, because a panicked attempt produces no
+outcome to hold. This round is cut from `origin/main` and carries none of #2119's
+behaviour, per the root guide's rule against mixing an unmerged branch's behaviour
+into main; both touch `finishUploadDrain`, so whichever merges second needs a
+trivial rebase. Id claimed in this committed row before any code was written, per
+the convention below and checked against `origin/main` rather than the working
+tree per the 2026-09-25 amendment: `CHAOS-137` is the highest id on `origin/main`
+(at `f08d88e`), and the open-PR sweep that the 2026-12-08 round made the
+load-bearing half of that check finds `CHAOS-138` (#2292) and `CHAOS-139` (#2297)
+held by open, unmerged pull requests, so the highest claimed ANYWHERE is 139 and
+this sweep takes 140 and will not move.
+
+The 2026-12-11 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-11.md) —
+CHAOS-140 (THE ONE GATEWAY FIELD NOBODY BOUNDED WAS THE ONE THAT ALLOCATES). The
+support-upload client treats the TAC gateway as untrusted in every respect its
+own package comment claims: https-only origin, `ssrf.SafeDialContext` on the
+post-resolution dial, `ssrf.PrivateHost` plus an https check on every redirect
+hop, a 64 KiB cap on every response body, `url.PathEscape` on the returned
+session id, an advance check on the returned offset, and the returned receipt
+hash re-compared against the bytes sent — TWICE, in the engine and again in the
+wire layer. One field escaped all of it, and it was the one that sizes memory:
+`chunk_size` from the `:init` response reached `make([]byte, n)` with a floor at
+`<= 0` and NO CEILING, at BOTH allocation sites (`support_upload_wire.go:341` on
+the production resume-aware path, `internal/supportupload/upload.go:239` in the
+engine's own `Upload`). **The asymmetry is internal to this tree and one line
+wide:** the CDR chunk size, which an OPERATOR configures, is validated to
+16–3072 KiB at `config.go:744`; the one a REMOTE PEER chooses was not validated
+at all. Measured through the production path with a 12-byte bundle and the
+cumulative `TotalAlloc` delta (chosen over any residency measure because a large
+`make` takes fresh zeroed pages that may never be faulted in, so RSS can read
+small while the allocator has been asked for a gigabyte): 8 → 160 bytes,
+1 MiB → 1,048,720, **1 GiB → 1,073,741,968**, and `1<<62` →
+`runtime error: makeslice: len out of range` out of `transferSealed`. The
+reachable worst case is worse than the panic: the runtime's answer to an
+allocation it cannot satisfy is a FATAL `out of memory` throw, which no crash
+guard in this tree can recover, so one `:init` response could take the proxy, the
+control plane and the admin API down with the support upload. **SECOND LIMB, same
+attempt:** that panic unwinds through `drainUploadEntry` and out of
+`finishUploadDrain` BEFORE `saveUploadQueueEntry`, so the attempt's outcome is
+never written — measured over three consecutive guarded ticks, all three
+identical: `state="queued" attempts=0 nextRetryAt=0`, still due. `Attempts` never
+advances, so `maxUploadAttempts` can never trip and the entry can never reach
+`deferred`: an unbacked-off fault loop for the life of the process whose only
+trace is one crash record per tick — while the worker's own comment claims "A
+fault in one entry costs one tick". Shipped: the bound holds AT THE ALLOCATION,
+in both sites, through `supportupload.BoundChunkSize`, which clamps a value past
+a 64 MiB ceiling, COUNTS that correction, and additionally never sizes the buffer
+past the bundle; clamping rather than refusing is right because the size governs
+only our own reads (the gateway accepts a PUT at any offset), so a misconfigured
+gateway costs an operator no delivery; `Init` still returns the gateway's RAW
+number, because the layer that can report a correction must be able to see one;
+and the fault is contained AT THE ATTEMPT, where it becomes an ordinary transient
+failure the existing ladder already charges — attempts, backoff, `deferred` at
+the cap, the cause on the entry — with the crash record still written under the
+same component name. Right-sizing a small bundle is deliberately NOT counted, so
+the counter means "a gateway said something no gateway should say" rather than
+"a bundle was small". NOT the same finding as `CHAOS-128` (#2119, open), which
+reached the same unbounded ladder from a persist write that FAILS: its
+hold-in-RAM repair cannot help an attempt that produces no outcome to hold, and
+this round's containment cannot help a failing write. Both touch
+`finishUploadDrain`, so whichever merges second needs a trivial rebase. Two new
+counters on `/metrics`
+(`culvert_support_upload_gateway_chunk_clamped_total`,
+`culvert_support_upload_attempt_panics_total`), both documented as invariant
+violations whose right value is zero; twelve gates, eight mutations, all caught.
+**Highest-value handover, confirmed first-hand rather than taken from a worker
+summary:** `internal/blocklist/blocklist.go:259-269` reads the `.mode` sidecar as
+`if err == nil { … }` WITH NO `else`, so any read error — EACCES after a remount,
+EIO, the path replaced by a directory, a partial restore — leaves the mode at its
+`"block"` default and silently converts an ALLOWLIST deployment into a permissive
+blocklist, admitting every unlisted destination at the `preDispatchBlocked` gate.
+The unrecognized-VALUE case logs; the unreadable-FILE case logs nothing, and the
+sidecar is the only boot-time source of the mode. The sibling engine is the
+control and argues the case explicitly: `internal/admission/engine.go:301-307`
+stores a corrupt IP-filter mode verbatim and fails closed in `Allowed()` because
+coercing it to `"block"` "would silently convert a corrupted allowlist deployment
+into a permissive blocklist". One engine wrote the reasoning down; its sibling
+does the thing it warns against.
+
+**2026-12-07 — `CHAOS-136` CLAIMED (placeholder, commit one). Domain: the
+SECOND SCAN ENGINE'S OWN DEGRADATION ACCOUNTING — the YARA regex engine at a
+rule that will not finish. The engine has exactly THREE ways to return a
+verdict it did not derive from the rule, and they are the three the
+`matchRegex` body enumerates: SATURATION (`internal/yara/yara.go:676`), a
+contained PANIC (`internal/yara/regexrunner.go:189`) and a TIMEOUT
+(`internal/yara/yara.go:707`). Two are counted cumulatively and published —
+`yara_saturation_skips` and `yara_match_panics`, both on the scan-status
+surface at `security_scan.go:374-375`. The third has NO COUNTER ANYWHERE, and
+it is the only one of the three driven by CONTENT rather than by capacity or by
+a bug, which makes it the one an attacker can aim. Its three consequences:
+(1) the only timeout signal is `yara_inflight`, a GAUGE that is given back the
+moment the runaway match returns, so an operator reading the surface after the
+episode sees a healthy zero — while the sibling DPI engine scanning the same
+response bodies DOES count its timeouts (`abandonedWorkers.Add(1)`,
+`internal/scanner/scanner.go:497`, published as `dpi_abandoned_workers`), so
+the two engines in one gateway disagree about whether this is worth counting;
+(2) `fireYARADegraded` has exactly two callers and both are the saturation path
+(`yara.go:685`, `yara.go:700`) — the timeout path fires NOTHING, so the posture
+spelled `fail_open_with_alert` lets unscanned content through and does not
+alert, the one word in its name that promises visibility being the one thing it
+does not do, and the DEFAULT `fail_closed` blocks real traffic just as
+silently; (3) `yaraTimeoutResult`'s `obs.Warnf` has NO RATE GATE while both its
+siblings in the same file hold one at 30 s each, whose written rationale —
+"matchRegex runs per string definition per scanned body, so an unbounded line
+here is a request-path amplifier in its own right … logsink BLOCKS a producer
+on a full queue" (`yara.go:613-618`, `internal/logsink/logsink.go:44`) —
+applies verbatim to the timeout and applies HARDER, because a timeout does not
+abort the scan: the runner is discarded, the next string starts a fresh one,
+and one body can emit one blocking line per regex string.** Id claimed in this
+committed row before any code was written, per the convention below and checked
+against `origin/main` rather than the working tree per the 2026-09-25
+amendment: `CHAOS-126` is the highest id anywhere on `origin/main` (at
+`5948f75`), and ids 127 through 135 are each held by an open, unmerged PR
+(#2015 and #2075 both on 127, #2119, #2125, #2133, #2155, #2175, #2226, #2261,
+#2271), so 136 is the lowest free id against main and against every open PR.
+This sweep took 136 and will not move. It NARROWS `CHAOS-25`, which built the
+panic guard and recorded a contained panic as leaving "the same epistemic state
+a timeout leaves" — it was right, and it gave its own state a counter and left
+the state it compared itself to without one.
+**2026-12-05 — `CHAOS-134` CLAIMED (placeholder, commit one). Domain: the
+ADMIN AUDIT TRAIL'S OWN LOSS ACCOUNTING — the DEFERRED-OPEN BACKLOG at a
+SHUTDOWN. `internal/audit` states one contract for durable-write loss, in its
+own words: "count EVERY failure, log only the FIRST"
+(`internal/audit/audit.go:72`), and `deferred.go` restates it for the backlog
+it introduced — "Entries the backlog had to discard are charged to WriteErrors
+when the file opens" (`internal/audit/deferred.go:23`). WHEN THE FILE OPENS is
+the only exit that charges. `Close()` — the `audit-log-close` shutdown hook at
+order 135 (`main_shutdown.go:566`) — executes
+`deferredPath, backlog, backlogDropped = "", nil, 0`
+(`internal/audit/audit.go:254`) with NO `countWriteErrorsN`, no log line and no
+observer call, so up to `MaxRing` (500) admin-action entries that never reached
+any durable record are destroyed at exit and `WriteErrors()` — documented as
+"the operator's count of entries missing from the durable trail" and surfaced on
+`/api/stats`, `/healthz` and `/metrics` (`internal/audit/audit.go:140`) — reads
+**0** through the whole loss. Nothing anywhere records that the gap existed.
+The same uncounted clear appears at `deferred.go:129` (re-arm on a different
+path), `:151` and `:177` (the "another writer is live" arms). What makes this
+the shape this register keeps finding is that the process ANNOUNCES the
+opposite at boot: `armAuditDeferredOpen` logs "entries recorded until it opens
+are kept and written to it first (up to the newest 500)"
+(`audit_persist_retry.go:133`), and the operator who does the thing the old
+documentation told them to do — fix the mount, then restart — gets that promise
+broken in silence. The log closer runs at order 140 (`main_shutdown.go:571`),
+AFTER the audit close, so a line emitted from this path WOULD reach the
+operator's log file and outlive the process; the hole is that nothing emits
+one. CWE-778, the same class as `ST-8`/`CHAOS-24`, in the one file that
+already owns the counter. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather
+than the working tree per the 2026-09-25 amendment: `CHAOS-126` is the highest
+id anywhere on `origin/main` (at `d491e00`), and of the open pull requests
+#2226 (`CHAOS-133`), #2175 (`132`), #2155 (`131`), #2133 (`130`), #2125
+(`129`), #2119 (`128`) and #2075/#2015 (both `127`) hold 127–133. This sweep
+took 134 and will not move.
+
+The 2026-12-05 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-05.md) —
+CHAOS-134 (THE ONE EXIT THAT COUNTED NOTHING WAS THE ONE THAT MADE THE LOSS
+PERMANENT). `ST-8`/`CHAOS-24` gave this file its counter and its contract
+("count EVERY failure, log only the FIRST"), and a later round gave it a
+deferred open so a configured audit log that was unopenable at STARTUP no
+longer cost the entries recorded in between. That backlog documented one
+accounted outcome — "charged to WriteErrors WHEN THE FILE OPENS" — and the
+exit that never opens it, `Close()`, cleared `deferredPath`, `backlog` and
+`backlogDropped` in a single statement with no charge, no log line and no
+observer call. So a node that exited while its audit volume was still
+unopenable destroyed up to `MaxRing` (500) admin-action records AND the count
+of the ones already evicted, while `WriteErrors()` — the operator's count of
+entries missing from the durable trail, on `/api/stats`, `/healthz` and
+`/metrics` — read 0 and nothing anywhere recorded that a gap existed.
+**Measured through the REAL late shutdown registry: 4 entries audited with the
+deferred open armed, `WriteErrors` 0, no line.** The aggravating half is that
+the process ANNOUNCES the opposite at boot — `armAuditDeferredOpen` logs
+"entries recorded until it opens are kept and written to it first (up to the
+newest 500)" — and the restart that breaks that promise was, for most of this
+product's life, the ONLY documented recovery for the state. Shipped:
+`discardBacklogLocked` is the single way the state is cleared without being
+written and reports what it destroyed (still-waiting PLUS already-evicted);
+`chargeDiscardedBacklog` charges outside `mu` and emits ONE dedicated line that
+is deliberately NOT behind the `writeErrLogged` one-shot gate, because that gate
+exists for a disk that fails every write and would have silenced this one-off
+report entirely on any node that had already reported a failure — the defect
+with an extra step, and the mutation that proves it; the line is the only
+artifact that outlives the process, since the counter's surfaces stop being
+served at order 70 and this hook is 135, with the log closer at 140 so the line
+lands in a LIVE sink (pinned main-side, because the register already records
+the opposite mistake one hook away). It deliberately does NOT call the
+write-failure observer: that observer latches a state cleared only by an
+OBSERVED successful write, and a terminal discard has no recovery to observe,
+so latching it would pin a degraded state nothing clears and hand an alert to a
+new goroutine from inside the shutdown sequence — the unwritable sink is
+already reported for the whole window by the `audit_log_persistence` row, and
+what was missing was the MAGNITUDE. `countWriteErrorsN` is composed, not
+changed. **Left OPEN by attribution: the retention asymmetry (`AU-76`)** — a
+log that fails to open at STARTUP keeps its entries, while the same volume
+going read-only or full AFTER a successful open destroys every entry for the
+duration, because `Add` reaches `backlogLocked` only while `persist` is nil.
+Same mount, same operator fix, opposite outcome, and the runtime case is the
+commoner one; a faithful fix changes the durable path's ORDERING contract (a
+sink that failed once must queue and flush in order on recovery), which is an
+owner decision with a measurable admin-plane cost and does not belong in an
+accounting fix. Residual: a `SIGKILL` in the deferred window runs no hook, so
+it charges nothing — inherent to a RAM backlog.
+**2026-12-04 — `CHAOS-133` CLAIMED (placeholder, commit one). Domain: the
+PARENT-PROXY CIRCUIT BREAKER'S OPEN→HALF-OPEN TRANSITION, and WHO PERFORMS IT.
+`CircuitBreaker.Allow()` (`internal/upstream/upstream.go:70`) is not a
+predicate: in the OPEN arm it performs the state CHANGE
+(`cb.state.CompareAndSwap(int32(circuitOpen), int32(circuitHalfOpen))`,
+`:105`) that is this breaker's ONLY route back to service. `Proxy.eligible()`
+(`:233`) calls it, and `eligible()` is the predicate used by BOTH the request
+path (`Pool.Next`, `:672`) and the READ-ONLY status surfaces — `Pool.List()`
+(`:776`, "the effective pool statuses for the UI/API") and `Pool.Effective()`
+(`:691`). So the six production readers of `List()`/`Effective()`
+(`diagnose.go:217` "redacted, in-memory snapshot; no outbound I/O";
+`support_collectors_posture_b.go:50` "redacted, in-memory, no dial";
+`diagnostics_upstream_egress.go:28` "Report-only"; `diagnostics.go:1875`;
+`ui_upstream.go:97`+`:516`, the admin Upstream panel, which POLLS while a
+manual probe run is in flight) each SPEND the recovery transition of every
+tripped breaker in the pool, with no request behind it. Measured on the
+production path: a breaker tripped open, one reset timeout later a single
+`List()` call returns `circuit="half-open" eligible=true retry_after_ms=0`
+and leaves `cb.State()` at `half-open` — the one request the half-open state
+exists to authorize was never sent, and the `circuit` field that exists to
+show the trip can never read `open` again once anything has looked at it
+after the timeout. The state it leaves behind has no exit of its own and
+nothing names it: `Pool.HealthCheck` never touches the breaker (`:905`-`:937`
+sets only `up.setProbe`), `Attribution.Record` deliberately charges nothing
+for `context.Canceled` (`:879`), and `RetryAfterMs` is computed from the
+stale `openedAt` so it reports 0. Measured: a half-open breaker survived an
+UNHEALTHY periodic probe, 50 client-cancelled requests and ten reset
+timeouts, still `State()=="half-open"` and `Allow()==true` throughout —
+admitting every request, uncounted and unlogged (the trip logs once at
+`:888`; the recovery attempt logs nothing). Separately, `Allow()`'s half-open
+arm returns true for EVERY concurrent caller (measured: 200 of 200 admitted)
+while the state constant says "probing — allow one request" (`:46`) and the
+arm itself says "allow the probe request" (`:110`) — this is `PX-9`, open
+since 2026-07-04.** Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather
+than the working tree per the 2026-09-25 amendment: no `CHAOS-1xx` id above
+126 appears anywhere on `origin/main` (at `c3020ec`), and of the open PRs the
+only chaos ids claimed are `CHAOS-127` (#2015, #2075), `CHAOS-128` (#2119),
+`CHAOS-129` (#2125), `CHAOS-130` (#2133), `CHAOS-131` (#2155) and
+`CHAOS-132` (#2175); none claims 133. This sweep took 133 and will not move.
+
+The 2026-12-04 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-04.md) —
+CHAOS-133 (THE BREAKER THAT WAS RETIRED BY BEING LOOKED AT).
+`CircuitBreaker.Allow` is not a predicate: its open arm performs the
+`CompareAndSwap` into half-open that is this breaker's ONLY route back to
+service, and it re-anchors `openedAt` across a backward clock step
+(CHAOS-84). `Proxy.eligible` called it, and `eligible` was the predicate used
+by BOTH `Pool.Next` and the two READ-ONLY status surfaces `Pool.List` and
+`Pool.Effective` — so the six production readers built on those two each
+SPENT the recovery transition of every tripped breaker in the pool with no
+request behind it. Three of the six state their own purity in their comments:
+`/api/diagnose` ("redacted, in-memory snapshot; no outbound I/O"), the
+support bundle's posture collector ("redacted (host:port only), in-memory, no
+dial") and the egress diagnostics row ("Report-only"); the other three are the
+operator-contract row and the admin Upstream panel, which POLLS while a manual
+probe run is in flight. **Measured: a tripped parent, one reset timeout later,
+ONE `List()` call → `circuit="half-open" eligible=true retry_after_ms=0`, the
+breaker left at half-open, and no request made.** THREE of the seven call sites never
+look at the breaker AT ALL and spent its retry window anyway, because `List()`
+computes `Eligible` eagerly for every caller: `checkUpstreamCredentials`
+(`diagnostics.go:1873`), the operator-contract row about CREDENTIALS, which
+reads `CredentialState` and nothing else; `upstreamEntryDTO`
+(`ui_upstream.go:516`), the object returned when an admin CREATES OR EDITS an
+entry; and `upstreamExportNow` (`upstream_portability.go:76`), which renders
+the managed document for CONFIGURATION EXPORT. Saving a new parent, or
+exporting the configuration, moved every tripped parent's circuit. That is the shape in its clearest form — the side effect was
+not on the path of any caller that wanted the answer, it rode along with a
+struct field, which is why six readers inherited it without one of them being
+written carelessly. And the state it left had no
+exit: `Pool.HealthCheck` never touches the breaker and `Attribution.Record`
+deliberately charges nothing for `context.Canceled` — which is what a stalled
+request becomes when its client gives up — so a half-open breaker survived an
+UNHEALTHY periodic probe, 50 client-cancelled requests and ten reset timeouts,
+still `Allow()==true` throughout. The two findings compose into a RATCHET:
+once anything had looked at the pool after a timeout, every tripped parent
+wore the `half-open` label for the life of the process, and `circuit` — the
+field that exists to show the trip — could not report `open` again until some
+request failed. **The operator troubleshooting a parent-proxy outage was the
+person destroying the evidence.** **The round's strongest fact is that the
+house already had the pattern, in the other breaker, with the reason written
+down.** `cdr_breaker.go`'s `Available` is documented as reporting whether
+`Reserve` would admit "WITHOUT consuming a half-open probe reservation or
+advancing the state machine", and mandates that "every liveness, status, UI
+and diagnostic caller must use this, never `Reserve`/`Allow`" — honoured at
+all four of its call sites, each with an inline "non-consuming" note. That
+breaker also carries the other three answers: `HalfOpenProbes` (default 1 —
+the single-flight `PX-9` asks for), `HalfOpenProbeTimeout` with a 90 s floor
+(the escape from a probe whose outcome never arrives), `staleProbes` ("any
+non-zero value is a bug signal") and a monotonic clock seam. The parent-proxy
+breaker is its incomplete sibling. Shipped: `Permits()`, Allow's verdict with
+NO state change, for every read-only surface — carrying no rollback arm of its
+own because `since > timeout` already excludes a negative interval, a fact a
+surviving mutation established and which cost the redundant guard its place
+rather than earning it a test; `eligibleView()`, `eligible` without the side
+effect, used by `List` and `Effective`, with the verdict pinned IDENTICAL in
+every state by a differential oracle over credential state × probe status ×
+breaker arm, so `eligible`, `usable_count` and `OK` do not move;
+`AllowRequest()`, which reports whether THIS call won the CAS, so one retry
+window yields one `culvert_upstream_circuit_half_open_total` increment and one
+log line however many callers race — the recovery attempt had been counted and
+logged by NOTHING, while the trip had been logged since CHAOS-11; and an AST
+GATE on the ownership boundary, because prose is what this package already had
+(the half-open arm said "allow the probe request") and `Proxy.CB` is an
+exported field, so the transitioning call stays reachable and the next status
+surface can take the state-machine step by asking what looks like a question —
+the gate fails if it appears outside `CircuitBreaker.Allow`/`Proxy.eligible`,
+if `eligible` is called outside `Pool.Next`, or if `List`/`Effective` stop
+reaching the breaker at all, and against the pre-fix code it names
+`upstream.go:811:6: Pool.Effective calls Proxy.eligible, which CHANGES breaker
+state`. **Refused,
+with reasons in the file comments and §7:** single-flight half-open (`PX-9`,
+re-rated LOW) — because `Pool.Next` falls back to DIRECT when nothing is
+eligible, so for THIS pool `open` is the fail-OPEN direction and narrowing the
+window would send MORE egress around the enterprise parent-proxy chain, and
+because the upstream breaker has no reservation concept, so a budget of one
+with nothing to release it is a wedge whose escape is the entire CDR shape;
+re-opening a parked half-open breaker (same argument mirrored); resetting
+`failures` on entry to half-open (not resetting is the fail-fast direction);
+and a new API field for half-open recency (it would be the precise signal and
+drags the OpenAPI, generated-client and committed-dist drift gates into a
+round whose API SHAPE is unchanged — the counter carries the same information
+at the rate an operator alerts on). **The class audit was run and its SHAPE is
+stated** rather than claimed exhaustive (CHAOS-84 §8c): every non-test
+question-named method whose body writes — 18 hits, 14 benign by inspection
+(`.Lock()` to read, `append` to build a return), 2 in `internal/admission`
+whose counter is the decision's own and is not reachable from a status
+surface, 2 this round's and now explicit — with CDR's `Available` as the
+control. **Mutation testing earned its keep twice in opposite directions:** 11
+mutations, 10 caught, and the two that dropped the view predicate's CREDENTIAL
+and PROBE gates survived the first oracle, because it varied only the breaker
+— the axis the fix touched — while a predicate that COPIES two gates can drift
+on either, and `Eligible` is what `/api/diagnose` turns into `usable_count`
+and `OK`. **Carried forward:** the half-open state still has no recency of its
+own (the WK-5/CHAOS-59/CHAOS-123/CHAOS-124/CHAOS-126 shape, one plane further
+in); the parked state is diagnosable rather than prevented; `Effective()` is
+still not pure in its other half (it writes `modeLast`/`modeSince` through
+`noteMode`); the counter is process-global, not per-entry, while the log line
+names the parent; the breaker is per-node, so a recovering parent sees up to
+one retry per node per reset timeout; and `Pool.HealthCheck` and the breaker
+still never speak — a parent can be probe-healthy and circuit-open
+indefinitely with a request as the only reconciler.
+**2026-12-17 — `CHAOS-146` CLAIMED (placeholder, commit one). Domain: THE
+PUBLICATION GATE'S EVIDENCE INVARIANT AT HA GENESIS — the one path to
+leadership that consumes the fencing lease's history and leaves neither an
+arming decision nor a pending record.** ADR-0064 part D6c states the invariant
+plainly: a grant replaces, in the same transaction, the history it decides
+from, so a decision lost after the grant would leave the next grant only this
+node's own entry. Two of the three paths to a grant honour it — a resume and a
+recovery write `ha_lease_pending.json` BEFORE the acquire
+(`ha_publish_gate_pending.go:151`, `ha_lease.go:140`), and a promotion arms the
+gate durably before its acquire (`ha.go:1715`). The third, HA genesis
+(`EnableAsLeader`, `ha.go:479`), acquires with `pending=false`, arms nothing,
+and then calls `resetForGenesis` to DISARM whatever was stored
+(`ha.go:532`, `ha_publish_gate.go:343`). The ADR's justification is one clause
+long — "A promotion arms before its acquire and genesis starts unarmed, so
+neither records one" — and its premise is that genesis is a NEW deployment.
+`EnableAsLeader`'s only precondition is `h.Status().Role != ""`
+(`ha.go:464`), which is a property of THIS PROCESS's HA role, not of the
+cluster: a node with enrolled, non-revoked data planes
+(`enrolledNodeIDsOf`, `ha_publish_gate.go:250`) and a lease backend whose
+history names ANOTHER holder satisfies it. That is the node-replacement
+runbook — the former leader is gone, its data planes are still enrolled and
+still carry state from ITS lineage, and the operator enables HA on the
+replacement against the same etcd. Genesis's grant then reads
+`Previous{Holder: "<the node that led>"}`, the exact evidence
+`resumeArmReason` (`ha_publish_gate.go:401`) treats as
+`publishGateArmResumeOtherHolder`, discards it, and starts unarmed with
+nothing recorded that a later grant could arm from. Scope for this round:
+reproduce it on this tree, decide from the grant's own evidence on the genesis
+path as the resume and recovery paths already do, and record the pending
+window genesis leaves. Id claimed in this committed row before any code was
+written, per the convention below and checked against `origin/main` rather
+than the working tree per the 2026-09-25 amendment: `CHAOS-137` is the highest
+id anywhere on `origin/main` (at `386d1b4`), but eight chaos ids are held by
+OPEN, unmerged pull requests — `CHAOS-138`, `139`, `140`, `141`, `142`,
+`143` (#2343), `144` (#2348) and `145` (#2362) — so the highest claimed
+ANYWHERE is 145 and this sweep takes 146 and will not move.
+
+The 2026-12-17 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-17.md) —
+CHAOS-146 (GENESIS TOOK THE GRANT AND DISCARDED WHAT IT SAID). ADR-0064 part
+D6c's invariant is that a lease grant replaces, in the same transaction, the
+history it decides from, so every path to a grant must leave either a durable
+arming decision or a pending record. A resume and a recovery write the record
+before their acquire; a promotion arms before its own. Genesis was exempted in
+half a sentence — "genesis starts unarmed" — and the exemption rested on
+genesis meaning a NEW DEPLOYMENT, while `EnableAsLeader`'s only precondition is
+that THIS PROCESS holds no HA role. A replacement node whose predecessor's
+data planes are still enrolled satisfies it identically. Measured at base
+through the real enable path with a backend whose last grant was another node:
+**gate unarmed, no gate file, no pending record, and `Previous{Holder:
+"cp-other"}` consumed** — while the SAME evidence through a resume arms with
+`lease resume after another holder`. Same node, same cluster, same evidence,
+opposite decision, and the evidence gone either way. Genesis now records its
+grant as pending before the acquire and takes the same decision from it
+(reason prefixed `HA genesis: `), armed durably before the leader role is
+visible; a gate that cannot be written refuses the enable and abandons the
+staged grant, which CHAOS-71's grant-ownership wall caught the first draft for
+failing to do. "Genesis starts unarmed" is PRESERVED where it was argued: a
+fresh backend reports no previous value, so a true greenfield genesis arms
+nothing and the reset runs exactly as before — three of the ten gates are
+negative controls that pass on the unfixed tree to pin that. Severity is MED
+today and HIGH on the release that serves the gate, because part D6b is
+explicit that this slice is state only; that is the argument for fixing it in
+the window where nothing depends on it. **Verified sound, not defects:** a
+promotion that fails after its acquire consumes the history and then disarms
+what it armed, which is safe only because the one node that could need that
+evidence cannot reach leadership again except through another promotion, and
+every promotion arms unconditionally (recorded as a reachability argument, not
+a mechanism — residual 3); `resolvePending` clearing the whole set rather than
+one lineage; and `internal/bandwidth`'s token bucket, which refills over
+`time.Now()` readings and reads as a clock-rollback defect but keeps its
+monotonic reading through `Sub`, with nothing on the path stripping it.
+**Open, carried forward:** genesis pointed at a FRESH lease backend still sees
+no evidence and arms nothing (nothing on this tree can see that; the remedy is
+to join rather than enable); the window between the grant and the arming is
+narrowed by the pending record, not removed, because the evidence exists only
+in the grant's own response; `undoArm`'s asymmetry deserves a wall test; and
+the gate's state still carries no RECENCY and is per-process, the register's
+standing gap (WK-5, CHAOS-59, 123, 124, 126 R4, 137 R3).
+
 **2026-12-23 — `CHAOS-151` CLAIMED (placeholder, commit one). Domain: the
 DURABILITY OF THE ONE BIT THAT DECIDES WHETHER CDR RUNS AT ALL — the write half
 of the runtime-enable sentinel, whose read half CHAOS-143 (#2343, open) is
@@ -639,6 +1229,45 @@ drain-before-post it credited for lock hygiene is the same statement that
 destroys an undelivered batch, and exporting `droppedSpans` to the scrape
 surface — OBS-2's remaining ask — would have published a counter that reads 0
 through a total outage.
+
+The 2026-12-07 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-07.md) —
+CHAOS-136 (THE DEGRADATION CAUSE THE SCANNER'S OWN HEALTH SURFACE COULD NOT
+SEE). `CHAOS-25` built the YARA per-match panic guard and recorded, correctly,
+that a contained panic "yields NO verdict about the content — the same
+epistemic state a timeout leaves". It gave its own state a counter and left the
+state it compared itself to without one. The engine has three ways to answer
+with something other than the rule's verdict — saturation, a contained panic, a
+timeout — and the timeout, the only CONTENT-driven one and so the only one a
+client can aim, had no counter anywhere, fired no alert even under the posture
+spelled `fail_open_with_alert`, and logged without the 30 s gate both its
+siblings hold, onto a sink documented to BLOCK its producer. The amplification
+was not one line per body: a timeout does not abort the scan, so the line
+repeats per STRING DEFINITION per body whenever the posture's verdict is the one
+that cannot short-circuit the rule's condition. Measured through
+`RuleSet.Match` with every match overrunning (10 regex strings, one body):
+`fail_closed`/`any of them` 1 line, **`fail_open_with_alert`/`any of them` 10**,
+`fail_closed`/`all of them` 10, `fail_open_with_alert`/`all of them` 1 — **0
+alerts in every row** — and linear on the amplifying diagonal (20 strings 20
+lines, 50 strings 50). So for ANY rule set one posture is the amplifying one,
+and for the `any of them` shape dominating the shipped `yara/sample_rules.yar`
+it is the AVAILABILITY posture. Shipped: a cumulative `yaraTimeouts` published
+as `yara_timeouts` on the scan-status map and as a GUI tile beside the
+match-panics tile whose tooltip already said "not a timeout"; a bounded
+`timeout` reason class on `yara_degraded`; and the line plus the dispatch behind
+ONE new gate — the only divergence from the saturation producer, because
+copying its per-match `go alerts.Fire` would have added a per-string goroutine
+storm to the very path whose per-string amplification is the defect, and the
+gate's 30 s is exactly the alert store's own `dedupTTL`, so it removes only
+dispatches dedup would have collapsed. Re-measured: 1 line in every row
+including 50 strings, 1 alert per episode, counter lossless at 1/10/10/1/20/50,
+posture verdicts unchanged. **Handed to the next round, recorded and NOT fixed:**
+`LoadDir`'s `yaraInflight.Store(0)` is unsynchronized with the abandoned
+workers still holding charges, so a reload landing between a charge and its
+release drives the gauge NEGATIVE and it STAYS there — measured `5` → `0` → **`-5`**
+through the real `LoadDir` — and `yaraSaturationCheck` compares `inflight <
+limit`, so a fail-closed cap is silently loosened by that many slots by an
+unrelated administrative action.
 
 The 2026-11-21/22 round is recorded in
 [the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-11-22.md) —

@@ -1639,6 +1639,10 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
               <div id="sec-yara-match-panics" style="font-weight:600;font-size:.85rem">0</div>
             </div>
             <div style="background:var(--surface2);border-radius:8px;padding:10px">
+              <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="A YARA regex match did not finish inside the per-string timeout. The verdict was decided by the configured on-timeout posture, not by the rule: with fail_closed that content was blocked without being shown to be bad, with fail_open_with_alert it was allowed without being shown to be good. Counts every overrun for the life of the process, so it stays readable after the episode — unlike 'YARA regex in flight', which is a live gauge. Rising means a specific rule's regex is too slow for the bodies being scanned: fix that rule, or raise the timeout. Unlike match panics, raising the timeout can help.">YARA rule timeouts</div>
+              <div id="sec-yara-timeouts" style="font-weight:600;font-size:.85rem">0</div>
+            </div>
+            <div style="background:var(--surface2);border-radius:8px;padding:10px">
               <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="In-flight capacity decisions that had to correct a NEGATIVE 'YARA in flight' gauge. This must stay at zero: the gauge is the only backstop on the in-flight cap, so a negative value is concurrency allowed past the cap you configured. Non-zero means something wrote the counter without owning a match — a bug to report, not a tuning knob. The decision itself already fails safe (the negative is read as zero).">YARA in-flight underflows</div>
               <div id="sec-yara-inflight-underflows" style="font-weight:600;font-size:.85rem">0</div>
             </div>
@@ -10064,6 +10068,7 @@ async function loadSecScanStatus() {
     setMetric('sec-clam-saturated', s.stat_clam_saturated, 1, 10);
     setMetric('sec-scan-inflight', s.scan_inflight, 4, 16);
     setMetric('sec-yara-match-panics', s.yara_match_panics, 1, 10);
+    setMetric('sec-yara-timeouts', s.yara_timeouts, 1, 10);
     // CHAOS-137: an invariant, not a capacity reading — the in-flight gauge is
     // the cap's only backstop, so any correction at all is critical, not a warning.
     setMetric('sec-yara-inflight-underflows', s.yara_inflight_underflows, 1, 1);

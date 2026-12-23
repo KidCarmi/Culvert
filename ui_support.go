@@ -31,6 +31,19 @@ var (
 	supportRetentionLastSweep atomic.Int64 // unix seconds of the last age-sweep pass (0 = never run)
 )
 
+// Upload-attempt anomaly counters (CHAOS-140). Both describe the TAC gateway or
+// the attempt against it rather than this node's own state, and both are
+// invariant violations rather than events: the right number is zero, and any
+// other number means a remote peer advertised a chunk size no gateway should
+// advertise, or an attempt faulted where no attempt should fault. Counted
+// rather than alerted — a support upload is an operator-initiated, non-urgent
+// delivery, and a panicked attempt already lands on the queue entry as its
+// LastError and reaches `deferred` at the retry cap with an audit record.
+var (
+	supportUploadChunkClamped  atomic.Int64 // :init chunk sizes corrected to supportupload.MaxChunkSize
+	supportUploadAttemptPanics atomic.Int64 // upload attempts that panicked and were contained per entry
+)
+
 // Support-bundle disk-safety bounds (roadmap cross-milestone invariant #4: every
 // new persisted state under <dataDir>/support carries preflight + retention). The
 // full crash-safe lifecycle FSM + age-based janitor is M4; these are the minimal
@@ -387,6 +400,24 @@ func supportWritePrometheus(w *strings.Builder) {
 	w.WriteString("# HELP culvert_support_bundle_retention_last_sweep_timestamp_seconds Unix time of the last age-retention sweep (0 = never run)\n")
 	w.WriteString("# TYPE culvert_support_bundle_retention_last_sweep_timestamp_seconds gauge\n")
 	fmt.Fprintf(w, "culvert_support_bundle_retention_last_sweep_timestamp_seconds %d\n", supportRetentionLastSweep.Load())
+	w.WriteString("# HELP culvert_support_upload_gateway_chunk_clamped_total Upload sessions whose gateway-advertised chunk size was corrected down to the client ceiling (should be 0)\n")
+	w.WriteString("# TYPE culvert_support_upload_gateway_chunk_clamped_total counter\n")
+	fmt.Fprintf(w, "culvert_support_upload_gateway_chunk_clamped_total %d\n", supportUploadChunkClamped.Load())
+	w.WriteString("# HELP culvert_support_upload_attempt_panics_total Upload attempts that panicked and were contained to the one queue entry (should be 0)\n")
+	w.WriteString("# TYPE culvert_support_upload_attempt_panics_total counter\n")
+	fmt.Fprintf(w, "culvert_support_upload_attempt_panics_total %d\n", supportUploadAttemptPanics.Load())
+	// CHAOS-128: an upload outcome the node could not write to disk. Both
+	// series exist because a zero `uploaded` count must not be read as
+	// "nothing was delivered": the gauge says an outcome is stranded in RAM
+	// right now (a restart re-sends that bundle), and the counter says it has
+	// happened at all, which is the signal that the support volume is refusing
+	// writes even if the hold later cleared.
+	w.WriteString("# HELP culvert_support_upload_commit_held_total Upload outcomes whose durable queue write failed, held in memory instead of committed (includes failed retries of an already-held outcome)\n")
+	w.WriteString("# TYPE culvert_support_upload_commit_held_total counter\n")
+	fmt.Fprintf(w, "culvert_support_upload_commit_held_total %d\n", supportUploadCommitHeldTotal.Load())
+	w.WriteString("# HELP culvert_support_upload_commit_held Upload outcomes currently waiting in memory for a durable write (0 = every recorded outcome is on disk)\n")
+	w.WriteString("# TYPE culvert_support_upload_commit_held gauge\n")
+	fmt.Fprintf(w, "culvert_support_upload_commit_held %d\n", uploadCommitsHeld())
 }
 
 // supportBundleIDRe pins the deterministic bundle-id shape so a path segment can

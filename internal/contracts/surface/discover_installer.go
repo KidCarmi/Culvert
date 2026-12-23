@@ -138,7 +138,7 @@ var standardEnv = set([]string{
 // osReleaseFields are the os-release(5) fields an installer that sources
 // /etc/os-release reads: host facts, not operator knobs.
 var osReleaseFields = set([]string{
-	"ID", "ID_LIKE", "NAME", "PRETTY_NAME", "VERSION", "VERSION_ID", "VERSION_CODENAME", "UBUNTU_CODENAME",
+	"ID", "ID_LIKE", "NAME", "PRETTY_NAME", "VERSION", "VERSION_ID", "VERSION_CODENAME", "UBUNTU_CODENAME", "DEBIAN_CODENAME",
 	"PLATFORM_ID", "VARIANT", "VARIANT_ID", "BUILD_ID", "IMAGE_ID", "IMAGE_VERSION", "CPE_NAME",
 })
 

@@ -338,9 +338,20 @@ func transferSealed(ctx context.Context, client uploadTransport, meta supportupl
 	if err != nil {
 		return nil, uploadID, err
 	}
-	buf := make([]byte, chunkSize)
+	// The gateway's advertised chunk size sizes OUR allocation, so it is bounded
+	// here, at the make, and the correction is counted: a remote peer must not be
+	// able to pick this appliance's heap footprint, and a peer that tries must not
+	// be able to do it silently. Right-sizing to a small bundle happens in the
+	// same call and is deliberately not counted (CHAOS-140).
+	bufLen, clamped := supportupload.BoundChunkSize(chunkSize, size)
+	if clamped {
+		supportUploadChunkClamped.Add(1)
+		logger.Printf("support: upload gateway advertised chunk_size %d bytes for bundle %q; clamped to %d",
+			chunkSize, sanitizeLog(meta.BundleID), supportupload.MaxChunkSize)
+	}
+	buf := make([]byte, bufLen)
 	for offset < size {
-		n := chunkSize
+		n := bufLen
 		if rem := size - offset; rem < n {
 			n = rem
 		}

@@ -15,6 +15,169 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   deployment even while files were being sanitized or blocked. It now reads the
   sanitized, blocked and error events from the request log (`GET /api/logs`,
   up to 200 per status), and a load that fails says so in the table.
+- **A support-evidence upload whose outcome could not be written to disk no
+  longer destroys the evidence or claims a delivery it cannot prove.** The
+  upload drain persisted the result of an attempt, logged a persist failure and
+  carried on to delete the sealed blob — the only copy of the bytes the
+  bundle's hash was computed over — and to write the `support.bundle.upload`
+  audit record. On a full, read-only or failing support volume that lost both
+  the evidence and the gateway's signed receipt (the appliance's only proof of
+  delivery) while the audit trail said the upload had succeeded; the next
+  attempt then opened the deleted blob, was misread as a transient network
+  failure, exhausted the retry budget, and left the queue entry `deferred` — so
+  the operator view and the audit trail asserted opposite outcomes for the same
+  bundle. The same lost write discarded the attempt counter and backoff, so the
+  bounded six-attempt ladder became a re-send every 30 s that could never reach
+  `deferred`. The persist is now authoritative: an outcome that did not reach
+  disk deletes nothing, audits nothing, and is held in memory — which also
+  stops the bundle being re-uploaded to the vendor on every tick while the
+  volume stays unwritable. It commits by itself as soon as a write succeeds,
+  with no operator action and no re-consent, and commits even while upload is
+  disabled (recording a transfer that already happened dials nothing). Two new
+  scrapeable series report the condition:
+  `culvert_support_upload_commit_held` (gauge) and
+  `culvert_support_upload_commit_held_total` (counter). If the process restarts
+  while an outcome is held the bundle is re-sent to obtain a receipt the
+  appliance can prove — see `docs/operator/secure-upload.md`.
+- **Re-running `scripts/install.sh` on Amazon Linux no longer uninstalls the
+  Docker Engine the first run installed.** On that family the install step is
+  `yum install -y docker` — the distro package is the engine Culvert runs on —
+  but the "Cleaning up old Docker installations" step ran `yum remove -y
+  docker` whenever that package was present, so every re-run removed the
+  working engine from under the running stack and relied on the install step
+  to put it back. That step also needs a fresh `api.github.com` lookup for the
+  Compose plugin, and a failed lookup (the unauthenticated limit is per source
+  IP) aborts the run under `set -e` after the engine was already removed. The
+  step no longer removes anything on Amazon Linux. New
+  `install_script_amzn_rerun_keeps_docker_test.go` drives the script's own
+  cleanup and install arms through a first run and a re-run; it fails before
+  the change and passes after. Verified against package-manager shims, not a
+  live Amazon Linux host. Same class as the RHEL/Fedora `containerd.io` fix
+  below.
+- **The TAC upload gateway no longer sizes this node's allocation, and a faulting
+  upload attempt no longer repeats forever (CHAOS-140).** The secure-upload client
+  treats the gateway as untrusted everywhere — https-only origin, SSRF guard on the
+  dial and on every redirect hop, a 64 KiB cap on every response body, the session
+  id path-escaped, the received offset advance-checked, the receipt hash
+  re-compared against the bytes sent. One field escaped that treatment and it was
+  the one that allocates: the `chunk_size` in the gateway's session-init response
+  reached a single buffer allocation with a floor at zero and no ceiling. A
+  12-byte bundle against an advertised 1 GiB allocated 1 GiB; an absurd value
+  raised a `makeslice` panic, and a value the host could not satisfy would have
+  been a fatal out-of-memory throw that no crash guard can recover — the whole
+  gateway, not just the upload. The operator-configured CDR chunk size was
+  already validated to 16–3072 KiB; this one now is too. The bound holds at the
+  allocation in both transfer paths: a value past a 64 MiB ceiling is clamped and
+  the correction is **counted**, and the buffer is never larger than the bundle.
+  Clamping rather than refusing keeps a misconfigured gateway from costing an
+  operator a delivery, because the size governs only this node's own reads.
+  Separately, a panic inside one upload attempt used to unwind before the queue
+  entry was saved, so the attempt was never charged: the entry stayed `queued`
+  with `attempts=0`, stayed due, and faulted again every 30 s for the life of the
+  process, never reaching the retry cap. A faulting attempt is now contained to
+  its own entry and charged like any transient failure — attempts, backoff, then
+  `deferred` with the cause recorded — and the crash record is still written. New
+  on `/metrics`: `culvert_support_upload_gateway_chunk_clamped_total` and
+  `culvert_support_upload_attempt_panics_total`, both of which should read zero.
+- **A YARA regex timeout is now counted, alerted and rate-limited like the
+  other two ways the scanner can decide without the rule (CHAOS-136).** The
+  engine has three ways to return a verdict it did not derive from the rule —
+  the in-flight cap, a contained match panic, and a per-string timeout — and
+  the first two were already counted on the scan-status surface as
+  `yara_saturation_skips` and `yara_match_panics`. The timeout, the only one
+  driven by the content being scanned rather than by capacity or by a bug, had
+  no cumulative counter at all: the sole signal was the `yara_inflight` gauge,
+  which is given back as soon as the runaway match returns, so an operator who
+  looked after the episode saw zero.
+  - A new `yara_timeouts` counter is published on `/api/security-scan/status`
+    and as a **YARA rule timeouts** tile on the Security panel. It is
+    cumulative for the life of the process and, like the other two counters, is
+    not reset by a rule reload.
+  - A timeout now fires the `yara_degraded` alert with the bounded reason class
+    `timeout`. Previously that alert had only the two saturation classes, so
+    `yara_on_timeout = fail_open_with_alert` let unscanned content through
+    without sending the alert its name promises, and the default `fail_closed`
+    blocked traffic just as silently.
+  - The timeout log line is now rate-limited to one per 30 s, on its own gate,
+    and carries the running total. A timeout does not abort the scan, so the
+    line previously repeated once per regex string per scanned body whenever
+    the posture's verdict could not short-circuit the rule's condition — 50
+    regex strings produced 50 synchronous lines per body on a log sink that
+    blocks its producer, adding latency to every proxied response precisely
+    while the engine was already degraded. The alert dispatch is rate-limited
+    too, on a *separate* gate that is armed only when an alert is actually
+    sent, so an operator who reacts to the counter by configuring a
+    `yara_degraded` webhook mid-episode receives the next timeout's alert
+    immediately rather than waiting out a window armed while nobody was
+    subscribed.
+  - Scan verdicts are unchanged: `fail_closed` still blocks and
+    `fail_open_with_alert` still allows.
+- **Audit entries lost at shutdown are now counted and reported (CHAOS-134).**
+  When a configured audit log cannot be opened at startup (a volume not yet
+  mounted, a wrong owner), the trail keeps the entries recorded in the meantime
+  and writes them as soon as the path becomes writable. If the proxy exited
+  before that happened, the shutdown hook discarded that backlog in silence:
+  up to 500 admin-action records were destroyed while the audit write-error
+  count on `/api/stats`, `/healthz` and `/metrics` stayed at 0 and nothing was
+  written to the log. The shutdown now charges every discarded entry to that
+  count — including the ones already evicted from the full backlog — and writes
+  one line naming how many were lost and which path they were waiting for,
+  while the log file is still open. A healthy shutdown is unchanged, and so is
+  the ordinary recovery, where the entries are written to the file rather than
+  lost. Note the entries are not recoverable; the gap is now visible, which it
+  previously was not. A node killed outright (`SIGKILL`, OOM) in that window
+  still runs no shutdown hook and so still reports nothing.
+- **Reading the parent-proxy pool's status no longer spends a tripped circuit
+  breaker's retry window (CHAOS-133).**
+  - `CircuitBreaker.Allow` performs the open→half-open transition that is the
+    breaker's only route back to service, and `Proxy.eligible` — which calls
+    it — was the predicate used by both the request path and the read-only
+    status surfaces `Pool.List` and `Pool.Effective`. Seven production call
+    sites read through those two, so one `/api/diagnose` poll, one support
+    bundle, one Upstream-panel refresh, one configuration export or one entry
+    save flipped every tripped parent in the pool from `open` to `half-open`
+    with no request behind it. Three of those call sites never read the
+    `circuit` field at all.
+  - Because half-open is left only by a charged request outcome — the periodic
+    health probe never touches the breaker, and a client abort is deliberately
+    not charged — the label then stuck: `circuit` could not report `open`
+    again until some request failed, so the field that exists to show the trip
+    converged to one value for the life of the process.
+  - `CircuitBreaker.Permits` now answers the same verdict with no state change
+    and the status surfaces use it, so `eligible`, `usable_count` and `OK` are
+    unchanged in every state while `circuit` reports what requests actually
+    did. The request path still performs the transition, and still owns the
+    backward-clock-step re-anchor (CHAOS-84), which a status poll must not
+    perform.
+  - New: `culvert_upstream_circuit_half_open_total` counts retry windows
+    opened on tripped parents, and a `circuit HALF-OPEN for <parent>` log line
+    is emitted once per window. The recovery attempt had been counted and
+    logged by nothing; the trip has been logged since CHAOS-11. A flat counter
+    beside `circuit="half-open"` means the breaker is parked rather than
+    probing.
+  - No change to routing, admission or any security decision: the half-open
+    state still admits every caller, which for this pool is the contained
+    direction because `Pool.Next` falls back to direct egress when no parent
+    is eligible.
+- **Enabling HA on a replacement node no longer discards the evidence that
+  another node led (CHAOS-146).** The fencing lease records every grant in a
+  history key, and a grant replaces that key in the same transaction that reads
+  it — so the evidence a new leader decides from is consumed by the very act of
+  taking the lease. A boot resume and a lease recovery therefore record the
+  grant durably before taking it, and a promotion arms the publication gate
+  before taking it. HA enable did neither, because "genesis starts unarmed" was
+  reasoned about a brand-new deployment — and enable's only precondition is
+  that this process holds no HA role, which a **replacement** node whose
+  predecessor's data planes are still enrolled satisfies just as well. Enabling
+  HA on such a node read the record saying the former leader had held the
+  lease, discarded it, and started with the publication gate unarmed and
+  nothing written down that a later attempt could recover. HA enable now
+  records its grant before taking it and takes the same decision from it that a
+  resume does, arming the gate — audited, and on disk before the node claims
+  the leader role — when the backend itself says another node led. A gate that
+  cannot be written refuses the enable and leaves a clean, retryable node. A
+  genuinely new deployment is unchanged: a fresh backend holds no previous
+  grant, so nothing arms.
 - **Turning CDR on now survives a power loss (CHAOS-151).** The admin toggle
   and the first-enrollment auto-enable record the decision in one empty file,
   `<dataDir>/cdr_enabled` — on a deployment enabled through the GUI that file is
@@ -1184,6 +1347,25 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **A source-address sweep can no longer grow the admin-plane rate-limiter
+  tables without limit between janitor passes.** The admin API limiter is
+  charged in the security middleware, ahead of the session check, and the
+  Basic-auth failure limiter by any caller that submits credentials — so each
+  holds one entry per distinct client address an UNAUTHENTICATED caller
+  presents, and an IPv6 source makes distinct addresses free. The only bound
+  was the 5-minute cleanup pass, which also scanned the whole table under the
+  mutex every mutating admin request takes. Measured in the package at
+  1 000 000 addresses: 125 MiB of reachable heap, a 205 ms sweep holding that
+  mutex, and 53 MiB still held afterwards (a Go map never returns its
+  buckets). Each limiter is now capped at 65 536 windows: expired windows are
+  dropped as new ones start, and at the cap the oldest window is evicted
+  rather than the new address refused — a full table must not lock
+  administrators out of the mutating API, and forgetting a count early gives a
+  flooder nothing, since every one of the addresses it needed to fill the
+  table already carries its own full allowance. The same flood now retains
+  11 MiB, the sweep is 4–8 ms, and the janitor returns the table's memory once
+  the flood has drained. Rate decisions below the cap are unchanged (pinned by
+  a differential test against the previous implementation).
 - **An `https://` URL on the threat feed was still delivered on an inspected
   host in the domain allowlist.** The exact-URL check ran only for plain HTTP,
   never for the requests decrypted inside an inspected tunnel. The feed's
@@ -2856,6 +3038,49 @@ with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
 
 ### Fixed
 
+- **`install.sh` on Debian/Ubuntu recovers when the Docker apt key download
+  failed on an earlier run.** `gpg --dearmor -o` creates its output file before
+  reading input, so a failed download of Docker's signing key (network blip,
+  proxy error) aborted the install and left a zero-byte
+  `/etc/apt/keyrings/docker.gpg`. Every re-run then treated the key as already
+  present, skipped the download and stopped at `apt-get update` with
+  `NO_PUBKEY` / "repository is not signed" until the file was deleted by hand.
+  The key is now dearmored into a temporary file and installed only when
+  complete, an empty leftover keyring is replaced, and a failed download ends
+  with a message naming the URL. A keyring that already holds a key is left
+  untouched.
+
+- **A stale open-attempt marker no longer destroys the healthy store that
+  replaces the one it accused, nor the real corruption evidence beside it
+  (`CHAOS-127`).** `storeguard` leaves a `.opening.<pid>-<ns>` breadcrumb
+  before handing a Badger store to `badger.Open`, so a start that dies inside
+  the open is detected by the next one, which quarantines the damaged
+  directory. `recoverBeforeOpen`'s fault branch already handled the case where
+  the accused store is simply *gone* — an operator reclaimed the space, or a
+  previous start quarantined it and died before clearing the breadcrumbs — and
+  cleared the marker, with the reason recorded in the source: keeping it "would
+  report a phantom recovery on every start". The poison branch in the same
+  `switch` had no such case. `ApplyQuarantine` reports an absent directory as a
+  SKIP, and a skip is exactly what makes the marker clearing conditional, so
+  the marker survived every open at which the directory was absent — for the
+  life of the data directory. The first open that found a directory there again
+  (Badger `MkdirAll`s a fresh one, and the admin history-store toggle re-opens
+  within seconds) then fired `TriggerPoisonMarker` against that **healthy**
+  replacement: it was renamed to `<dir>.corrupt.<T2>`, and because
+  `MaxQuarantinedCopies` is 1, `pruneQuarantines` deleted `<dir>.corrupt.<T1>`
+  — the genuine evidence from the original failure. Measured on the pre-fix
+  tree: the second open reported `quarantined=true`, the rebuilt store was
+  moved aside, and the original evidence survived = **false**. The affected
+  stores are the request-history store (`logstore`, a retained compliance
+  artifact) and the URL-category store (`catdb`, a full feed rebuild). A
+  resolved poison marker is now cleared the way the fault branch clears its
+  own, together with any fault marker recording the same resolved condition,
+  and a removal that fails is reported rather than swallowed — so the open
+  refuses to create a replacement it cannot protect, exactly as a failed
+  `clearFault` already did. Nothing changes for a marker whose store is still
+  present: that is a real incomplete open and is still quarantined before
+  Badger is allowed near it.
+
 - **A WebSocket upgrade to an origin that never answers no longer holds a
   proxy goroutine and two sockets indefinitely.** On the plain-HTTP WebSocket
   path the proxy dialled the origin, forwarded the upgrade request and waited
@@ -3070,6 +3295,27 @@ with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
   it, identifies a record. The journal gains three optional keys an older
   agent ignores. Operator steps:
   `docs/operator/release-management-agent.md`.
+
+- **An upstream mTLS client certificate that could not be loaded at startup is
+  now loaded automatically once it becomes loadable, without a restart.** When
+  the configured `proxy.client_cert_file` / `proxy.client_key_file` pair was
+  missing, unreadable or mismatched at boot (a secret volume not mounted yet, a
+  certificate the issuer had not written, wrong ownership), upstream
+  connections carried no client certificate for the life of the process.
+  Upstreams that require mutual TLS rejected the node, and the
+  `upstream_mtls_client_cert` Diagnostics row said to replace the files *and
+  restart*. Culvert now re-attempts the same two configured paths on the
+  deferred audit-log cadence (10 s doubling to a 2-minute cap, with jitter, no
+  attempt limit) and records a `system`-attributed
+  `upstream_mtls.client_cert.auto_load` audit entry when the pair loads. New
+  upstream connections then present the certificate as after a restart. It is
+  not a rotation: a certificate that loaded at startup is never re-read, so an
+  expired or replaced file on such a node still needs a restart, and the
+  installation refuses when a client certificate is already in place. It never
+  tries another path, and does nothing when no certificate is configured or
+  only one of the two files is (a configuration error). The TLS floor is never
+  lowered: with OCSP checking on it stays TLS 1.3 until the next restart. No
+  configuration, settings or version change.
 
 - **A GeoIP database that could not be opened at startup is now loaded
   automatically once it becomes readable, without a restart.** When the
