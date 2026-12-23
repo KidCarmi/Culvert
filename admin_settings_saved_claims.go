@@ -185,15 +185,15 @@ func stampAdminSettingClaims(s *AdminSettings, c adminSettingClaim) {
 
 // claims is what a POST /api/security body submitted: the rate limit when it
 // carried rateLimitRPM (nil means unchanged), and the IP filter when it set a
-// mode, added or removed an entry, or replaced the list ([] included). The
-// exemption list has no sentinel of its own (CLU-010's recorded exception), so
-// an exemption edit claims nothing.
+// mode ("" = off included), added or removed an entry, or replaced the list
+// ([] included). The exemption list has no sentinel of its own (CLU-010's
+// recorded exception), so an exemption edit claims nothing.
 func (b *securityUpdate) claims() adminSettingClaim {
 	var c adminSettingClaim
 	if b.RateLimitRPM != nil {
 		c |= claimRateLimit
 	}
-	if b.IPFilterMode != "" || b.IPAdd != "" || b.IPRemove != "" || b.IPList != nil {
+	if b.IPFilterMode != nil || b.IPAdd != "" || b.IPRemove != "" || b.IPList != nil {
 		c |= claimIPFilter
 	}
 	return c

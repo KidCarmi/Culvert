@@ -17,6 +17,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   published that empty list, removing the exemption from every data plane.
   They are now restored whatever the saved limit, so turning the limiter on
   later keeps those sources unthrottled.
+- **The IP filter can now be turned off from the admin panel.** Security → IP
+  filter → "Off" sends `ipFilterMode: ""` to `POST /api/security`, which read
+  it as "not sent": it answered 200, wrote an audit entry and a configuration
+  version, and the allow or block list stayed enforced. `""` now turns the
+  filter off, as the published schema and the GET response already say, and it
+  stays off after a restart even when `config.yaml` or a flag sets a mode. The
+  entries are kept. **API clients:** a body that sends `ipFilterMode: ""`
+  meaning "leave it alone" now turns the filter off; omit the field (or send
+  `null`) instead. With no mode selected, Apply on the page now asks for one
+  rather than sending "Off".
 - **The admin-panel IP allowlist can no longer lock out the admin who sets
   it, and a save that failed is no longer reported as saved (F11).**
   `POST /api/ui-allow-ips` accepted a list that left out the caller's own
@@ -35,7 +45,7 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   admin-settings doors, and the list stays enforced until restart. YAML
   `ui_allow_ips`, the `-ui-allow-ip` flag and a `trusted_proxy_cidrs` change
   are not checked against a caller. A cleared list
-  survives a restart, like every other saved setting (see the next entry); a
+  survives a restart, like every other saved setting (see below); a
   refused list changes nothing, now or at the next start.
 - **`POST /api/security` now applies the documented `ipList` full replace,
   and a refused request changes nothing.** The published field
