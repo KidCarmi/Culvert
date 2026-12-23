@@ -75,7 +75,7 @@ func publishRewriteRulesFromPeer(rules []RewriteRule) {
 
 // publishReloadedRewriteRules is publishRewriteRules for a SIGHUP reload of
 // config.yaml's rewrite rules: it publishes them only when the admin settings
-// do not own the rewrite set (AdminSettings.ownsRewriteRules, the start-up
+// do not own the rewrite set (ownsRewriteRules, the start-up
 // predicate), and reports whether it did. An owned set is what the next start
 // restores, so installing the YAML set over it in memory would be undone by a
 // restart, published to the fleet meanwhile, and made permanent by the next
@@ -120,7 +120,7 @@ func settingsFileOwnsRewrite(path string) (bool, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return false, fmt.Errorf("decode admin settings: %w", err)
 	}
-	return s.ownsRewriteRules() && validateRewriteStableIDs(s.RewriteRules) == nil, nil
+	return ownsRewriteRules(&s) && validateRewriteStableIDs(s.RewriteRules) == nil, nil
 }
 
 // installRewriteRulesDurable installs a whole target rule set durable-or-
