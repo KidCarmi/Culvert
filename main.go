@@ -2037,16 +2037,38 @@ func applyHotReloadDistributed(fc *FileConfig) (policyReloaded bool) {
 	hotReloadRateLimit(fc)
 	hotReloadIPFilterMode(fc)
 
-	// Rewrite rules — published under the settings writer domain (2D-C §25)
-	// so a reload cannot interleave with an interactive rewrite mutation's
-	// read→persist→publish critical section. YAML rules have no stable IDs;
-	// identities are minted at publication and become durable at the next
-	// ordinary settings save (the documented YAML-seed posture).
-	if len(fc.Rewrite) > 0 {
-		publishRewriteRules(fc.Rewrite)
+	// Rewrite rules (hotReloadRewriteRules).
+	hotReloadRewriteRules(fc)
+	return policyReloaded
+}
+
+// hotReloadRewriteRules reloads config.yaml's rewrite rules (a non-empty list
+// only, as before), published under the settings writer domain (2D-C §25) so
+// a reload cannot interleave with an interactive rewrite mutation's
+// read→persist→publish critical section. YAML rules have no stable IDs;
+// identities are minted at publication and become durable at the next
+// ordinary settings save (the documented YAML-seed posture).
+//
+// Skipped while the admin settings own the rewrite set (rewrite_rules_saved,
+// or a legacy non-empty rewrite_rules): the next start restores the saved set
+// over config.yaml, so the reload does not install the YAML set either, and
+// the reload's audit entry, version and publish, which record what the reload
+// did, name no rewrite change (publishReloadedRewriteRules).
+func hotReloadRewriteRules(fc *FileConfig) {
+	if len(fc.Rewrite) == 0 {
+		return
+	}
+	published, err := publishReloadedRewriteRules(fc.Rewrite)
+	switch {
+	case err != nil:
+		logger.Printf("Reload: rewrite %d rules in config.yaml NOT applied: cannot tell whether the admin settings own them (%q); the running rewrite rules are kept",
+			len(fc.Rewrite), sanitizeLog(err.Error()))
+	case !published:
+		logger.Printf("Reload: rewrite %d rules in config.yaml NOT applied: the rewrite rules were saved through the admin UI; edit them there (rewrite_rules_saved and rewrite_rules in admin_settings.json)",
+			len(fc.Rewrite))
+	default:
 		logger.Printf("Reload: rewrite %d rules", len(fc.Rewrite))
 	}
-	return policyReloaded
 }
 
 // hotReloadRateLimit reloads the rate limit. fc.Security.RateLimit is already

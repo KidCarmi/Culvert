@@ -531,7 +531,7 @@ func applyAdminSecurity(s *AdminSettings) {
 	// the count is recorded so LoadAdminSettings can persist the migrated
 	// identities immediately (a restart before the next save must not
 	// re-identify them — 2D-C §21).
-	if s.RewriteRulesSaved || len(s.RewriteRules) > 0 {
+	if s.ownsRewriteRules() {
 		rewriteSettingsOwnedAtLoad = true
 		// The settings restore is a TRUST BOUNDARY like every other door
 		// (2D-C recovery correction §1–§2): a hand-edited/corrupt file must
@@ -553,6 +553,15 @@ func applyAdminSecurity(s *AdminSettings) {
 	// Identity ledger for YAML-seeded rules (2D-C final §7): captured here,
 	// consumed by finalizeRewriteSeedIdentities at the end of the load.
 	rewriteSeedLedgerAtLoad = s.RewriteSeedIdentities
+}
+
+// ownsRewriteRules reports whether this settings file owns the rewrite rule
+// set: the saved-authoritative sentinel, or a legacy sentinel-less file with a
+// non-empty list (the historical len>0 gate). Start-up restores an owned set
+// over the YAML seed (applyAdminSecurity), and a SIGHUP reload leaves an owned
+// set in place (publishReloadedRewriteRules), so reload and restart agree.
+func (s *AdminSettings) ownsRewriteRules() bool {
+	return s.RewriteRulesSaved || len(s.RewriteRules) > 0
 }
 
 // applyAdminIPFilter restores the IP filter. Saved-authoritative (RC3): the

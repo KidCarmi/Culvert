@@ -9,6 +9,25 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A SIGHUP reload no longer replaces header rewrite rules saved through the
+  admin UI.** Once `admin_settings.json` owns the rewrite rules
+  (`rewrite_rules_saved`, or a non-empty `rewrite_rules` written by an older
+  build), start-up restores that list over the `rewrite:` section of
+  `config.yaml`. The reload installed the `config.yaml` rules anyway: it
+  dropped the admin's rules (an HSTS header, a stripped header) on the control
+  plane, published the YAML set to every data plane, and the next unrelated
+  admin save then recorded the YAML set as the saved list, so the admin's
+  rules were lost for good. The reload now applies the same ownership rule as
+  start-up (any admin save made while rewrite rules are live records them, so
+  after one the `rewrite:` section only seeds a fresh install), read from
+  `admin_settings.json` while holding the settings lock, so a rewrite save in
+  progress is seen. It keeps the admin-owned rules and logs `Reload: rewrite N
+  rules in config.yaml NOT applied: the rewrite rules were saved through the
+  admin UI`. Its audit entry, configuration version and publish then name no
+  rewrite change. If `admin_settings.json` exists but cannot be read or
+  decoded, the reload keeps the running rules and logs why. A node whose
+  settings do not own the rewrite rules, or with no `admin_settings.json`,
+  reloads them from `config.yaml` as before.
 - **Rate-limit exemptions added while rate limiting is off now survive a
   restart.** `admin_settings.json` always saved them, but they were restored
   only when the saved rate limit was above 0. An exemption added with the
