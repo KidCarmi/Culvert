@@ -1,11 +1,15 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { bundleInventory } from "./vite-bundle-inventory";
 
 // FE-1A production contract (docs/design/FRONTEND-MIGRATION-PLAN.md §1, §7 of
 // the FE-1A directive): deterministic output, no sourcemaps, manifest at
 // dist/manifest.json, hashed assets, no timestamps / machine paths / git SHAs.
 export default defineConfig({
-  plugins: [react()],
+  // bundleInventory only observes the finished build: it writes
+  // bundle-inventory.json (what the chunks actually contain, with license
+  // texts) beside dist and changes no emitted byte.
+  plugins: [react(), bundleInventory()],
   build: {
     outDir: "dist",
     emptyOutDir: true,

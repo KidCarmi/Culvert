@@ -9,8 +9,15 @@
 //     declaration is stale (ScanEgress, CheckEgress);
 //   - every supplier, exception and finding record is complete, and no
 //     exception is expired or open-ended (Validate);
-//   - a built binary links only declared modules, and a notices file covers
-//     every one of them (CheckBinary, VerifyNotices);
+//   - the built admin UI contains only declared npm packages whose license
+//     texts read as declared, per the inventory the frontend build writes
+//     from its module graph, and that inventory describes exactly the bundle
+//     that is embedded (CheckBundle);
+//   - every file a product binary embeds has a record of its origin and of
+//     the third-party material inside it (ScanEmbeds, CheckAssets);
+//   - a built binary links only declared modules and embeds only declared
+//     components, and a notices file covers every one of them (CheckBinary,
+//     ResolveEmbedded, VerifyNotices);
 //   - a profile is refused until every supplier use it covers (one component,
 //     one channel, one mode) is approved or has a verified not-applicable
 //     determination (ReleaseBlockers); a right to one use never carries to

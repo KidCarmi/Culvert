@@ -11,6 +11,8 @@
 #   C. unexpected committed file under dist/                 -> gate FAILS
 #   D. committed dist asset deleted, then rebuilt            -> gate FAILS
 #   E. clean canonical regeneration                          -> gate PASSES
+#   F. a package removed from the committed bundle inventory -> gate FAILS
+#   G. bundle inventory committed-deleted, then rebuilt      -> gate FAILS
 #
 # Requires the real workspace to have node_modules installed (run after
 # `npm ci`); dependency trees are hardlink-copied into the synthetic repo so
@@ -56,7 +58,7 @@ reset_base() {
   (
     cd "$REPO"
     git reset -q --hard base
-    git clean -qfd -- frontend/dist frontend/src/api
+    git clean -qfd -- frontend/dist frontend/src/api frontend/bundle-inventory.json
   )
 }
 
@@ -112,4 +114,27 @@ rebuild
 expect_pass E-types gate types
 expect_pass E-dist gate dist
 
-echo "drift-harness: all cases behaved correctly (A–D fail, E passes)"
+reset_base
+
+# F. the committed third-party inventory no longer lists a package the build
+#    puts into the bundle (a hand edit); the rebuild writes the true one back
+node -e '
+  const fs = require("node:fs");
+  const p = process.argv[1];
+  const inv = JSON.parse(fs.readFileSync(p, "utf8"));
+  if (inv.packages.length === 0) throw new Error("inventory lists no package");
+  inv.packages.pop();
+  fs.writeFileSync(p, JSON.stringify(inv, null, 2) + "\n");
+' "$FE/bundle-inventory.json"
+(cd "$REPO" && git commit -qam "tamper F")
+rebuild
+expect_fail F gate dist
+reset_base
+
+# G. committed deletion of the inventory; rebuild recreates it UNTRACKED
+(cd "$REPO" && git rm -q frontend/bundle-inventory.json && git commit -qm "tamper G")
+rebuild
+expect_fail G gate dist
+reset_base
+
+echo "drift-harness: all cases behaved correctly (A–D, F, G fail, E passes)"

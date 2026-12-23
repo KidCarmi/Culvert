@@ -46,6 +46,9 @@ func DashboardCounts(r *Registry) string {
 	fmt.Fprintf(&b, "| Suppliers recorded | %d | |\n", len(r.Suppliers.Suppliers))
 	fmt.Fprintf(&b, "| Go modules declared | %d | |\n", len(r.Modules.Modules))
 	fmt.Fprintf(&b, "| Hosts declared | %d | |\n", len(r.Egress.Hosts))
+	fmt.Fprintf(&b, "| npm packages declared (admin UI bundle) | %d | |\n", len(r.Frontend.Packages))
+	fmt.Fprintf(&b, "| Embedded files recorded | %d | |\n", len(r.Assets.Assets))
+	fmt.Fprintf(&b, "| Embedded-file open items | %d | see `compliancecheck verify` |\n", len(OpenItems(r)))
 	b.WriteString("\n| Profile | Mechanical verdict | Undecided uses | Uses covered |\n|---|---|---|---|\n")
 	for i := range r.Policy.Profiles {
 		pr := &r.Policy.Profiles[i]

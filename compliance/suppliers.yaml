@@ -155,9 +155,17 @@ suppliers:
       - >-
         static/chart.umd.js keeps its MIT banner; frontend/dist/assets/index-*.js carries
         no license text
+      - >-
+        frontend/bundle-inventory.json (what the built chunks contain, with license
+        texts), compliance/frontend-packages.yaml and compliance/shipped-assets.yaml
+        (reviewed declarations), checked by internal/compliance
     reviewed: '2026-12-23'
     owner: engineering
-    note: The minified React bundle strips the license comments (finding F-002).
+    note: >-
+      The minified React bundle strips the license comments (finding F-002). The texts
+      are now collected from the build and written into the proxy binary's notices; the
+      uses below stay `baseline` with conditions_met false until an artifact built from
+      that change is verified to ship them.
     uses:
       - component: npm packages bundled into the admin UI
         channel: binary

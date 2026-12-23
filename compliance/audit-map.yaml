@@ -103,14 +103,17 @@ originals:
   - ref: R08
     priority: P0
     title: Delivery of dependency licences and notices
-    findings: [F-001, F-002, F-026]
+    findings: [F-001, F-002, F-026, F-043]
     assessment: agreed-extended
     note: >-
       Confirmed: no artifact carried notices. Extended to the minified UI
       bundle (F-002). One sub-point is cleared: the SAML fork keeps its
       upstream licence and attribution (F-026). The notices now ship in the
       image and with releases; the audit's request that they be reachable
-      offline is met for the image (/app/licenses).
+      offline is met for the image (/app/licenses). The same notices now take
+      the admin UI bundle's packages from the build's own module graph rather
+      than the lockfile, and cover the icons the legacy page reproduces
+      (F-043).
   - ref: R09
     priority: P1
     title: DB-IP Lite and geographic attribution

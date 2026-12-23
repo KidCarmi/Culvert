@@ -100,3 +100,70 @@ func TestTree_ScanSeesKnownEndpoints(t *testing.T) {
 		}
 	}
 }
+
+func treeInventory(t *testing.T) *BundleInventory {
+	t.Helper()
+	inv, err := ReadBundleInventory(os.DirFS(repoRoot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inv
+}
+
+// The admin UI the proxy embeds is held to the build's own inventory of it:
+// the inventory describes exactly the committed bundle, and every npm package
+// in it is declared, allowed and carries a license text that reads as its
+// declaration.
+func TestTree_FrontendBundleIsDeclared(t *testing.T) {
+	problems, err := CheckBundle(loadTree(t), treeInventory(t), os.DirFS(repoRoot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failOn(t, "admin UI bundle declarations", problems)
+}
+
+// The inventory must actually see the bundle. If the build plugin went blind
+// (a bundler upgrade that stops reporting modules), the declarations would
+// all read as stale at once, which looks like a cleanup; these are the
+// packages and the bundler-injected helpers the bundle is known to contain.
+func TestTree_BundleInventorySeesKnownPackages(t *testing.T) {
+	inv := treeInventory(t)
+	seen := map[string]*BundlePackage{}
+	for i := range inv.Packages {
+		seen[inv.Packages[i].Name] = &inv.Packages[i]
+	}
+	for _, name := range []string{"react", "react-dom"} {
+		if seen[name] == nil || seen[name].Bytes == 0 {
+			t.Errorf("the bundle inventory no longer sees %s; if the UI stopped using it, drop it from this list", name)
+		}
+	}
+	if v := seen["vite"]; v == nil || len(v.Virtual) == 0 {
+		t.Error("the bundle inventory no longer attributes the build tool's injected helpers; they are code in the shipped chunk that no dependency list names")
+	}
+	if inv.AppModules == 0 || len(inv.Files) == 0 {
+		t.Error("the bundle inventory records no first-party module or no file: it is not reading the build")
+	}
+}
+
+func TestTree_EmbeddedFilesAreRecorded(t *testing.T) {
+	problems, err := CheckAssets(loadTree(t), os.DirFS(repoRoot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failOn(t, "embedded file records", problems)
+}
+
+// The embed scan must see the directives this register exists for.
+func TestTree_EmbedScanSeesKnownDirectives(t *testing.T) {
+	r := loadTree(t)
+	embeds, err := ScanEmbeds(&r.Policy, os.DirFS(repoRoot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shipped := shippedFiles(r, embeds)
+	for _, f := range []string{"static/index.html", "static/chart.umd.js", BundleDistDir + "/index.html", "trusted_root.json"} {
+		if _, ok := shipped[f]; !ok {
+			t.Errorf("the embed scan no longer sees %s; if the product stopped embedding it, drop it from this list and from %s", f, AssetsFile)
+		}
+	}
+}

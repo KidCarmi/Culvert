@@ -116,6 +116,11 @@ type BinaryInfo struct {
 	// reports vcs.modified: the build tree had uncommitted changes.
 	Revision string
 	Dirty    bool
+	// Embedded is the third-party material the binary carries outside its
+	// Go modules (the admin UI bundle's npm packages, components of embedded
+	// files). The linker does not record it, so ReadBinary leaves it empty;
+	// ResolveEmbedded fills it from the tree the binary was built from.
+	Embedded []EmbeddedComponent
 }
 
 // ReadBinary reads the module list the Go linker embedded in the binary at
@@ -171,6 +176,16 @@ func CheckBinary(r *Registry, bi *BinaryInfo) []string {
 			p.addf("the binary links %s %s under %s, which the policy classes as %s", d.Path, d.Version, m.License, s)
 		}
 	}
+	for i := range bi.Embedded {
+		e := &bi.Embedded[i]
+		if e.License == "" {
+			p.addf("the binary embeds %s %s, which the registry does not declare", e.Title, e.Version)
+			continue
+		}
+		if s := r.Policy.licenseStanding(e.License); s != "allowed" && s != "conditional" {
+			p.addf("the binary embeds %s %s under %s, which the policy classes as %s", e.Title, e.Version, e.License, s)
+		}
+	}
 	return p
 }
 
@@ -205,7 +220,10 @@ const noticesPreamble = `THIRD-PARTY SOFTWARE NOTICES
 This file lists the third-party software linked into the %s binary and
 reproduces the license and notice texts their licenses require to accompany
 it. It is generated from the binary's own build record by
-"compliancecheck notices"; do not edit it.
+"compliancecheck notices"; do not edit it. Software the binary embeds rather
+than links (the admin UI's JavaScript packages and vendored files) is listed
+after the Go modules, from the build's own record of what the embedded files
+contain.
 
 `
 
@@ -223,23 +241,32 @@ func (w *noticeWriter) emit(header, license, note, dir string) error {
 	if len(files) == 0 {
 		return fmt.Errorf("%s: no license file in %s", header, dir)
 	}
-	fmt.Fprintf(&w.b, "%s\nLicense: %s\n", header, license)
-	if note != "" {
-		fmt.Fprintf(&w.b, "Note: %s\n", note)
-	}
-	classified := false
+	texts := make([]LicenseText, 0, len(files))
 	for _, f := range files {
 		text, err := os.ReadFile(f) // #nosec G304 -- a license file inside a module directory the build already read
 		if err != nil {
 			return fmt.Errorf("%s: %w", header, err)
 		}
-		if got := ClassifyLicense(string(text)); got != "UNKNOWN" && strings.Contains(license, got) {
-			classified = true
-		}
-		fmt.Fprintf(&w.b, "\n---- %s\n\n%s\n", filepath.Base(f), strings.TrimRight(string(text), "\n"))
+		texts = append(texts, LicenseText{Name: filepath.Base(f), Text: string(text)})
 	}
-	if !classified {
-		return fmt.Errorf("%s: no license file in %s reads as the declared license %s", header, dir, license)
+	return w.emitTexts(header, license, note, "in "+dir, texts)
+}
+
+// emitTexts appends one component from license texts already read. It fails
+// when there is none, or none that reads as the declared license.
+func (w *noticeWriter) emitTexts(header, license, note, where string, texts []LicenseText) error {
+	if len(texts) == 0 {
+		return fmt.Errorf("%s: no license text %s", header, where)
+	}
+	if !textsReadAs(texts, license) {
+		return fmt.Errorf("%s: no license file %s reads as the declared license %s", header, where, license)
+	}
+	fmt.Fprintf(&w.b, "%s\nLicense: %s\n", header, license)
+	if note != "" {
+		fmt.Fprintf(&w.b, "Note: %s\n", note)
+	}
+	for _, f := range texts {
+		fmt.Fprintf(&w.b, "\n---- %s\n\n%s\n", f.Name, strings.TrimRight(f.Text, "\n"))
 	}
 	w.b.WriteString("\n")
 	return nil
@@ -274,6 +301,12 @@ func GenerateNotices(r *Registry, bi *BinaryInfo, name, modCache, goRoot, repoRo
 			note = "modified by the Culvert project; " + m.Note
 		}
 		if err := w.emit(noticeHeader(d.Path, d.Version), m.License, note, dir); err != nil {
+			return "", err
+		}
+	}
+	for i := range bi.Embedded {
+		e := &bi.Embedded[i]
+		if err := w.emitTexts(noticeHeader(e.Title, e.Version), e.License, e.Note, "was recorded for it", e.Texts); err != nil {
 			return "", err
 		}
 	}
@@ -360,6 +393,10 @@ func VerifyNotices(r *Registry, notices string, bi *BinaryInfo) []string {
 			continue
 		}
 		check(what, noticeHeader(d.Path, d.Version), license)
+	}
+	for i := range bi.Embedded {
+		e := &bi.Embedded[i]
+		check(e.Title+" "+e.Version+", which the binary embeds", noticeHeader(e.Title, e.Version), e.License)
 	}
 	return p
 }
