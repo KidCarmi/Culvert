@@ -19,6 +19,12 @@ package main
 //	                                  only the latest write's value)
 //	handler-above-writer → applies   (rows written below admin: the handler
 //	                                  demands admin, refusing the declared writer)
+//	ephemeral-restart   → restarts   (the default deployment's restart finds
+//	                                  none of the accepted state: #2291)
+//	state-outside-backup → restarts  (rows with an operator-chosen state file:
+//	                                  the owner persists outside the data
+//	                                  dir's backup artifacts; the restart
+//	                                  keeps it, only the artifact check fails)
 //
 // The faults sit at the test side (mgmtFault.around and the session's taps):
 // no production file carries a hook, and this file is compiled by `go test`
@@ -26,7 +32,10 @@ package main
 // suite and therefore in the -race lane. Each case is a permanent regression
 // of an ASTRA review finding against the harness.
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // mgmtSelfTestCase is one injected defect and the phases it must fail.
 type mgmtSelfTestCase struct {
@@ -43,6 +52,7 @@ func mgmtSelfTestCases(b *binding) []mgmtSelfTestCase {
 		{mgmtFaultAuditOnRefusal, []string{mgmtPhaseRBAC, mgmtPhaseInvalid}},
 		{mgmtFaultSkipHandlerRBAC, []string{mgmtPhaseRBAC}},
 		{mgmtFaultDestructiveRefusal, []string{mgmtPhaseRBAC, mgmtPhaseInvalid}},
+		{mgmtFaultEphemeralRestart, []string{mgmtPhaseRestarts}},
 	}
 	if b.Write == mgmtWriteAdds {
 		// Persisting only the latest value is correct for a replacing write.
@@ -51,6 +61,9 @@ func mgmtSelfTestCases(b *binding) []mgmtSelfTestCase {
 	if b.Writer != RoleAdmin {
 		// Requiring admin is the declared contract of an admin-written row.
 		cases = append(cases, mgmtSelfTestCase{mgmtFaultHandlerAboveWriter, []string{mgmtPhaseApplies}})
+	}
+	if b.Engine.Relocate != nil {
+		cases = append(cases, mgmtSelfTestCase{mgmtFaultStateOutsideBackup, []string{mgmtPhaseRestarts}})
 	}
 	if b.Engine.Synced {
 		cases = append(cases,
@@ -95,5 +108,38 @@ func TestManagementSurfaceHarness_SelfTest(t *testing.T) {
 	}
 	if synced == 0 {
 		t.Fatal("no cluster-synced row is bound: the publish faults (and the data-plane convergence proof) would never run")
+	}
+}
+
+// TestManagementSurfaceHarness_DefaultDeploymentPremise pins the deployment
+// the restarts phase boots (mgmtDefaultDeployment) to the shipped one: the
+// image CMD and every supervised culvert service of docker-compose.yml pass
+// no -config, so the process starts from an empty FileConfig and the data dir
+// is its only durable state. If a shipped deployment starts passing a config
+// file, the phase must boot from that file instead; this test says so rather
+// than letting the harness prove a deployment nobody runs.
+func TestManagementSurfaceHarness_DefaultDeploymentPremise(t *testing.T) {
+	_, cmd := dockerfileArgv(t)
+	argvs := map[string][]string{"Dockerfile CMD": cmd}
+	compose := 0
+	for _, svc := range parseComposeFile(t, "docker-compose.yml") {
+		if !svc.runsCulvert() || !svc.supervised() {
+			continue
+		}
+		if argv, ok := svc.tokens("command"); ok {
+			argvs[svc.id()] = argv
+			compose++
+		}
+	}
+	if len(cmd) == 0 || compose == 0 {
+		t.Fatalf("found no shipped argv to check (image CMD %q, %d compose services): the premise would be vacuous", cmd, compose)
+	}
+	for where, argv := range argvs {
+		for _, a := range argv {
+			name := strings.TrimLeft(strings.SplitN(a, "=", 2)[0], "-")
+			if strings.HasPrefix(a, "-") && name == "config" {
+				t.Errorf("%s passes %q: the shipped deployment now loads a config file, so mgmtDefaultDeployment (an empty FileConfig) no longer describes it", where, a)
+			}
+		}
 	}
 }
