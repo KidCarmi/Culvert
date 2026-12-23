@@ -14,6 +14,8 @@ claims that Culvert is compliant with any licence or regulation.
 | `egress.yaml` | Every host a shipped file names, who contacts it, and how to turn it off |
 | `exceptions.yaml` | Bounded, exact-target suspensions of a fast check |
 | `findings.yaml` | The canonical finding register |
+| `packages/container.txt` | Operating-system packages of the container image |
+| `notices/DATA-ATTRIBUTION.txt` | Attribution for bundled third-party data; shipped in the image |
 | `DASHBOARD.md` | Campaign status, release readiness and the owner decision register |
 
 ## What runs where
@@ -26,9 +28,12 @@ claims that Culvert is compliant with any licence or regulation.
 | 3. Release | A distribution profile is refused while a supplier's right is not established; the artifact digest is the released one | `compliancecheck release -profile <id> -artifact file=sha256` |
 | 4. Distribution | An image's or appliance guest's package inventory matches the declared one | `compliancecheck packages -declared <file> -actual <file>` |
 
-Levels 2 to 4 are commands, not yet workflow steps: wiring them into the deep
-and release workflows, and committing a package inventory, is tracked in
-`DASHBOARD.md`. A passing level 1 says nothing about an artifact.
+The container image is checked at the artifact level in the Deep PR Gate:
+`.github/scripts/image-compliance.sh` reads the image that run built and
+refuses it unless it carries the notices of the binaries inside it and only
+the packages `packages/container.txt` declares. The other level 2 to 4
+commands are not yet workflow steps (see `DASHBOARD.md`). A passing level 1
+says nothing about an artifact.
 
 ## When the gate fails your change
 
@@ -75,5 +80,4 @@ and release workflows, and committing a package inventory, is tracked in
   linked set comes from the binary (`compliancecheck binary`).
 - `ClassifyLicense` recognises the licence texts in this project's dependency
   graph. Anything else is `UNKNOWN`, which the policy denies.
-- Operating-system packages in the container image and the appliance guest
-  have no committed inventory yet.
+- The appliance guest has no committed package inventory (it is not on main).
