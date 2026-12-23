@@ -783,7 +783,7 @@ func setInsecureFlag(s *startupState) {
 func runEnrollmentMode(s *startupState) {
 	// ── Enrollment mode — enroll then continue as DP ────────────────────
 	if *s.enrollURL != "" {
-		ec, err := runEnrollment(*s.enrollURL)
+		ec, err := enrollAtBoot(*s.enrollURL)
 		if err != nil {
 			log.Fatalf("Enrollment failed: %v", err)
 		}
