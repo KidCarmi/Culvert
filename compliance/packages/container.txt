@@ -1,0 +1,27 @@
+# Declared operating-system package inventory of the proxy container image
+# (Alpine 3.24 runtime stage of the Dockerfile): package name, then its licence
+# as Alpine records it. Read from the built image on 2026-12-23
+# (`apk info --license`). .github/scripts/image-compliance.sh compares the
+# names against /lib/apk/db/installed of the image the Deep PR Gate builds:
+# a package that appears or disappears fails until this list says so.
+#
+# The GPL-2.0 entries are conveyed in binary form with the image; their source
+# obligation is recorded on SUP-ALPINE in suppliers.yaml (finding F-006).
+alpine-baselayout	GPL-2.0-only
+alpine-baselayout-data	GPL-2.0-only
+alpine-keys	MIT
+alpine-release	MIT
+apk-tools	GPL-2.0-only
+busybox	GPL-2.0-only
+busybox-binsh	GPL-2.0-only
+ca-certificates	MPL-2.0 AND MIT
+ca-certificates-bundle	MPL-2.0 AND MIT
+libapk	GPL-2.0-only
+libcrypto3	Apache-2.0
+libssl3	Apache-2.0
+musl	MIT
+musl-utils	MIT AND BSD-2-Clause AND GPL-2.0-or-later
+scanelf	GPL-2.0-only
+ssl_client	GPL-2.0-only
+tzdata	Public-Domain
+zlib	Zlib

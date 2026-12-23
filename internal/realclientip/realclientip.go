@@ -84,6 +84,25 @@ func peerHost(remoteAddr string) string {
 	return remoteAddr
 }
 
+// parseHop parses one X-Forwarded-For hop. Besides a bare IP it accepts the
+// "ip:port", "[ipv6]:port" and "[ipv6]" forms some trusted proxies append
+// (Azure Application Gateway writes "ip:port"). Rejecting those as malformed
+// would skip the one hop the trusted proxy vouches for and resolve to the
+// client-written hop to its left. Returns nil for anything else.
+func parseHop(s string) net.IP {
+	s = strings.TrimSpace(s)
+	if ip := net.ParseIP(s); ip != nil {
+		return ip
+	}
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		return net.ParseIP(h)
+	}
+	if len(s) > 2 && s[0] == '[' && s[len(s)-1] == ']' {
+		return net.ParseIP(s[1 : len(s)-1])
+	}
+	return nil
+}
+
 // ClientIP returns the effective client IP for an admin-UI per-IP decision.
 // It returns the direct peer unless that peer is a configured trusted proxy,
 // in which case it returns the rightmost X-Forwarded-For hop that is not
@@ -122,7 +141,7 @@ func (r *Resolver) ClientIP(req *http.Request) string {
 	// the client that handed off to our innermost trusted proxy.
 	parts := strings.Split(xff, ",")
 	for i := len(parts) - 1; i >= 0; i-- {
-		ip := net.ParseIP(strings.TrimSpace(parts[i]))
+		ip := parseHop(parts[i])
 		if ip == nil {
 			continue // malformed hop — skip, don't trust it as a client
 		}

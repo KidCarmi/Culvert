@@ -211,6 +211,24 @@ func markActiveTACKey(keys []tacTrustKey) {
 		envTACActiveKeyID, sanitizeLog(wantID))
 }
 
+// unresolvedTACActiveKeyID returns the CULVERT_TAC_ACTIVE_KEY_ID value when it is
+// set but names none of the resolved keys — the one fail-closed state in which
+// the Support panel lists trusted keys yet encrypt-to-TAC is unavailable. It
+// returns "" when no key resolved (the "no key" message already explains that)
+// or when a key is active. Read-only: it reports the decision markActiveTACKey
+// already made and changes nothing about it.
+func unresolvedTACActiveKeyID(keys []tacTrustKey) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	for i := range keys {
+		if keys[i].Active {
+			return ""
+		}
+	}
+	return strings.TrimSpace(os.Getenv(envTACActiveKeyID))
+}
+
 // activeTACTrustKey resolves the current sealing target and its validated X25519
 // public key. Returns errNoTACTrustKey when no key is trusted or the configured
 // active id names none — the caller (PR-5) must then queue/offline-export rather
@@ -260,6 +278,22 @@ func tacTrustConfigured() bool {
 	return err == nil
 }
 
+// tacTrustUnavailableMessage is the upload-consent refusal text when no key is
+// active. It keeps the original "no key" wording, and when keys ARE trusted but
+// CULVERT_TAC_ACTIVE_KEY_ID names none of them it says so instead: the Support
+// panel lists those keys, so "no key configured" would contradict what the
+// operator sees.
+func tacTrustUnavailableMessage() string {
+	keys, err := resolveTACTrustKeys()
+	if err == nil {
+		if want := unresolvedTACActiveKeyID(keys); want != "" {
+			return fmt.Sprintf("%s=%q names none of the trusted TAC keys — encrypt-to-TAC unavailable; set it to a key id listed under Support → TAC trust keys, or unset it to use the first key",
+				envTACActiveKeyID, sanitizeLog(want))
+		}
+	}
+	return "no TAC recipient trust key configured — encrypt-to-TAC unavailable"
+}
+
 // ── admin API (read-only; config is env-only, GUI-parity deferral) ─────────────
 
 // apiSupportTACTrust surfaces the resolved TAC recipient trust set (GET, viewer).
@@ -294,11 +328,18 @@ func apiSupportTACTrust(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	jsonOK(w, map[string]any{
+	resp := map[string]any{
 		"configured": len(keys) > 0 && activeID != "",
 		"active_key": activeID,
 		"keys":       keys,
 		"max":        maxTACTrustKeys,
 		"alg":        tacAlgX25519,
-	})
+	}
+	// Keys are trusted but the configured active id names none of them, so every
+	// upload is refused. Say which value did not match, so the operator does not
+	// have to find the startup log line (Product Experience).
+	if want := unresolvedTACActiveKeyID(keys); want != "" {
+		resp["active_key_unresolved"] = want
+	}
+	jsonOK(w, resp)
 }

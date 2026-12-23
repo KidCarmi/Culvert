@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -56,6 +57,13 @@ type OperatorContract struct {
 	// the switch is clear, when the contract carries no such row. Unexported
 	// for the same reason as above.
 	killSwitchViewerRow *OperatorContractCheck
+
+	// stateBackupViewerRow is the state_file_outside_backup row's below-admin
+	// rendering, built from the SAME read as the admin row in Checks
+	// (appendStateFileOutsideBackupRow): it omits the admin roster file.
+	// Ok when nothing but that file is outside, and the row is then dropped
+	// below admin. Unexported for the same reason as above.
+	stateBackupViewerRow *OperatorContractCheck
 }
 
 // OperatorContractCheck is one row in the diagnostics report.
@@ -186,6 +194,7 @@ func buildOperatorContract() OperatorContract {
 		checkClusterPosture(),
 		checkDPLastGoodConfigSnapshot(),
 		checkConfigSnapshotApply(),
+		checkDPConfigFence(),
 		checkSAMLStatePosture(),
 		checkSAMLBaseURLPosture(),
 		accessCIDRAdmin,
@@ -195,6 +204,7 @@ func buildOperatorContract() OperatorContract {
 		checkYARAEnginePosture(),
 		checkScanDecompressRatioPosture(),
 		checkConfigSourcePrecedence(),
+		checkConfigFileReload(),
 		checkConfigSnapshotValidator(),
 		checkConfigVersionsPresent(cv),
 		checkConfigVersionsReadable(cv),
@@ -242,12 +252,17 @@ func buildOperatorContract() OperatorContract {
 	// CULVERT_CA_PROVENANCE set to a value startup rejected while the loaded
 	// bundle is unclassified. Contributes nothing otherwise.
 	checks = append(checks, checkCAProvenanceEnv()...)
+	// security.ip_list entries startup skipped as unparseable.
+	checks = append(checks, checkIPFilterStartupRejected()...)
 	// Log disk guard: emergency minimal logging or pressure-forced early deletion.
 	// Contributes nothing until the guard has intervened.
 	checks = append(checks, checkLogDiskProtection()...)
 	// Single-writer data-directory lock overridden or not established at boot.
 	// Contributes nothing when this process holds the lock.
 	checks = append(checks, checkDataDirWriterPosture()...)
+	// First-run setup window held CLOSED because the durable roster anchor could
+	// not be established (CHAOS-139). Contributes nothing when the roster loaded.
+	checks = append(checks, checkBootstrapWindowSealed()...)
 	// Break-glass release-catalog signature mode (permissive/disabled).
 	// Contributes nothing in enforce mode or when release management is not
 	// composed on this node.
@@ -261,6 +276,12 @@ func buildOperatorContract() OperatorContract {
 	// CDR fail-open passthroughs (engine error under fail_mode open) in the last 24h.
 	// Contributes nothing unless a fail-open passthrough actually happened.
 	checks = append(checks, checkCDRFailOpenPassthrough()...)
+	// CDR skipped oversize documents (unsanitized, any fail_mode) in the last 24h.
+	// Contributes nothing unless an oversize skip actually happened.
+	checks = append(checks, checkCDROversizeSkipped()...)
+	// Panic recovered and contained (crashguard.go) in the last 24h. Contributes
+	// nothing unless a panic was actually contained in that window.
+	checks = append(checks, checkContainedPanic()...)
 	// Sluice client certificates expired or near expiry (renewal failing).
 	// Contributes nothing while CDR is disabled or every certificate is healthy.
 	checks = append(checks, checkCDRClientCertExpiry()...)
@@ -304,6 +325,12 @@ func buildOperatorContract() OperatorContract {
 	// Legacy PAC file newer than the active store at boot: edits being ignored.
 	// Contributes nothing unless startup found that state.
 	checks = append(checks, checkPACLegacyNewer()...)
+	// PAC DIRECT-exception governance store unreadable/corrupt at boot: started
+	// empty. Contributes nothing unless startup failed to load it.
+	checks = append(checks, checkPACExceptionsLoadFailed()...)
+	// Data epoch marker unreadable, or written by a newer build, at boot.
+	// Contributes nothing when startup read a marker this build understands.
+	checks = append(checks, checkDataEpochPosture()...)
 	// Enabled alert webhooks whose latest delivery failed. Contributes nothing
 	// when every enabled webhook's latest recorded attempt succeeded.
 	checks = append(checks, checkAlertDelivery()...)
@@ -323,10 +350,17 @@ func buildOperatorContract() OperatorContract {
 	// unsynced), per file — survives the process-wide storage_path recovery.
 	// Contributes nothing while every registered store file is current.
 	checks = append(checks, checkConfigStoreDurability()...)
+	// Admin-managed state files configured outside the backup artifacts: a
+	// restore loses them (ADR-0066). Contributes nothing when every listed
+	// store persists to its archived name in the data directory.
+	stateBackupViewer := appendStateFileOutsideBackupRow(&checks)
 	checks = append(checks, checkConfigRestartTrust()...)
 	// OTLP export enabled but its latest push was not delivered. Contributes
 	// nothing when export is off or the latest attempt succeeded.
 	checks = append(checks, checkOTLPExport()...)
+	// Saved auto-exclusion tunables / support retention refused at startup:
+	// defaults run instead. Contributes nothing until a load refuses one.
+	checks = append(checks, checkAdminSettingsRefusedAtLoad()...)
 	// Upstream pool managed document / config.yaml seed refused, or legacy
 	// migration abandoned: configured parents unpublished. Contributes nothing
 	// when none of the three is latched.
@@ -364,8 +398,9 @@ func buildOperatorContract() OperatorContract {
 		Checks:          checks,
 		rosterViewerRow: &rosterViewer,
 
-		accessCIDRViewerRow: &accessCIDRViewer,
-		killSwitchViewerRow: killSwitchViewer,
+		accessCIDRViewerRow:  &accessCIDRViewer,
+		killSwitchViewerRow:  killSwitchViewer,
+		stateBackupViewerRow: &stateBackupViewer,
 	}
 }
 
@@ -449,6 +484,80 @@ func checkConfigSnapshotApply() OperatorContractCheck {
 		Code:    "dp_config_snapshot_apply",
 		Status:  diagOK,
 		Message: "last config snapshot/delta applied successfully",
+	}
+}
+
+// checkDPConfigFence covers the one rejection point the two rows above cannot
+// see between them: this node is REFUSING configuration from its control plane
+// because that CP's fencing epoch says it lost leadership (dpObserveEpoch,
+// ha_fencing.go).
+//
+// CHAOS-144. Both neighbours report ok in exactly this state, and neither is
+// wrong on its own terms:
+//
+//   - dp_last_known_good_config keys on dpControlPlanePollFailing, which
+//     pollConfig clears on every GetConfig that returns BYTES — before the
+//     reply is parsed, validated, fenced or applied. A demoted CP that still
+//     answers every poll is, as far as that row is concerned, a reachable
+//     control plane, and the row says "control plane polling healthy".
+//   - dp_config_snapshot_apply keys on configSnapshotApplyFailing, from which
+//     the fence is DELIBERATELY excluded (configsnapshot_apply_health.go): a
+//     fencing refusal is a leadership/epoch-topology condition, not a verdict
+//     on whether the config CONTENT is valid, and folding it in would conflate
+//     two failure domains behind one signal. That exclusion stands; this row
+//     is the surface its justification assumes exists.
+//
+// Without this row the compound state reads as a fully healthy node while it
+// sits permanently on stale policy and auth — permanently because failover is
+// charged only by a TRANSPORT error (pollConfig's c.failCount) and a CP that
+// answers healthily never charges one, so nothing moves the node off the
+// zombie and nothing times the condition out.
+//
+// warn immediately, fail past dpConfigFenceGrace: the operator should see a
+// refusal on the first poll, but only a SUSTAINED fence is evidence that this
+// is a stranded node rather than the handful of polls between a demotion and
+// the new CP address list arriving.
+func checkDPConfigFence() OperatorContractCheck {
+	if !audit.DPMode() {
+		return OperatorContractCheck{
+			Code:    "dp_config_fenced",
+			Status:  diagOK,
+			Message: "not running as a data plane",
+		}
+	}
+	fenced, since, refusals, reason := dpConfigFenceState()
+	if !fenced {
+		if refusals > 0 {
+			return OperatorContractCheck{
+				Code:    "dp_config_fenced",
+				Status:  diagOK,
+				Message: "accepting config from the control plane; earlier fencing refusals have stopped",
+			}
+		}
+		return OperatorContractCheck{
+			Code:    "dp_config_fenced",
+			Status:  diagOK,
+			Message: "accepting config from the control plane",
+		}
+	}
+	msg := "this node is REFUSING config from its control plane: the control plane's fencing epoch says it lost leadership (" + reason + ")"
+	action := "This DP is still serving its last applied config and is not receiving policy/auth updates, and it will not move off this " +
+		"control plane on its own — a control plane that answers polls is never failed over. Confirm which control plane holds the HA " +
+		"lease, then point this node at it (or restart it so it re-reads the CP address list). Data plane logs carry the observed and " +
+		"expected epochs on every refusal (\"DataPlane: REJECTED config snapshot\")."
+	if since >= dpConfigFenceGrace {
+		return OperatorContractCheck{
+			Code:           "dp_config_fenced",
+			Status:         diagFail,
+			Message:        msg + " and has been for over " + dpConfigFenceGrace.String(),
+			OperatorAction: action,
+		}
+	}
+	return OperatorContractCheck{
+		Code:           "dp_config_fenced",
+		Status:         diagWarn,
+		Message:        msg,
+		OperatorAction: action,
 	}
 }
 
@@ -912,11 +1021,22 @@ func redactContractForRole(c OperatorContract, isAdmin bool) OperatorContract {
 			}
 		case authExemptKillSwitchCode:
 			checks[i] = killSwitchRowBelowAdmin(c.killSwitchViewerRow, checks[i].Status)
+		case stateFileOutsideBackupCode:
+			// Replaced by the rendering from the same read without the admin
+			// roster file (whether the roster survives a restore is roster
+			// posture). With nothing else outside it is DROPPED below, not
+			// left ok or empty: its presence, like a count, would disclose
+			// that the roster file is outside the backup. The admin row is
+			// warn, so a viewer rendering is warn or dropped: the verdict is
+			// recomputed only when a row was dropped.
+			checks[i] = stateBackupRowBelowAdmin(c.stateBackupViewerRow)
 		}
 	}
-	c.Checks = checks
+	kept := slices.DeleteFunc(checks, droppedBelowAdmin)
+	statusChanged = statusChanged || len(kept) != len(c.Checks)
+	c.Checks = kept
 	if statusChanged {
-		c.Verdict = rollUpVerdict(checks)
+		c.Verdict = rollUpVerdict(kept)
 	}
 	return c
 }
@@ -2050,6 +2170,23 @@ func checkSyslogFeed() OperatorContractCheck {
 func checkCDR() OperatorContractCheck {
 	cfg := cdrActiveConfig()
 	if !cfg.Enabled {
+		// CHAOS-143: "disabled" is an ASSERTION, and this plane may only
+		// make it when the node actually knows. When the runtime-enable
+		// sentinel could not be read this boot, CDR is off because the
+		// node could not tell — not because an operator chose it — and
+		// the operator's fail_mode cannot engage either. Reporting diagOK
+		// there told an admin checking the CDR row that nothing was wrong
+		// while sanitization was off. Path-free, like every other row on
+		// this viewer-role surface; the log line and the
+		// state_file_cdr_enabled row carry the path.
+		if cdrEnablementUndetermined() {
+			return OperatorContractCheck{
+				Code:           "cdr",
+				Status:         diagFail,
+				Message:        "enablement-undetermined: the CDR runtime-enable marker could not be read this boot, so this node cannot tell whether CDR was enabled; it is running with CDR OFF, documents are not sanitized and cdr.fail_mode has no effect",
+				OperatorAction: "Fix the permissions or the volume error on this node's data volume (the marker was not changed), then restart. Until then treat this node as not sanitizing documents.",
+			}
+		}
 		return OperatorContractCheck{
 			Code:    "cdr",
 			Status:  diagOK,
@@ -2059,6 +2196,9 @@ func checkCDR() OperatorContractCheck {
 	poolSize := cdrPool.Len()
 	switch {
 	case poolSize == 0:
+		if row, ok := checkCDRNoPoolMember(); ok {
+			return row
+		}
 		return OperatorContractCheck{
 			Code:           "cdr",
 			Status:         diagFail,
@@ -2085,7 +2225,7 @@ func checkCDR() OperatorContractCheck {
 			OperatorAction: "Set a fail-mode and default profile under CDR → Configuration.",
 		}
 	}
-	return checkCDRCapacity()
+	return withCDRUnpooled(checkCDRCapacity())
 }
 
 // checkCDRCapacity reports an enabled, configured, available CDR pool. The
@@ -2386,7 +2526,21 @@ func checkDefaultAuthOpen() OperatorContractCheck {
 // checkYARAEnginePosture warns when either on_timeout or on_saturation is set
 // to fail_open_with_alert, or when YARA scanning has been disabled by admin
 // override. Both are valid operator choices, but require explicit visibility.
+// A persisted value the last load REFUSED (out of the admin API's range — see
+// applyAdminYARA) also warns, mirroring checkScanDecompressRatioPosture: the
+// node is not running the posture the settings file records.
 func checkYARAEnginePosture() OperatorContractCheck {
+	c := checkYARAEngineLivePosture()
+	if refused := yaraRefusedPersisted.Load(); refused != nil {
+		c.Status = diagWarn
+		c.Message = "Saved YARA engine setting(s) " + *refused + " were outside the allowed range and were REFUSED at startup — the previous/default value is in effect instead. " + c.Message
+		c.OperatorAction = "Save valid values under Security Scanning → YARA Engine Settings (saving clears this warning)."
+	}
+	return c
+}
+
+// checkYARAEngineLivePosture is the live-posture half of checkYARAEnginePosture.
+func checkYARAEngineLivePosture() OperatorContractCheck {
 	if !yaraGetEnabled() {
 		return OperatorContractCheck{
 			Code:           "yara_engine_posture",
@@ -2428,7 +2582,12 @@ func checkYARAEnginePosture() OperatorContractCheck {
 // together, so an operator who only meant to change an unrelated setting
 // (e.g. the session timeout) unknowingly pins all of these to their current
 // values, and a later config.yaml edit for any of them has no effect after
-// restart. This is intended persistence behavior, not a fault, so it always
+// restart. The trusted-proxy CIDRs and the ADR-0066 RC3 settings (rate
+// limit, IP filter, connection limit, network settings, UI SANs, admin-UI
+// allow-list, OTLP, metrics token) are the exception: their sentinels are stamped only
+// when that setting is saved (admin_settings_saved_claims.go), so they are
+// listed only after their own door, a rollback, an import or an HA promotion
+// saved them. This is intended persistence behavior, not a fault, so it always
 // reports "ok" — the point is visibility, not a warning.
 func checkConfigSourcePrecedence() OperatorContractCheck {
 	overridden := AdminSettingsOverriddenSurfaces()
@@ -2437,8 +2596,9 @@ func checkConfigSourcePrecedence() OperatorContractCheck {
 			Code:   "config_source_precedence",
 			Status: diagOK,
 			Message: "No admin settings saved yet — log retention, log-store enable, trusted-proxy CIDRs, " +
-				"blocklist feeds, upstream proxy pool, YARA engine settings, decryption auto-exclusion tunables, " +
-				"and support-bundle retention are all sourced from config.yaml/CLI flags.",
+				"rate limit, IP filter, connection limit, network settings, UI SANs, admin-UI IP allow-list, OTLP export, " +
+				"metrics token, blocklist feeds, upstream proxy pool, YARA engine settings, decryption " +
+				"auto-exclusion tunables, and support-bundle retention are all sourced from config.yaml/CLI flags.",
 		}
 	}
 	// Per-sentinel, not all-or-nothing: an admin_settings.json written by an

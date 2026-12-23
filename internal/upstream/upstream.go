@@ -41,9 +41,15 @@ import (
 type circuitState int32
 
 const (
-	circuitClosed   circuitState = 0 // normal — requests flow through
-	circuitOpen     circuitState = 1 // tripped — reject immediately
-	circuitHalfOpen circuitState = 2 // probing — allow one request
+	circuitClosed circuitState = 0 // normal — requests flow through
+	circuitOpen   circuitState = 1 // tripped — reject immediately
+	// circuitHalfOpen is the retrying state: the reset timeout elapsed and
+	// the breaker admits requests again so their outcomes can decide whether
+	// the parent is back. It admits EVERY caller, not one — see Allow's
+	// half-open arm for why that pass-through is deliberate HERE (CHAOS-133,
+	// PX-9). The state is left by the first charged outcome: a success closes
+	// it, a failure re-opens it.
+	circuitHalfOpen circuitState = 2 // retrying — requests flow again
 )
 
 // CircuitBreaker tracks consecutive failures for an upstream proxy.
@@ -68,12 +74,67 @@ func newCircuitBreaker(threshold int, timeout time.Duration) *CircuitBreaker {
 	}
 }
 
-// Allow returns true if the circuit permits a request.
+// Allow returns true if the circuit permits a request. It is the REQUEST
+// path's call: in the open arm it performs the open→half-open transition, so
+// a caller that is not about to issue a request must use Permits instead
+// (CHAOS-133).
 func (cb *CircuitBreaker) Allow() bool {
+	allow, _ := cb.AllowRequest()
+	return allow
+}
+
+// Permits answers Allow's VERDICT without changing anything: it is the
+// predicate for every read-only surface (Pool.List, Pool.Effective and the
+// diagnostics, support-bundle and admin-panel readers built on them).
+//
+// Allow is not a predicate. Its open arm performs the CompareAndSwap into
+// half-open that is this breaker's only route back to service, and it
+// re-anchors openedAt across a backward clock step (CHAOS-84). Before
+// CHAOS-133 the status surfaces reached it through Proxy.eligible, so one
+// /api/diagnose poll, one support-bundle collection or one refresh of the
+// admin Upstream panel SPENT the recovery transition of every tripped
+// breaker in the pool with no request behind it: the one request the
+// half-open state exists to authorize was never sent, and the circuit field
+// that exists to show the trip could never read "open" again once anything
+// had looked at it after the reset timeout.
+//
+// Permits returns exactly what Allow would have returned in every state, so
+// the Eligible field it feeds — and the usable_count and OK that
+// /api/diagnose derives from it — are unchanged. The one field that changes
+// is Circuit, and only to stop reporting a transition no request caused. It
+// deliberately does NOT perform CHAOS-84's re-anchor on a negative interval:
+// a status poll that re-stamped openedAt would push the trip instant forward
+// on every scrape and the breaker would never half-open at all. That write
+// belongs to the request path, which is what the bound exists to release.
+//
+// The open arm carries NO rollback arm of its own, and that is deliberate
+// rather than an omission: `since > cb.timeout` already answers false for a
+// negative interval, because the timeout is never negative (newCircuitBreaker
+// floors it at 60 s). A mutation that removed an explicit `since >= 0` guard
+// here survived every gate for exactly that reason, so the guard was removed
+// instead of being pinned — an arm that cannot fire is a reviewer's trap, and
+// the only thing Allow's rollback arm does that matters is the WRITE, which a
+// status read must not perform.
+func (cb *CircuitBreaker) Permits() bool {
+	switch circuitState(cb.state.Load()) {
+	case circuitClosed, circuitHalfOpen:
+		return true
+	case circuitOpen:
+		return time.Since(time.UnixMilli(cb.openedAt.Load())) > cb.timeout
+	}
+	return false
+}
+
+// AllowRequest is Allow plus the fact Allow cannot report: halfOpened is true
+// exactly when THIS call performed the open→half-open transition, so the
+// caller can count and log the retry attempt once per window (the trip is
+// logged once per trip by Attribution.Record; before CHAOS-133 the recovery
+// attempt was logged and counted by nothing at all).
+func (cb *CircuitBreaker) AllowRequest() (allow, halfOpened bool) {
 	st := circuitState(cb.state.Load())
 	switch st {
 	case circuitClosed:
-		return true
+		return true, false
 	case circuitOpen:
 		// Check if timeout has elapsed → transition to half-open.
 		//
@@ -99,17 +160,31 @@ func (cb *CircuitBreaker) Allow() bool {
 		since := time.Since(time.UnixMilli(opened))
 		if since < 0 {
 			cb.openedAt.CompareAndSwap(opened, time.Now().UnixMilli())
-			return false
+			return false, false
 		}
 		if since > cb.timeout {
-			cb.state.CompareAndSwap(int32(circuitOpen), int32(circuitHalfOpen))
-			return true
+			// Only the CAS winner reports the transition, so the retry is
+			// counted and logged once per window however many callers race.
+			won := cb.state.CompareAndSwap(int32(circuitOpen), int32(circuitHalfOpen))
+			return true, won
 		}
-		return false
+		return false, false
 	case circuitHalfOpen:
-		return true // allow the probe request
+		// EVERY caller is admitted, not one. The constant's old comment said
+		// "allow one request" and this arm said "allow the probe request";
+		// neither was ever true (CHAOS-133 measured 200 of 200 concurrent
+		// callers admitted), and narrowing it to a single probe is REFUSED
+		// here rather than merely undocumented: Pool.Next falls back to
+		// DIRECT when no parent is eligible (the PX-2 fail-open posture), so
+		// refusing the rest of the window's traffic would send MORE of this
+		// gateway's egress around the enterprise parent-proxy chain than
+		// admitting it does. Keeping the parent selected keeps that traffic
+		// contained; the requests pay the parent's failure, which is also the
+		// evidence that re-opens the breaker. See the review doc's §7 for the
+		// full argument and what would have to change first.
+		return true, false
 	}
-	return false
+	return false, false
 }
 
 // RecordSuccess resets the failure count and closes the circuit.
@@ -228,8 +303,28 @@ func (up *Proxy) credentialEligible() bool {
 	return false
 }
 
-// eligible is the C11 predicate: credential-eligible AND (unprobed OR
-// healthy) AND the breaker allows.
+// halfOpenEntries counts open→half-open transitions across the pool: every
+// window in which a tripped parent was admitted a retry. Exported through
+// HalfOpenEntriesTotal for the /metrics exposition. Before CHAOS-133 this
+// transition was counted by nothing, and it could be performed by a status
+// read, so the number would not have meant "a retry was attempted" either.
+var halfOpenEntries atomic.Int64
+
+// HalfOpenEntriesTotal returns the cumulative open→half-open transitions:
+// retry windows opened on tripped parent proxies since startup. A flat
+// counter beside a parent whose circuit reads "half-open" is the operator's
+// signal that the breaker is not probing but PARKED — nothing charged an
+// outcome to it (Pool.HealthCheck never touches the breaker, and
+// Attribution.Record deliberately charges nothing for a client abort), so it
+// is admitting every request with no window boundary left to cross.
+func HalfOpenEntriesTotal() int64 { return halfOpenEntries.Load() }
+
+// eligible is the C11 predicate for the REQUEST path: credential-eligible AND
+// (unprobed OR healthy) AND the breaker allows. It can change breaker state
+// (the open→half-open transition), which is correct here and ONLY here: the
+// caller is Pool.Next, which is about to route a request through the parent
+// and so can produce the outcome that transition exists to collect. Every
+// read-only surface must use eligibleView (CHAOS-133).
 func (up *Proxy) eligible() bool {
 	if !up.credentialEligible() {
 		return false
@@ -237,7 +332,28 @@ func (up *Proxy) eligible() bool {
 	if st := up.Probe().Status; st != ProbeUnprobed && st != ProbeHealthy {
 		return false
 	}
-	return up.CB.Allow()
+	allow, halfOpened := up.CB.AllowRequest()
+	if halfOpened {
+		halfOpenEntries.Add(1)
+		_, timeout := up.CB.Params()
+		obs.Printf("Upstream: circuit HALF-OPEN for %s after %s open — admitting requests again so their outcome decides (a success closes it, a failure re-opens it for another %s)",
+			up.Entry.Authority(), timeout, timeout)
+	}
+	return allow
+}
+
+// eligibleView is eligible with NO side effect: the same verdict for the
+// read-only surfaces. It exists because eligible's breaker call performs the
+// recovery transition — see CircuitBreaker.Permits for what reading it used
+// to cost.
+func (up *Proxy) eligibleView() bool {
+	if !up.credentialEligible() {
+		return false
+	}
+	if st := up.Probe().Status; st != ProbeUnprobed && st != ProbeHealthy {
+		return false
+	}
+	return up.CB.Permits()
 }
 
 // Effective modes (C11).
@@ -689,7 +805,10 @@ func (p *Pool) Effective() Effective {
 	p.mu.RUnlock()
 	eff := Effective{Entries: len(proxies), FallbackTotal: p.fallbackTotal.Load()}
 	for _, up := range proxies {
-		if up.eligible() {
+		// eligibleView, not eligible: deriving the mode must not half-open a
+		// tripped breaker (CHAOS-133). The verdict is identical, so Eligible
+		// and Mode are unchanged.
+		if up.eligibleView() {
 			eff.Eligible++
 		}
 	}
@@ -772,8 +891,17 @@ func (p *Pool) List() []Status {
 			Scheme: up.Entry.Scheme, Host: up.Entry.Host, Port: up.Entry.Port, Username: up.Entry.Username,
 			Source: string(up.Entry.Source), Revision: up.Entry.Revision,
 			CredentialState: up.CredentialState(), Probe: pr, Health: HealthOf(pr),
-			Healthy:  pr.Status == ProbeHealthy,
-			Eligible: up.eligible(),
+			Healthy: pr.Status == ProbeHealthy,
+			// eligibleView, not eligible: this is the status read for the
+			// UI/API, /api/diagnose, the egress row and the support bundle,
+			// and it must not spend a tripped breaker's retry window
+			// (CHAOS-133). Same verdict as the request path's predicate, so
+			// this field's value and RetryAfterMs below are unchanged in
+			// every state. Circuit is the field that changes: "half-open"
+			// now means a REQUEST was admitted to retry this parent, instead
+			// of being the value every tripped parent in the pool drifted to
+			// within one reset timeout of anyone opening the panel.
+			Eligible: up.eligibleView(),
 			Circuit:  up.CB.State(),
 			Failures: up.CB.Failures(),
 		}

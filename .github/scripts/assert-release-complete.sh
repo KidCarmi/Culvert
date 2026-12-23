@@ -84,6 +84,14 @@ for sbom in culvert.sbom.cdx.json culvert-maint.sbom.cdx.json; do
   need "${sbom}.sigstore.json"
 done
 
+# Third-party notices: the licences of the code linked into the binaries
+# require their notices to accompany every copy, so a release without them is
+# not complete (compliance/README.md).
+for notices in THIRD_PARTY_NOTICES.culvert.txt THIRD_PARTY_NOTICES.culvert-maint.txt; do
+  need "$notices"
+  need "${notices}.sigstore.json"
+done
+
 need "culvert-release-catalog-${TAG}.tar.gz"
 
 # SLSA provenance: the generator names the file after the repository, so match

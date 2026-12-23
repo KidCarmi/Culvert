@@ -962,6 +962,15 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
     <span>Some console accounts are held at the viewer role because the saved user file names a role this version does not recognise (for example after restoring a backup from a newer version). If your account should have more access, ask an administrator to choose its role. If no administrator can sign in, recover from the host shell with --reset-password username:newpassword, which restores the admin role (and removes that account's two-factor enrollment).</span>
   </div>
 
+  <!-- Managed data plane (CFG-001): the control plane governs most policy and
+       security settings here and the server answers a local change with 409.
+       Said before an admin fills in a form, not only when the save fails.
+       Driven by /api/stats managedDataPlane; text per view in managedDPViews. -->
+  <div id="managed-dp-banner" class="banner info" role="status" style="display:none;margin:14px 28px 0">
+    <svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg>
+    <span id="managed-dp-msg"></span>
+  </div>
+
   <div class="content">
 
     <!-- ── DASHBOARD ─────────────────────────────────────────────────────── -->
@@ -1637,6 +1646,10 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
             <div style="background:var(--surface2);border-radius:8px;padding:10px">
               <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="A YARA regex match panicked (an internal crash, not a slow match) and was contained instead of taking down the scan. The verdict was decided by the configured on-timeout posture (block/allow), not by the rule itself. Non-zero points at a bug in a specific rule's regex, not a timeout — raising the timeout will not help.">YARA match panics</div>
               <div id="sec-yara-match-panics" style="font-weight:600;font-size:.85rem">0</div>
+            </div>
+            <div style="background:var(--surface2);border-radius:8px;padding:10px">
+              <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="A YARA regex match did not finish inside the per-string timeout. The verdict was decided by the configured on-timeout posture, not by the rule: with fail_closed that content was blocked without being shown to be bad, with fail_open_with_alert it was allowed without being shown to be good. Counts every overrun for the life of the process, so it stays readable after the episode — unlike 'YARA regex in flight', which is a live gauge. Rising means a specific rule's regex is too slow for the bodies being scanned: fix that rule, or raise the timeout. Unlike match panics, raising the timeout can help.">YARA rule timeouts</div>
+              <div id="sec-yara-timeouts" style="font-weight:600;font-size:.85rem">0</div>
             </div>
             <div style="background:var(--surface2);border-radius:8px;padding:10px">
               <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="In-flight capacity decisions that had to correct a NEGATIVE 'YARA in flight' gauge. This must stay at zero: the gauge is the only backstop on the in-flight cap, so a negative value is concurrency allowed past the cap you configured. Non-zero means something wrote the counter without owning a match — a bug to report, not a tuning knob. The decision itself already fails safe (the negative is read as zero).">YARA in-flight underflows</div>
@@ -6335,6 +6348,41 @@ const viewLeaveGuards = {
   },
 };
 
+// Managed data plane (CFG-001): per view, what the control plane governs and
+// what stays this node's own. The server decides (dp_ownership_gate.go); this
+// only explains it. TestManagedDPBanner_* fail when a governed setting's view
+// has no entry here.
+let _managedDP = false;
+const managedDPViews = {
+  policy:      { governed: 'The policy rules and the default action' },
+  authpolicy:  { governed: 'The authentication rules', local: 'The emergency switch for exempt rules is still this node\'s own.' },
+  policylearn: { governed: 'The policy rules', local: 'Accepting a recommendation only creates a draft on this node, and committing that draft is refused.' },
+  urlcat:      { governed: 'The URL categories, the SaaS feed settings and the category overrides' },
+  catgroups:   { governed: 'The category groups' },
+  decprofiles: { governed: 'The decryption profiles' },
+  rewrite:     { governed: 'The header rewrite rules' },
+  fileblock:   { governed: 'The blocked file extensions and the file profiles' },
+  certificates:{ governed: 'The SSL bypass patterns', local: 'Certificates on this page are not covered by this notice.' },
+  idproviders: { governed: 'The identity provider profiles' },
+  blocklist:   { governed: 'The blocklist mode, the exceptions and the entries the control plane sends', local: 'In block mode you can still add this node\'s own blocks and feeds.' },
+  security:    { governed: 'The IP filter, rate limits and their exemptions, DPI bypass hosts, the threat domain allowlist and the per-IP connection cap', local: 'Other settings on this page are still this node\'s own.' },
+  pac:         { governed: 'The PAC profiles, proxy pools and exclusions', local: 'The PAC proxy host and port are still this node\'s own.' },
+  settings:    { governed: 'The external base URL, forwarded-header trust, the OTLP endpoint and the session signing key', local: 'An import that would change a control plane setting is refused whole, and a rollback leaves those settings as they are. Other settings on this page are still this node\'s own.' },
+  cluster:     { governed: 'The node groups, bandwidth policies and seeded lists' },
+};
+function renderManagedDPBanner() {
+  const b = document.getElementById('managed-dp-banner');
+  if (!b) return;
+  const v = _managedDP ? managedDPViews[currentView] : null;
+  b.style.display = v ? '' : 'none';
+  if (!v) return;
+  const text = 'This node is a data plane managed by a control plane. ' + v.governed +
+    ' can only be changed on the control plane; a change made here is refused.' + (v.local ? ' ' + v.local : '');
+  // Written only when it changes: the poll must not re-announce a live region.
+  const m = document.getElementById('managed-dp-msg');
+  if (m.textContent !== text) m.textContent = text;
+}
+
 function switchView(name) {
   var mcpxPrevView = currentView;   // PR-UX-8: for MCP route push/replace decision
   // PR-UX-8: a READ-ONLY route restore (Back/Forward/deep link) is navigation the
@@ -6363,6 +6411,7 @@ function switchView(name) {
   const m = viewMeta[name] || {};
   document.getElementById('topbar-title').textContent = m.title || name;
   document.getElementById('topbar-meta').textContent  = m.meta  || '';
+  renderManagedDPBanner();
   if (name === 'idproviders')    loadIdPList();
   if (name === 'audit')          loadAuditLog();
   if (name === 'blocklist')      fetchBlocklistFeed();
@@ -8682,6 +8731,8 @@ function describeLogPersistence(s) {
 async function fetchStats() {
   try {
     const s = await api('/api/stats');
+    _managedDP = s.managedDataPlane === true;
+    renderManagedDPBanner();
     document.getElementById('d-total').textContent   = fmt(s.total);
     document.getElementById('d-allowed').textContent = fmt(s.allowed);
     document.getElementById('d-blocked').textContent = fmt(s.blocked);
@@ -9752,13 +9803,18 @@ async function addException() {
   const host = input.value.trim();
   if (!host) return;
   try {
-    await api('/api/blocklist/exceptions', {
+    const d = await api('/api/blocklist/exceptions', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({host})
     });
     input.value = '';
-    toast('Exception added for ' + host, 'success');
+    // Report what the server stored, not what was sent: a skipped entry, or one
+    // saved but inert or unusually broad, would otherwise look like a success.
+    const skip = d && d.skipped && d.skipped[0], warn = d && d.warnings && d.warnings[0];
+    if (skip) toast('Exception not saved: ' + skip.reason, 'error');
+    else if (warn) toast('Exception saved as ' + warn.host + ', but it ' + warn.reason, 'warning');
+    else toast('Exception added for ' + host, 'success');
     fetchExceptions(); fetchStats();
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
@@ -9850,7 +9906,12 @@ async function secRemoveIP(ip) {
 }
 
 async function saveSecurity() {
-  const mode = document.querySelector('input[name="ip-mode"]:checked')?.value ?? '';
+  // The Off radio's value is "", the API's disabled mode. With no radio
+  // selected (an unrecognised stored mode) there is no choice to save, and
+  // posting "" would silently turn the filter off.
+  const sel = document.querySelector('input[name="ip-mode"]:checked');
+  if (!sel) { toast('Select an IP filter mode first', 'error'); return; }
+  const mode = sel.value;
   try {
     await api('/api/security', {
       method: 'POST',
@@ -10059,6 +10120,7 @@ async function loadSecScanStatus() {
     setMetric('sec-clam-saturated', s.stat_clam_saturated, 1, 10);
     setMetric('sec-scan-inflight', s.scan_inflight, 4, 16);
     setMetric('sec-yara-match-panics', s.yara_match_panics, 1, 10);
+    setMetric('sec-yara-timeouts', s.yara_timeouts, 1, 10);
     // CHAOS-137: an invariant, not a capacity reading — the in-flight gauge is
     // the cap's only backstop, so any correction at all is critical, not a warning.
     setMetric('sec-yara-inflight-underflows', s.yara_inflight_underflows, 1, 1);
@@ -11362,10 +11424,10 @@ async function saveUIAllowIPs() {
       ? 'Allowed: ' + _uiAllowIPList.join(', ')
       : 'The allowlist will be emptied.',
     impact: _uiAllowIPList.length
-      ? 'Requests from any other IP get 403 - starting with your NEXT request. If your current IP (or your proxy/VPN egress) is not on the list, you lock yourself out.'
+      ? 'Requests from any other IP get 403, starting with your NEXT request. A list that leaves out your own current IP (as seen behind any trusted proxy) is refused, so you cannot lock yourself out from this page; other admins on addresses outside the list lose access.'
       : 'The admin console becomes reachable from ALL IPs again (authentication still required).',
     rollback: _uiAllowIPList.length
-      ? 'From an allowed IP: edit this list. If fully locked out: restart with the -ui-allow-ip flag or edit the persisted settings on the host.'
+      ? 'From an allowed IP: edit this list. If fully locked out: edit ui_allow_ips in admin_settings.json on the host and restart (a saved list replaces the -ui-allow-ip flag and YAML at start).'
       : 'Re-add CIDRs here at any time.',
     confirmWord: _uiAllowIPList.length ? 'RESTRICT' : 'OPEN',
     okLabel: _uiAllowIPList.length ? 'Apply allowlist' : 'Remove restriction',
@@ -12464,12 +12526,35 @@ async function cdrRunTest(file) {
 
 // ── Audit tab ────────────────────────────────────────────────────────────
 
+// CDR outcomes are request-log rows (cdr_proxy.go records CDR_SANITIZED,
+// CDR_BLOCKED and CDR_ERROR), served by GET /api/logs. The status filter runs
+// server-side so ordinary traffic cannot push CDR rows out of the page; "All"
+// asks once per CDR status and merges newest-first.
+const CDR_AUDIT_STATUSES = ['CDR_SANITIZED', 'CDR_BLOCKED', 'CDR_ERROR'];
+// Each load fetches only the selected status, so responses to superseded
+// selections can arrive after the current one; only the newest load renders.
+let cdrAuditLoadSeq = 0;
+
 async function cdrLoadAudit() {
+  const seq = ++cdrAuditLoadSeq;
+  const want = cdrState.auditFilter || 'all';
+  const statuses = want === 'all' ? CDR_AUDIT_STATUSES : [want];
   try {
-    const d = await api('/api/requests?limit=200').catch(() => ({ entries: [] }));
-    const all = (d.entries || []).filter(e => (e.status || '').startsWith('CDR_'));
+    const pages = await Promise.all(statuses.map(s =>
+      api('/api/logs?status=' + encodeURIComponent(s) + '&limit=200')));
+    const all = pages.flatMap(d => (d && d.logs) || [])
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    if (seq !== cdrAuditLoadSeq) return;
     cdrRenderAudit(all);
-  } catch (e) { toast('Audit load failed: ' + e.message, 'error'); }
+  } catch (e) {
+    if (seq !== cdrAuditLoadSeq) return;
+    // A failed load must not read as "no CDR events".
+    const tbody = document.getElementById('cdr-audit-tbody');
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="color:var(--red)">Could not load CDR events: ${escHtml(e.message || String(e))}</td></tr>`;
+    }
+    toast('Audit load failed: ' + (e.message || String(e)), 'error');
+  }
 }
 
 function cdrAuditFilter(which) {
@@ -16853,6 +16938,18 @@ const MAINT_AGENT_POLICY_CHOICES = {
   runtime_recovery: ['off', 'restore_last_gated'],
 };
 
+// The capability each editor control writes (ADR-0066 data-capability
+// binding, read by the legacy GUI extractor): the select for a key sends that
+// key in the PUT /api/maintenance-agent/policy body (submitMaintAgentPolicy,
+// set[key] or unset). One literal per key, so every binding is a string the
+// extractor can read; runtime_recovery claims both runtime keys.
+function maintAgentPolicyBindCapability(sel, key) {
+  if (key === 'reconcile_on_startup') sel.setAttribute('data-capability', 'maint.recovery.reconcile_on_startup');
+  else if (key === 'resume_interrupted_gate') sel.setAttribute('data-capability', 'maint.recovery.resume_interrupted_gate');
+  else if (key === 'runtime_recovery') sel.setAttribute('data-capability', 'maint.recovery.runtime_recovery');
+  else if (key === 'runtime_health_interval') sel.setAttribute('data-capability', 'maint.recovery.runtime_recovery');
+}
+
 // The admin's editor (owner decision D3, milestone 2;
 // docs/engineering/MAINT-RECOVERY-POLICY-WRITE-PATH.md §3.3). A key that
 // config.toml sets is pinned by the host and is not editable; under the
@@ -16894,6 +16991,7 @@ function renderMaintAgentPolicyEditor(policy, data) {
     }
     const sel = document.createElement('select');
     sel.setAttribute('aria-label', label);
+    maintAgentPolicyBindCapability(sel, key);
     const keep = document.createElement('option');
     keep.value = '';
     keep.textContent = 'no change';
@@ -17202,7 +17300,11 @@ function renderTacTrust(d) {
     return '<tr><td>' + escHtml(String(k.key_id)) + active + '</td><td>' + escHtml(String(k.source || '')) +
       '</td><td style="font-family:monospace;font-size:.72rem">' + escHtml(String(k.fingerprint || '')) + '</td></tr>';
   }).join('');
-  el.innerHTML = '<table class="tbl"><thead><tr><th>Key id</th><th>Source</th><th>SHA-256 fingerprint (verify out-of-band)</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  const unresolved = d.active_key_unresolved
+    ? '<p class="hint" role="alert" style="color:var(--red)">No key is active: CULVERT_TAC_ACTIVE_KEY_ID=' + escHtml(JSON.stringify(String(d.active_key_unresolved))) +
+      ' names none of the keys below, so Upload to TAC is refused. Set it to one of these key ids, or unset it to use the first key, then restart.</p>'
+    : '';
+  el.innerHTML = unresolved + '<table class="tbl"><thead><tr><th>Key id</th><th>Source</th><th>SHA-256 fingerprint (verify out-of-band)</th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
 
 async function loadUploads() {
@@ -20206,11 +20308,14 @@ async function loadHA(isCP) {
         // Not failover-ready: an automatic promotion would be refused because
         // this standby holds no fresh copy of the leader's configuration.
         const blocked = r.auto_promote_blocked ? `<br><span style="font-size:.65rem;color:#ef4444">auto-failover blocked: ${escHtml(String(r.auto_promote_blocked))}</span>` : '';
+        // Lease mode: this node's own Control Plane listener is dark, so an
+        // automatic promotion is refused even when the sync is fresh.
+        const listenerBlocked = r.auto_promote_listener_blocked ? `<br><span style="font-size:.65rem;color:#ef4444">auto-failover blocked: ${escHtml(String(r.auto_promote_listener_blocked))}</span>` : '';
         // Leader reachable but its bundles are not being applied: the failure
         // streak stays at 0 by design, so this is the only sign of the stall.
         const refused = r.sync_refused ? `<br><span style="font-size:.65rem;color:#ef4444">leader answers, ${escHtml(String(r.sync_refused))} bundle(s) not applied - replication stalled</span>` : '';
         document.getElementById('ha-sync-val').innerHTML =
-          `<span style="color:${syncColor}">${escHtml(String(failCount))}/${escHtml(String(r.sync_max_fail))} failed</span>${lastOk}${refused}${blocked}`;
+          `<span style="color:${syncColor}">${escHtml(String(failCount))}/${escHtml(String(r.sync_max_fail))} failed</span>${lastOk}${refused}${blocked}${listenerBlocked}`;
       } else {
         syncCard.style.display = 'none';
         syncNote.style.display = 'none';
@@ -20496,6 +20601,32 @@ async function loadClusterMetrics(show) {
   } catch(e) { panel.style.display = 'none'; }
 }
 
+// convRestartState - what a data plane would come back on if it restarted
+// now, from the durability fields its heartbeat reports (PR6). Display only:
+// it never changes "converged". A build that predates the fields reports
+// durability_reported=false; its zero/false values mean unknown, not lost.
+function convRestartState(n) {
+  if (!n || !n.reporting || !n.durability_reported) {
+    return { text: 'Unknown', color: 'var(--muted)',
+      hint: 'This node does not report restart durability (older build or no telemetry).' };
+  }
+  if (!n.stores_durable) {
+    return { text: 'Not durable', color: '#ef4444',
+      hint: 'A configuration store write on this node has not landed on disk. Check its config_store_durability diagnostics row.' };
+  }
+  const lg = Number(n.last_good_version) || 0, cv = Number(n.config_version) || 0;
+  if (lg < cv) {
+    return { text: 'Would revert to v' + lg, color: '#f59e0b',
+      hint: 'Enforcing v' + cv + ' but its last-known-good file holds v' + lg + '. Check its dp_last_known_good_config diagnostics row.' };
+  }
+  return { text: 'Durable (v' + lg + ')', color: '#22c55e',
+    hint: 'A restart re-applies the version this node enforces.' };
+}
+
+function convRestartCellHTML(st) {
+  return '<td style="color:' + st.color + '" title="' + escHtml(st.hint) + '">' + escHtml(st.text) + '</td>';
+}
+
 // Config-sync fleet convergence (T3 P1). Read-only: which DPs are current,
 // which lag, which drifted (at the CP version but a different blocklist
 // fingerprint). CP-only panel.
@@ -20518,7 +20649,8 @@ async function loadClusterConvergence(show) {
       return;
     }
     nodes.sort((a,b) => (a.converged === b.converged) ? (b.versions_behind - a.versions_behind) : (a.converged ? 1 : -1));
-    let html = '<table class="table" style="font-size:.82rem"><thead><tr><th>Node</th><th>Version</th><th>Behind</th><th>Status</th></tr></thead><tbody>';
+    let html = '<table class="table" style="font-size:.82rem"><thead><tr><th>Node</th><th>Version</th><th>Behind</th><th>Status</th>'
+      + '<th title="What this node would enforce if it restarted now">Restart</th></tr></thead><tbody>';
     nodes.forEach(n => {
       let status, color;
       if (!n.reporting) { status = 'No telemetry'; color = 'var(--muted)'; }
@@ -20528,7 +20660,8 @@ async function loadClusterConvergence(show) {
       html += '<tr><td>' + escHtml(n.node_id) + '</td>'
         + '<td>v' + (n.config_version || 0) + '</td>'
         + '<td>' + (n.versions_behind || 0) + '</td>'
-        + '<td style="color:' + color + '">' + status + '</td></tr>';
+        + '<td style="color:' + color + '">' + status + '</td>'
+        + convRestartCellHTML(convRestartState(n)) + '</tr>';
     });
     html += '</tbody></table>';
     el.innerHTML = html;

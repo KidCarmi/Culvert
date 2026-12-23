@@ -42,6 +42,7 @@ import (
 	"sync"
 
 	"github.com/KidCarmi/Culvert/internal/blocklist"
+	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -153,6 +154,16 @@ func (r *blocklistDeltaRing) complete(d blocklistDelta) {
 // OUTSIDE every lock.
 func buildBlocklistDelta(base, target int64, oldHosts, newHosts []string, fp string, epoch int64) blocklistDelta {
 	d := blocklistDelta{Version: target, Base: base, FP: fp, Epoch: epoch}
+	// CHAOS-147: nil newHosts means the blocklist was published as absent (the
+	// store restored nothing), so there is no target set. Diffing toward nil
+	// would be "remove everything". Mark a resync so the data plane takes the
+	// full path, where absent means keep, and advertise no fingerprint.
+	// Checked before the missing-baseline case: a control plane that starts
+	// without its blocklist has neither.
+	if newHosts == nil {
+		d.Resync, d.FP = true, ""
+		return d
+	}
 	// A nil oldHosts means there was NO prior published snapshot to diff against
 	// (fresh CP start, or an HA-promoted standby whose ConfigStore.snap was never
 	// seeded). Diffing nil→newHosts would record a bogus "add-everything" delta
@@ -265,6 +276,14 @@ func (r *blocklistDeltaRing) newestFP(want int64) (fp string, ok bool) {
 	if newest.Version != want {
 		return "", false
 	}
+	// CHAOS-147: a version whose blocklist was published as absent advertises
+	// no fingerprint. Reporting "" as known would make every data plane that
+	// legitimately kept its own entries read as drifted, and the idle-drift
+	// check would force a full resync on every poll for as long as the control
+	// plane's own list stays unproven.
+	if newest.FP == "" {
+		return "", false
+	}
 	return newest.FP, true
 }
 
@@ -306,6 +325,40 @@ func blocklistSyncedFingerprint(hosts []string) string {
 	return blocklist.FeedSetFingerprint(hosts)
 }
 
+// errBlocklistModeNeedsFullSync declines a delta reply whose target blocklist
+// mode differs from this node's: only the full path swaps list and mode
+// atomically. Not a rejected apply — nothing was mutated.
+//
+// A changed DPI bypass list is declined the same way (CFG-001: control-plane
+// owned): the full path installs it with the patterns it exempts from and
+// re-persists the last-good from the served snapshot, so a bypass change is
+// never carried beside a blocklist delta.
+var errBlocklistModeNeedsFullSync = errors.New("blocklist mode, blocklist exceptions or DPI bypass hosts change is applied by a full snapshot")
+
+// sameHostSet reports whether a and b hold the same hosts once normalized the
+// way the store normalizes exceptions (ListExceptions is already normalized).
+func sameHostSet(a, b []string) bool {
+	want := make(map[string]bool, len(b))
+	for _, h := range b {
+		want[h] = true
+	}
+	got := make(map[string]bool, len(a))
+	for _, h := range a {
+		if h = hostutil.NormalizeHost(strings.TrimSpace(h)); h != "" {
+			got[h] = true
+		}
+	}
+	if len(got) != len(want) {
+		return false
+	}
+	for h := range got {
+		if !want[h] {
+			return false
+		}
+	}
+	return true
+}
+
 // applyBlocklistDeltaSnapshot applies a delta-mode reply on the DP: it advances
 // the blocklist incrementally via bl.ApplyDelta, verifies the result converged
 // to the CP's advertised target fingerprint, then applies the non-blocklist
@@ -319,6 +372,25 @@ func blocklistSyncedFingerprint(hosts []string) string {
 // never advanced to a version whose blocklist we could not verify. This is the
 // "detect divergence → resync, never silently persist it" contract.
 func applyBlocklistDeltaSnapshot(remainder ConfigSnapshot, chain []blocklistDelta, targetFP string) error {
+	// A blocklist mode change (F13) is declined BEFORE any mutation: the chain
+	// edits the list in steps, each published to IsBlocked on its own, so no
+	// step can carry the mode switch without some window judging one list
+	// under the other's mode (which allows what one of them names, or
+	// everything the other does not). The full path installs the target list
+	// and mode in one critical section (applySnapshotBlocklist); the caller
+	// falls through to it in the same poll cycle. A mode change is a rare
+	// operator action, so the extra full pull is cheap.
+	if mode, ok := snapshotBlocklistMode(remainder.BlocklistMode, remainder.Version); ok && mode != bl.Mode() {
+		return fmt.Errorf("%w: %q → %q", errBlocklistModeNeedsFullSync, bl.Mode(), mode)
+	}
+	// The exceptions override the list in either mode, so they are installed
+	// with it, in the full path's one critical section, never beside a delta.
+	if ex := remainder.BlocklistAlwaysAllowed; ex != nil && !sameHostSet(ex, bl.ListExceptions()) {
+		return fmt.Errorf("%w: the blocklist exceptions changed", errBlocklistModeNeedsFullSync)
+	}
+	if bypass := remainder.DPIBypassHosts; bypass != nil && !dpiScanner.SameBypassHosts(bypass) {
+		return fmt.Errorf("%w: the DPI bypass hosts changed", errBlocklistModeNeedsFullSync)
+	}
 	for i := range chain {
 		bl.ApplyDelta(chain[i].Added, chain[i].Removed)
 	}

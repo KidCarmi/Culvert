@@ -162,6 +162,7 @@ capabilities:
   - id: proxy.security.dpi_patterns
     class: customer_managed
     owner: security
+    owner_accessor: [dpiScanner]
     claims:
       - "surface:proxy:content_scan_patterns"
     surfaces:
@@ -179,6 +180,7 @@ capabilities:
   - id: proxy.pac.default_proxy_endpoint
     class: advanced_admin
     owner: platform
+    owner_accessor: [pacArtifactCache, pacStore]
     claims:
       - "surface:proxy:pac_proxy_host"
       - "surface:proxy:pac_proxy_port"
@@ -193,6 +195,28 @@ capabilities:
       persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
       invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
     rationale: "Node-local legacy PAC endpoint (host:port of the default profile), not on the cluster snapshot. Classified advanced_admin while its GUI control carries no data-capability binding; binding it moves it to customer_managed."
+  # MGT-001 data-path row (design §16.6): it changes traffic handling, so its
+  # binding row declares Traffic and the harness also drives a request
+  # through the real proxy handler before and after each write, after a
+  # restart and after a data-plane apply. The owner approved moving this claim
+  # out of the unclassified baseline as advanced_admin (2026-12-23).
+  - id: proxy.security.ssl_bypass
+    class: advanced_admin
+    owner: security
+    owner_accessor: [sslBypass]
+    claims:
+      - "surface:proxy:ssl_bypass"
+    surfaces:
+      api_read: "proxy:GET /api/ssl-bypass"
+      api_write: "proxy:POST /api/ssl-bypass"
+      effective_state: "proxy:GET /api/ssl-bypass"
+    tests:
+      applies: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      rbac: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      audit: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+    rationale: "Operator SSL-bypass pattern list (glob or ~regex hosts never intercepted), cluster-synced, persisted to ssl_bypass.json under the data dir (#2291). Classified advanced_admin because its only GUI control is the legacy static/index.html panel, which discovery cannot extract (no data-capability binding); a React control with a binding and a GUI test moves it to customer_managed. The YAML seed keys (proxy.ssl_bypass_file, proxy.ssl_bypass_patterns[]) stay in the baseline: claiming them is a direct path the harness does not prove yet (Direct)."
   - id: baseline.maint.env
     class: unclassified
     owner: platform
@@ -903,11 +927,6 @@ capabilities:
       - "surface:proxy:snapshot_provenance_tag"
       - "surface:proxy:snapshot_updated_at"
       - "surface:proxy:snapshot_version"
-  - id: baseline.proxy.persisted.ssl
-    class: unclassified
-    owner: platform
-    claims:
-      - "surface:proxy:ssl_bypass"
   - id: baseline.proxy.persisted.support
     class: unclassified
     owner: platform

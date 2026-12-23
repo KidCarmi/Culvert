@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KidCarmi/Culvert/internal/blocklist"
 )
@@ -19,6 +20,11 @@ import (
 // tracker at cleanup. It returns the blocklist's file.
 func armGenerationsForTest(t *testing.T) string {
 	t.Helper()
+	// An earlier test's detached admin-settings save may still be outstanding
+	// (adminSettingsSave returns before its write), and an outstanding save
+	// makes configStoresDurableNow false on its own: drain them first, so the
+	// durability these tests read is the generation tracking under test.
+	adminSettingsSaveWG.Wait()
 	ledgerTestSetup(t)
 	origBL := bl
 	path := filepath.Join(t.TempDir(), "blocklist.txt")
@@ -188,4 +194,23 @@ func TestConfigStoreGenerations_ResetForTest(t *testing.T) {
 	if configStoreGens.Load() != nil {
 		t.Fatal("reset armed an unarmed tracker")
 	}
+}
+
+// An earlier test's detached admin-settings save can still be outstanding
+// when a test here starts (adminSettingsSave returns before the write), and an
+// outstanding save makes configStoresDurableNow false on its own. That made the
+// unarmed control fail under shuffle with "an unsaved mutation was seen" when
+// it ran right after a test that changed an admin setting. The leftover save is
+// held here on adminSettingsMu and released shortly after, as a slow save is.
+func TestConfigStoreGenerations_SetupWaitsOutAnEarlierTestsSave(t *testing.T) {
+	adminSettingsMu.Lock()
+	adminSettingsSave() // blocks on adminSettingsMu: outstanding, like a leftover save
+	release := time.AfterFunc(200*time.Millisecond, adminSettingsMu.Unlock)
+	t.Cleanup(func() {
+		if release.Stop() { // the subtest finished first: release the held save here
+			adminSettingsMu.Unlock()
+		}
+		adminSettingsSaveWG.Wait()
+	})
+	t.Run("unarmed control", TestConfigStoreGenerations_UnarmedIsTheOldBehaviour)
 }

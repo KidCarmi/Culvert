@@ -17,11 +17,15 @@ type Frontend struct {
 	Dynamic  []string            // positions of non-literal data-capability values
 	Tests    map[string]string   // frontendTestKey(file, title) -> runs|skippable
 	Bypass   []string            // positions (and reason) of raw-transport use
+	// Legacy is the legacy GUI channel (frontend/legacy.js, legacy.go); nil
+	// when the extract has no legacy row. Its bindings are merged into
+	// Bindings and Dynamic: a control of either GUI satisfies a gui surface.
+	Legacy *LegacyGUI
 }
 
 // empty reports an extract with no rows at all.
 func (fe *Frontend) empty() bool {
-	return len(fe.Calls) == 0 && len(fe.Bindings) == 0 && len(fe.Dynamic) == 0 && len(fe.Tests) == 0 && len(fe.Bypass) == 0
+	return len(fe.Calls) == 0 && len(fe.Bindings) == 0 && len(fe.Dynamic) == 0 && len(fe.Tests) == 0 && len(fe.Bypass) == 0 && fe.Legacy == nil
 }
 
 // FrontendCall is one call into the gated API client.
@@ -45,7 +49,7 @@ func LoadFrontend(r io.Reader) (*Frontend, error) {
 			continue
 		}
 		c := strings.Split(sc.Text(), "\t")
-		for len(c) < 5 {
+		for len(c) < 6 {
 			c = append(c, "")
 		}
 		if err := fe.row(c); err != nil {
@@ -73,6 +77,9 @@ func (fe *Frontend) row(c []string) error {
 	case "bypass":
 		fe.Bypass = append(fe.Bypass, c[1]+": "+c[4])
 	default:
+		if strings.HasPrefix(c[0], "legacy-") {
+			return fe.legacyRow(c)
+		}
 		return fmt.Errorf("unknown row kind %q", c[0])
 	}
 	return nil
@@ -86,7 +93,8 @@ type routeMatcher struct {
 
 func newRouteMatcher(decls []Decl, component string) *routeMatcher {
 	m := &routeMatcher{routes: map[string]bool{}}
-	for _, d := range decls {
+	for i := range decls {
+		d := &decls[i]
 		if d.Kind != KindRoute || d.Component != component || d.Detail != detailUIRoutes {
 			continue
 		}

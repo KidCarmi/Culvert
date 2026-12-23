@@ -91,6 +91,10 @@ func persistPromotionHandover(reason string) {
 	// Memory holds the leader's values and the file holds the node's own
 	// until the save below lands; a landed write clears this entry.
 	markConfigLedgerRuntimeOnly(path)
+	// ADR-0066 RC3: the settings adopted whole from the leader become this
+	// node's claims now, so the save stamps their sentinels and an adopted
+	// off value survives a restart as leader.
+	claimHAAdoptedSettings()
 	var err error
 	if runGuarded(haPromoteComponent, func() { err = haPromotionHandoverSave() }) {
 		err = errors.New("the admin-settings save panicked (contained)")

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -118,8 +119,35 @@ func runSurface(args []string, out io.Writer) error {
 	return nil
 }
 
+// surfaceVariants replaces the shipped build-variant registry in this
+// package's tests, so a miniature fixture is loaded once instead of once per
+// shipped platform; nil (the shipped registry) in the command. The release
+// builds are checked against whichever registry applies.
+var surfaceVariants map[string][]surface.Variant
+
+// surfaceDepsFromExport turns on the test-only export-data load mode
+// (surface.Options.DepsFromExport, ADR-0067) in this package's tests. The
+// command never sets it: the trusted workflow must not build the pull
+// request's tree (TestDepsFromExport_OnlyTestsSetIt).
+var surfaceDepsFromExport bool
+
+// readBindingsAndHarness loads the behavioural-binding inputs and, with them,
+// the base harness the bindings are compared against. Without -bindings
+// neither is read.
+func readBindingsAndHarness(in *surface.RunInput, f *surfaceFlags) error {
+	if f.bindings == "" {
+		return nil
+	}
+	var err error
+	if in.Bindings, err = bindingsInput(f); err != nil {
+		return err
+	}
+	in.Harness, err = harnessInput(f.base)
+	return err
+}
+
 func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
-	in := &surface.RunInput{Repo: ".", Today: f.today, RequireInputs: f.enforce}
+	in := &surface.RunInput{Repo: ".", Today: f.today, RequireInputs: f.enforce, Options: surface.Options{Variants: surfaceVariants, DepsFromExport: surfaceDepsFromExport}}
 	noop := func() {}
 	var err error
 	if in.Head, err = readOptional(f.manifest); err != nil {
@@ -139,6 +167,9 @@ func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 			return nil, noop, err
 		}
 	}
+	if in.Expansions, err = expansionsInput(in.Governance); err != nil {
+		return nil, noop, err
+	}
 	if f.openapi != "" {
 		if in.OpenAPI, err = os.ReadFile(filepath.Clean(f.openapi)); err != nil { // #nosec G304 G703 -- operator/CI-supplied path of a gate input
 			return nil, noop, fmt.Errorf("surface: read OpenAPI spec: %w", err)
@@ -147,10 +178,8 @@ func surfaceInput(f *surfaceFlags) (*surface.RunInput, func(), error) {
 	if in.Approved, err = readApprovals(f.approvals); err != nil {
 		return nil, noop, err
 	}
-	if f.bindings != "" {
-		if in.Bindings, err = bindingsInput(f); err != nil {
-			return nil, noop, err
-		}
+	if err := readBindingsAndHarness(in, f); err != nil {
+		return nil, noop, err
 	}
 	if f.frontend == "" {
 		return in, noop, nil
@@ -193,6 +222,38 @@ func bindingsInput(f *surfaceFlags) (*surface.BindingsInput, error) {
 		}
 	}
 	return b, nil
+}
+
+// harnessInput reads the behavioural harness (surface.HarnessGlob at the
+// repository root) and the registry from the working tree and, when base is
+// set, from the base revision's git objects. The harness is read with the
+// binding table, at its fixed pattern, so neither the workflow nor a pull
+// request chooses it.
+func harnessInput(base string) (*surface.HarnessInput, error) {
+	h, err := surface.ReadHarnessTree(".")
+	if err != nil {
+		return nil, err
+	}
+	if base == "" {
+		return h, nil
+	}
+	view, err := newGitBase(base)
+	if err != nil {
+		return nil, err
+	}
+	h.Base = map[string][]byte{}
+	for name, e := range view.entries {
+		if ok, _ := path.Match(surface.HarnessGlob, name); !ok || (e.Mode != "100644" && e.Mode != "100755") {
+			continue
+		}
+		if h.Base[name], err = view.ReadFile(name); err != nil {
+			return nil, err
+		}
+	}
+	if h.RegistryBase, err = showAtRev(base, surface.RegistryPath); err != nil {
+		return nil, err
+	}
+	return h, nil
 }
 
 // readOptional returns a file's content, or nil when it does not exist.

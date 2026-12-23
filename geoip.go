@@ -59,6 +59,10 @@ var (
 	geoEnabledFn        = geoip.Enabled
 	geoLookupIPFn       = geoip.LookupByIP
 	geoLookupCachedIPFn = geoip.LookupCachedByIP
+	// geoMemFaultsFn reports contained memory faults on the database's mapped
+	// file and whether the engine has latched degraded (CHAOS-150). Same
+	// convention as the seams above; production never reassigns it.
+	geoMemFaultsFn = geoip.MemoryFaults
 )
 
 // hostIPCache memoises resolveHost's hostname→public-IP resolutions with a

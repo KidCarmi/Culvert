@@ -175,13 +175,15 @@
         "description": "Provide a single pattern or a list.",
         "properties": {
           "pattern": {
-            "type": "string"
+            "type": "string",
+            "x-culvert-capability": "proxy.security.ssl_bypass"
           },
           "patterns": {
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": "array",
+            "x-culvert-capability": "proxy.security.ssl_bypass"
           }
         },
         "type": "object"
@@ -1280,6 +1282,10 @@
             "description": "Standby only. Empty when an automatic promotion would not be refused on synchronization grounds; otherwise the reason (no successful state sync yet in this standby stint, or the last one is older than the 10 minute freshness window). Evaluated on every read. Always empty when the node has no automatic failover path.",
             "type": "string"
           },
+          "auto_promote_listener_blocked": {
+            "description": "Standby with a fencing lease only; absent otherwise. Present when an automatic promotion would be refused because this node's own Control Plane gRPC listener is unavailable (the reason, as on the cp_grpc_listener diagnostics row). Independent of auto_promote_blocked: a freshly synced standby can carry it. Manual promotion is not refused on these grounds.",
+            "type": "string"
+          },
           "config_restart_durable_through": {
             "description": "Present when config_restart_trust is verified or unverified: the last configuration version the startup record shows as durable (0 when none).",
             "format": "int64",
@@ -1875,6 +1881,10 @@
       "DPIBypass": {
         "additionalProperties": false,
         "properties": {
+          "editable": {
+            "description": "false on a managed data-plane node: the bypass list is control-plane-owned (dpi_bypass_hosts). Present on GET only.",
+            "type": "boolean"
+          },
           "hosts": {
             "items": {
               "type": "string"
@@ -5428,9 +5438,11 @@
             "type": "string"
           },
           "ipList": {
+            "description": "Full replacement of the IP-filter entry set (IPs or CIDRs), applied atomically: readers see the previous list or the new one, never an intermediate. Omitted or null leaves the list unchanged; an empty array clears every entry (in \"allow\" mode an empty allowlist denies all traffic). The current mode is kept unless ipFilterMode is sent in the same body. Cannot be combined with ipAdd or ipRemove (400). Any invalid entry refuses the whole request with 400 naming the entry, and no field of the request is applied.",
             "items": {
               "type": "string"
             },
+            "nullable": true,
             "type": "array"
           },
           "ipRemove": {
@@ -6168,6 +6180,7 @@
       },
       "SetYARASettings": {
         "additionalProperties": false,
+        "description": "Partial update: every field is optional, and an omitted field keeps its current value (omitting enabled or alert_degraded never turns them off). The merged result must satisfy timeout_secs 1–60, max_inflight 1–500, and on_timeout / on_saturation each `fail_closed` or `fail_open_with_alert`; otherwise 400 with nothing changed.",
         "properties": {
           "alert_degraded": {
             "type": "boolean"
@@ -6292,6 +6305,10 @@
               "shadow"
             ],
             "type": "string"
+          },
+          "managedDataPlane": {
+            "description": "True on an enrolled data plane, where settings the control plane governs can only be changed on the control plane (CFG-001).",
+            "type": "boolean"
           },
           "proxyPort": {
             "type": "integer"
@@ -6583,6 +6600,10 @@
         "properties": {
           "active_key": {
             "description": "Key id of the active recipient (omitted on error).",
+            "type": "string"
+          },
+          "active_key_unresolved": {
+            "description": "The CULVERT_TAC_ACTIVE_KEY_ID value, present only when keys are trusted but that value names none of them (no key is active, so upload is refused).",
             "type": "string"
           },
           "alg": {
@@ -9425,6 +9446,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -9521,7 +9545,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Add blocklist entry.",
+        "description": "Add blocklist entry. On a managed data plane that enforces its control plane's allow mode the request is refused with 409 before any change (a listed host is an allowed host there, so a local entry would widen the control plane's policy); in block mode a local entry is only a restriction and is accepted.",
         "operationId": "addBlocklistEntry",
         "requestBody": {
           "content": {
@@ -9549,6 +9573,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -9585,7 +9612,7 @@
     },
     "/api/blocklist/exceptions": {
       "delete": {
-        "description": "Removes a host from the blocklist exception list.",
+        "description": "Removes a host from the blocklist exception list. Published to data planes on a control plane (cluster_publish_rejected on a publish refusal); refused with 409 before any change on a managed data plane once its control plane has sent its exceptions, which are then control-plane managed. Until then (an older control plane, or one that sends none) the data plane's exceptions are its own and may be removed, never added, because a removal only restricts.",
         "operationId": "deleteBlocklistException",
         "parameters": [
           {
@@ -9614,6 +9641,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -9685,7 +9715,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Adds host(s) to the blocklist exception list.",
+        "description": "Adds host(s) to the blocklist exception list. The exceptions are cluster-synced (blocklist_always_allowed), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the exceptions are control-plane managed and the request is refused with 409 before any change.",
         "operationId": "addBlocklistException",
         "requestBody": {
           "content": {
@@ -9714,6 +9744,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -9985,7 +10018,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Switches the blocklist between block-list and allow-list mode.",
+        "description": "Switches the blocklist between block-list and allow-list mode. The mode is cluster-synced with the host list it qualifies; on a control plane the change is published to data planes (a refused publish adds cluster_publish_rejected to the response), and on a managed data-plane node it is refused with 409 before any change.",
         "operationId": "setBlocklistMode",
         "requestBody": {
           "content": {
@@ -10014,6 +10047,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -11883,6 +11919,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -11991,6 +12030,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -12527,6 +12569,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -12625,6 +12670,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -13604,7 +13652,7 @@
                 }
               }
             },
-            "description": "Rollback applied, and every store it wrote reached disk\n(`status:rolled_back`, `stores_persisted:true`).\n`runtime_only_surfaces` lists the parts of the snapshot that are\nrestored to the RUNNING configuration but are not persisted by this\npath — they are re-read from admin settings on restart and will\nrevert (CHAOS-46). `warnings` carries the pre-flight validation\nfindings and, when the stored `default_action` is not exactly\n`allow` or `deny` (including an empty value from an older version\nand the legacy `block`), the note that it was applied as deny; the\nsame note is recorded in the `config.rollback` audit detail.\n"
+            "description": "Rollback applied, and every store it wrote reached disk\n(`status:rolled_back`, `stores_persisted:true`).\n`runtime_only_surfaces` lists the parts of the snapshot that are\nrestored to the RUNNING configuration but are not persisted by this\npath — they are re-read from admin settings on restart and will\nrevert (CHAOS-46). `warnings` carries the pre-flight validation\nfindings and, when the stored `default_action` is not exactly\n`allow` or `deny` (including an empty value from an older version\nand the legacy `block`), the note that it was applied as deny; the\nsame note is recorded in the `config.rollback` audit detail.\nOn a managed data-plane node `held_by_control_plane` (also on a\n`dry_run` preview) lists the settings the rollback leaves exactly\nas the control plane last published them (`id`, backup `key`);\nevery other setting of the version is restored (CFG-001).\n"
           },
           "400": {
             "$ref": "#/components/responses/PlainBadRequest"
@@ -13721,6 +13769,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -13983,7 +14034,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "put": {
-        "description": "Set DPI bypass (legacy alias).",
+        "description": "Set DPI bypass (legacy alias of PUT /api/dpi/bypass). Replaces the DPI content-scan bypass host list. The list is cluster-synced (dpi_bypass_hosts), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the list is control-plane managed. A request that adds a host is refused with 409 before any change, and so is any change once the control plane has sent its list; until then (an older control plane, or one that sends none) a request that only removes hosts is accepted, because a removal only narrows the bypass.",
         "operationId": "setContentScanBypass",
         "requestBody": {
           "content": {
@@ -14012,6 +14063,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "description": "Either the stale-writer fence conflict (JSON {error, currentRevision, yourRevision}) because the surface changed since the asserted revision, or on a managed data plane a plain-text refusal of a bypass list the control plane owns (an added host, or any change once the control plane has sent its list). Nothing mutated."
           }
         },
         "security": [
@@ -14901,6 +14955,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -15606,7 +15663,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "put": {
-        "description": "Replaces the DPI content-scan bypass host list.",
+        "description": "Replaces the DPI content-scan bypass host list. The list is cluster-synced (dpi_bypass_hosts), so on a control plane the change is published to data planes; a publish refusal adds cluster_publish_rejected. On a managed data plane the list is control-plane managed. A request that adds a host is refused with 409 before any change, and so is any change once the control plane has sent its list; until then (an older control plane, or one that sends none) a request that only removes hosts is accepted, because a removal only narrows the bypass.",
         "operationId": "setDPIBypass",
         "requestBody": {
           "content": {
@@ -15637,7 +15694,7 @@
             "$ref": "#/components/responses/PlainForbidden"
           },
           "409": {
-            "description": "Stale-writer fence conflict ({error, currentRevision, yourRevision}) — the surface changed since the asserted revision; nothing mutated."
+            "description": "Either the stale-writer fence conflict (JSON {error, currentRevision, yourRevision}) because the surface changed since the asserted revision, or on a managed data plane a plain-text refusal of a bypass list the control plane owns (an added host, or any change once the control plane has sent its list). Nothing mutated."
           },
           "500": {
             "content": {
@@ -15753,6 +15810,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -15851,6 +15911,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -16397,6 +16460,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -16540,6 +16606,9 @@
           },
           "404": {
             "$ref": "#/components/responses/PlainNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -19932,6 +20001,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -22180,6 +22252,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -23306,7 +23381,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Partial update of IP-filter mode/list and rate-limit settings.",
+        "description": "Partial update of IP-filter mode/list and rate-limit settings. The whole body is validated before any field is applied; a 400 changes nothing.",
         "operationId": "updateSecurity",
         "requestBody": {
           "content": {
@@ -23334,6 +23409,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -25051,6 +25129,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -25272,6 +25353,9 @@
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
+          },
           "500": {
             "content": {
               "text/plain": {
@@ -25370,6 +25454,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           },
           "500": {
             "content": {
@@ -27423,6 +27510,26 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Self-lockout refused — a non-empty list does not admit the caller's own client IP (resolved like the admin-UI IP guard, trusted-proxy aware), or that IP could not be determined. The body names the caller's IP. Nothing was changed and nothing was audited; include the address, or send an empty list to allow all. Body is plain text."
+          },
+          "500": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied in memory but failed to persist (audited as settings.ui_allow_ips.unpersisted). Body is plain text."
           }
         },
         "security": [
@@ -28093,6 +28200,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -28391,6 +28501,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -28454,6 +28567,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [

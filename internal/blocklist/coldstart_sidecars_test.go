@@ -76,9 +76,8 @@ func TestColdStart_BlocklistSidecars(t *testing.T) {
 			wantMode: "allow",
 		},
 		{
-			// D1.2-flag 1: literal "block" leaves mode at default. The
-			// loader does not recognize "block" as a valid value — it
-			// is the implicit default when nothing matches "allow".
+			// Literal "block" (what SetModeErr writes) is block mode,
+			// recognized without the unrecognized-value warning.
 			name:     "mode_literal_block_silent_default",
 			mode:     []byte("block"),
 			wantMode: "block",

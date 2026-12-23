@@ -89,8 +89,8 @@ func TestClusterAuth_LastGoodSnapshotKeepsSAMLSessionPolicyLocal(t *testing.T) {
 	cpSecret := []byte("0123456789abcdef0123456789abcdef")
 	snap := ConfigSnapshot{
 		Version:               77,
-		ProxyBaseURL:          "https://proxy.example.test/culvert",
-		TrustForwardedHeaders: true,
+		ProxyBaseURL:          presencePtr("https://proxy.example.test/culvert"),
+		TrustForwardedHeaders: presencePtr(true),
 		DefaultAction:         "deny",
 		PolicyRules: []PolicyRule{{
 			Priority:    1,
@@ -222,8 +222,8 @@ func newClusterAuthLiveSyncFixture(t *testing.T) *clusterAuthLiveSyncFixture {
 
 func (f *clusterAuthLiveSyncFixture) snapshot(baseURL string, knownGroups []string) ConfigSnapshot {
 	return ConfigSnapshot{
-		ProxyBaseURL:          baseURL,
-		TrustForwardedHeaders: true,
+		ProxyBaseURL:          presencePtr(baseURL),
+		TrustForwardedHeaders: presencePtr(true),
 		DefaultAction:         "deny",
 		PolicyRules: []PolicyRule{{
 			Priority:    1,
@@ -372,7 +372,7 @@ func TestClusterAuth_LoginURLUsesCachedBaseURL(t *testing.T) {
 	setupProxyTest(t)
 	snap := ConfigSnapshot{
 		Version:      78,
-		ProxyBaseURL: "https://proxy.example.test/culvert",
+		ProxyBaseURL: presencePtr("https://proxy.example.test/culvert"),
 		IdPProfiles: []*IdPProfile{{
 			ID:      "corp-saml",
 			Name:    "Corp SAML",

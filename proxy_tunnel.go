@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -119,19 +120,11 @@ func dialWebSocketUpstream(w http.ResponseWriter, r *http.Request) (net.Conn, bo
 // plain-HTTP checks before a byte reaches the client: the Upgrade/Connection
 // headers are client-chosen, and an origin that ignores them (any static file
 // server) answers 200 with the file. isWebSocketUpgrade(r) exempted the request
-// from the URL checks in preDispatchBlocked and applyPolicyDecision, so they
-// are applied here, followed by handleHTTP's two response checks.
+// from the file-extension checks in preDispatchBlocked and applyPolicyDecision,
+// so they are applied here, followed by handleHTTP's two response checks. The
+// full-URL threat check is not repeated: preDispatchBlocked runs it for upgrade
+// requests too, before the origin is dialled.
 func relayDeclinedUpgrade(w http.ResponseWriter, r *http.Request, resp *http.Response, match *PolicyMatch, id ProxyIdentity) {
-	if globalSecScanner.Enabled() {
-		if result := globalSecScanner.CheckRequestURL(r.URL); result != nil {
-			cip, _, _ := net.SplitHostPort(r.RemoteAddr)
-			atomic.AddInt64(&statBlocked, 1)
-			recordRequestAuth(cip, r.Method, r.Host, "THREAT_BLOCKED", result.Source, result.Reason, id.Identity, AuthLogFields{AuthSource: id.AuthSource})
-			logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", cip, sanitizeLog(r.Host), sanitizeLog(result.Reason))
-			serveBlockPage(w, r.Host, "Threat Intelligence", result.Reason)
-			return
-		}
-	}
 	if ext := fileBlocker.CheckPath(r.URL.Path); ext != "" {
 		serveHTTPFileBlock(w, r, ext, "declined upgrade", id)
 		return
@@ -566,12 +559,32 @@ func bidiRelayCounted(aDst net.Conn, aSrc io.Reader, bDst net.Conn, bSrc io.Read
 
 // readerConn wraps a net.Conn with a bufio.Reader so that bytes already peeked
 // (e.g. for protocol detection) are not lost when the conn is handed to tls.Server.
+//
+// tunnelHost is the port-stripped CONNECT authority this client leg was
+// authorized for; mitmGetCertificate issues the forged leaf for it when the
+// ClientHello carries no SNI.
 type readerConn struct {
 	net.Conn
-	r io.Reader
+	r          io.Reader
+	tunnelHost string
 }
 
 func (c readerConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// mitmGetCertificate is the GetCertificate hook of every client-facing
+// (forged-leaf) config. The leaf is issued for the client's SNI; a ClientHello
+// without one — every `https://<ip>/` request, since RFC 6066 forbids an IP
+// literal in server_name — gets a leaf for the tunnel's CONNECT host instead of
+// the placeholder "unknown", which no client accepts. It indirects through the
+// certMgr global on every call so CA rotation and test reassignment are
+// respected.
+func mitmGetCertificate(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	tunnelHost := ""
+	if rc, ok := chi.Conn.(readerConn); ok {
+		tunnelHost = rc.tunnelHost
+	}
+	return certMgr.GetCertFor(chi, tunnelHost)
+}
 
 // detectProtocolName returns a human-readable name for the protocol identified
 // by its first byte on the wire. Used for logging when a non-TLS protocol is
@@ -869,7 +882,7 @@ var upstreamSessionCache = tls.NewLRUClientSessionCache(4096)
 //     parser can't read H2 frames, silently falling back to raw relay with zero
 //     file-blocking/DPI/scanning.
 var mitmClientTLSConfig = &tls.Config{
-	GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) { return certMgr.GetCert(chi) },
+	GetCertificate: mitmGetCertificate,
 	MinVersion:     tls.VersionTLS12,
 	NextProtos:     []string{"http/1.1"},
 }
@@ -1138,7 +1151,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 	// Wrap rawClient with the peek buffer so the already-peeked byte isn't lost.
 	// Uses the shared mitmClientTLSConfig (perf F2) so session-ticket keys are
 	// stable across connections and clients can resume.
-	clientTLS := tls.Server(readerConn{Conn: rawClient, r: peekBuf}, mitmClientTLSConfig)
+	clientTLS := tls.Server(readerConn{Conn: rawClient, r: peekBuf, tunnelHost: hostOnly}, mitmClientTLSConfig)
 	if err := clientTLS.HandshakeContext(r.Context()); err != nil {
 		clientTLS.Close()                                                                                                                                         //nolint:errcheck // best-effort cleanup on handshake failure
 		upstreamTLS.Close()                                                                                                                                       //nolint:errcheck // best-effort cleanup on handshake failure
@@ -1347,26 +1360,42 @@ relayLoop:
 			break relayLoop
 		case exUpgrade:
 			// WebSocket upgrade: the protocol switches after the 101 handshake.
-			// Write the raw 101 to the client and fall back to idle-bounded raw
+			// Write the raw 101 to the client and fall back to idle-bounded
 			// relay (H1-only; H2 does not advertise Extended CONNECT).
 			resp := out.resp
 			resp.Write(clientTLS) //nolint:errcheck // best-effort write of buffered response to client
 			resp.Body.Close()     //nolint:errcheck // best-effort
 			shared := newTunnelActivityStamp()
 			done := make(chan struct{}, 2)
-			rawRelay := func(dst, src net.Conn) {
+			// CHAOS-145: relay through clientBR/upstreamBR, NOT the raw conns.
+			// Both legs were parsed through 32 KiB bufio.Readers that fill
+			// greedily, and a tls.Conn hands back a whole record at a time, so
+			// an origin emitting its 101 and its first frames together has
+			// those frames pulled into upstreamBR by http.ReadResponse; a 101
+			// is bodyless, so resp.Body.Close() drains nothing. Relaying the
+			// raw conns read from AFTER the buffered region, and WebSocket
+			// frames are length-prefixed — the peer resumed off a frame
+			// boundary and read payload as a frame header, or blocked for a
+			// message it had already been sent. Same bug class the plain-HTTP
+			// WebSocket path (bidiRelayCounted, above) and the CONNECT bypass
+			// path (clientBuf.Reader.Buffered() flush) each call out by name.
+			// idleCopyCounted takes src SEPARATELY from srcConn for exactly
+			// this: the reader carries the buffered bytes, the conn stays the
+			// idle-deadline anchor. The bridge invariant holds — each
+			// direction reads one peer and writes the other.
+			upgradeRelay := func(dst net.Conn, src io.Reader, srcConn net.Conn) {
 				defer func() {
 					if v := recover(); v != nil {
 						recordCrash("tunnel-relay", "", v)
 						_ = dst.Close()
-						_ = src.Close()
+						_ = srcConn.Close()
 					}
 					done <- struct{}{} // sole sender
 				}()
-				idleCopyCounted(dst, src, src, shared)
+				idleCopyCounted(dst, src, srcConn, shared)
 			}
-			go rawRelay(upstreamTLS, clientTLS)
-			go rawRelay(clientTLS, upstreamTLS)
+			go upgradeRelay(upstreamTLS, clientBR, clientTLS)
+			go upgradeRelay(clientTLS, upstreamBR, upstreamTLS)
 			<-done
 			clientTLS.Close()   //nolint:errcheck // best-effort; unblocks the peer relay goroutine
 			upstreamTLS.Close() //nolint:errcheck // best-effort; unblocks the peer relay goroutine
@@ -1480,6 +1509,11 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 		return exchangeOutcome{kind: exBlocked}
 	}
 
+	// Exact-URL threat intelligence, before the upstream is contacted.
+	if inspectURLThreatBlocked(ex) {
+		return exchangeOutcome{kind: exBlocked}
+	}
+
 	// Scrub client-spoofable forwarded/identity headers on the DECRYPTED inner
 	// request (prevents X-User-Identity spoofing / private XFF leakage), then
 	// strip hop-by-hop headers before forwarding upstream.
@@ -1527,6 +1561,44 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 	}
 	resp.Body.Close() //nolint:errcheck // best-effort cleanup after delivery
 	return exchangeOutcome{kind: exDelivered, closeAfter: closeAfter}
+}
+
+// inspectURLThreatBlocked applies the threat feed's exact-URL check to one
+// decrypted inner request and reports whether it refused it (block emitted,
+// request body closed, nothing forwarded).
+//
+// preDispatchBlocked runs this check for plain HTTP only: a CONNECT arrives
+// there with a host and no URL, and the inner requests never return to it, so
+// without this a listed https:// URL was matched by nothing. The feed's domain
+// row usually refuses the CONNECT first; on a host in the domain allowlist it
+// does not, and the URL row is then the only control left (see
+// docs/operator/threat-feed-domain-allowlist.md).
+//
+// The key is the URL being fetched: https, the tunnel's authorized host (the
+// inner Host was pinned to it above) and the inner path. The feed strips the
+// port and the query, as it does for plain HTTP. A bare IPv6 host is bracketed
+// to form an authority.
+func inspectURLThreatBlocked(ex *inspectExchange) bool {
+	if !globalSecScanner.Enabled() {
+		return false
+	}
+	authority := ex.host
+	if strings.IndexByte(authority, ':') >= 0 {
+		authority = "[" + authority + "]"
+	}
+	path := ex.req.URL.Path
+	result := globalSecScanner.CheckRequestURL(&url.URL{Scheme: "https", Host: authority, Path: path})
+	if result == nil {
+		return false
+	}
+	if ex.req.Body != nil {
+		ex.req.Body.Close() //nolint:errcheck // best-effort; nothing was forwarded
+	}
+	atomic.AddInt64(&statBlocked, 1)
+	recordInspectBlock(ex.id, "THREAT_BLOCKED", result.Source, result.Reason, ex.host, path, ex.match, ex.dec)
+	logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", sanitizeLog(ex.clientIP), sanitizeLog(ex.host), sanitizeLog(result.Reason))
+	ex.responder.blockBeforeResponse("text/plain; charset=utf-8", "Blocked by threat intelligence\r\n")
+	return true
 }
 
 // inspectFileBlocked runs the inner-request file-block checks against a decrypted

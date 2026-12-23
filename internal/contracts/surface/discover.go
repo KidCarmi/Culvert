@@ -43,11 +43,30 @@ type Options struct {
 	// package so fixtures need no module download).
 	Decoders map[string]string
 	// Env is the environment `go list` runs with; nil inherits the process
-	// environment. GOOS=linux, GOARCH=amd64, CGO_ENABLED=0, GOWORK=off and
-	// GOENV=off are always appended: the shipped build, no C toolchain is
+	// environment. Each variant's GOOS and GOARCH, CGO_ENABLED=0, GOWORK=off
+	// and GOENV=off are always appended (Variant.loadEnv): no C toolchain is
 	// ever invoked on the analysed sources, and nothing in the tree redirects
 	// module resolution.
 	Env []string
+	// Variants maps each product component to the build variants discovery
+	// loads (variants.go); nil means the shipped registry, releaseVariants.
+	// Either way the tree's release builds are checked against it
+	// (releaseEvidence).
+	Variants map[string][]Variant
+	// DepsFromExport loads every package outside the checkout from compiler
+	// export data instead of type-checking it from source (ADR-0067). It is
+	// for this repository's test suites only: `go list -export` COMPILES the
+	// packages it lists, the analysed tree included, and the trusted
+	// product-contracts job never builds the pull request's tree. No non-test
+	// file may set it (TestDepsFromExport_OnlyTestsSetIt in cmd/contractcheck).
+	DepsFromExport bool
+	// noReplaceRoots drops the in-checkout replace roots of DepsFromExport,
+	// for the negative control that proves checkoutSyntax fails closed.
+	noReplaceRoots bool
+	// skipEvidence turns that check off for this package's miniature
+	// fixtures, which have no release builds; unexported, so no caller
+	// outside the package can.
+	skipEvidence bool
 }
 
 // Inventory is the result of discovery.
@@ -56,6 +75,26 @@ type Inventory struct {
 	// Issues are reasons discovery is incomplete (load or type errors, a
 	// registry table it cannot read). Any issue fails the contract.
 	Issues []string
+	// Deployments lists every setting a shipped deployment artifact passes
+	// to a product and what it resolved to (discover_deploy.go).
+	Deployments []DeployOccurrence
+	// RouteBodies maps "component:path" of each uiRoutes row to what its
+	// handler decodes from a JSON body (discover_routebody.go).
+	RouteBodies map[string]*RouteBody
+	// Variants is the build variants each product was discovered in.
+	Variants map[string][]Variant
+	// Installers lists every knob, prompt, product invocation and written
+	// setting of the product installers, and what it resolved to
+	// (discover_installer.go).
+	Installers []InstallerOccurrence
+	// Channels describes what each discovery channel covered in this run
+	// (the targets it read and excluded), for the report's channel list.
+	Channels []string
+	// JSONSites classifies every JSON decode site, and JSONUnread lists the
+	// configSurfaces bindings no persisted decode reads
+	// (discover_jsonstore.go).
+	JSONSites  []JSONSite
+	JSONUnread []string
 }
 
 type discoverer struct {
@@ -71,10 +110,39 @@ type discoverer struct {
 	// into a function OUTSIDE this set (os.Expand(s, os.Getenv)) is never
 	// followed, so it counts as an alias (ASTRA round 3).
 	analyzed map[string]bool
+	// bools holds "variant|component:name" of every default-set flag Go's flag
+	// package reads as boolean: the token after it is never its value.
+	bools map[string]bool
+	// setBools holds "variant|component:<set>:-name" of every boolean flag
+	// of any flag set, and flagSets maps "variant|component:<subcommand>" to
+	// the flag sets (enclosing functions) a flag.NewFlagSet of that name
+	// keys (installer channel; installerView keeps the host variants').
+	setBools  map[string]bool
+	flagSets  map[string][]string
+	deploy    []DeployOccurrence
+	installer []InstallerOccurrence
+	channels  []string
+	// handlers are the uiRoutes rows' handlers of the load being read and
+	// bodies what each decodes, over every variant (discover_routebody.go).
+	handlers []routeHandler
+	bodies   map[string]*RouteBody
+	// variant is the build variant being loaded; add records it on every
+	// declaration (Decl.Variants). used is each product's loaded variants.
+	variant string
+	used    map[string][]Variant
+	// jsonSites and jsonUnread are the JSON store channel's report
+	// (discover_jsonstore.go).
+	jsonSites  []JSONSite
+	jsonUnread []string
+	// export and noRoots are Options.DepsFromExport and noReplaceRoots
+	// (discover_exportdeps.go).
+	export  bool
+	noRoots bool
 }
 
 // Discover finds every declaration point of the given products in the
-// repository at repo. It never builds or runs the analysed code.
+// repository at repo. It never builds or runs the analysed code, unless a
+// test sets Options.DepsFromExport.
 func Discover(repo string, products []Product, opts Options) (*Inventory, error) {
 	abs, err := filepath.Abs(repo)
 	if err != nil {
@@ -85,10 +153,13 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 	}
 	d := &discoverer{
 		repo:     abs,
-		fset:     token.NewFileSet(),
 		decoders: opts.Decoders,
-		sinks:    map[types.Object]map[int]bool{},
-		analyzed: map[string]bool{},
+		bools:    map[string]bool{},
+		bodies:   map[string]*RouteBody{},
+		setBools: map[string]bool{},
+		flagSets: map[string][]string{},
+		export:   opts.DepsFromExport,
+		noRoots:  opts.noReplaceRoots,
 	}
 	if d.decoders == nil {
 		d.decoders = DefaultDecoders
@@ -97,61 +168,120 @@ func Discover(repo string, products []Product, opts Options) (*Inventory, error)
 	if env == nil {
 		env = os.Environ()
 	}
-	// GOWORK=off and GOENV=off: a go.work or go env file in the analysed
-	// tree cannot redirect what is loaded (ASTRA round 7).
-	env = append(append([]string{}, env...), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK=off", "GOENV=off")
+	reg := opts.Variants
+	if reg == nil {
+		reg = releaseVariants
+	}
+	if !opts.skipEvidence {
+		d.issues = append(d.issues, releaseEvidence(abs, products, reg)...)
+	}
+	used := map[string][]Variant{}
 	for _, p := range products {
-		if err := d.product(p, env); err != nil {
+		if err := d.productVariants(p, reg[p.Component], env); err != nil {
 			return nil, err
 		}
+		used[p.Component] = reg[p.Component]
 	}
+	d.variant, d.used = "", used
+	d.deployments(products)
+	d.installers(products)
 	sort.Strings(d.issues)
-	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues)}, nil
+	return &Inventory{Decls: dedupe(d.decls), Issues: uniqSorted(d.issues), Deployments: d.deploy,
+		RouteBodies: d.bodies, Variants: used, Installers: d.installer, Channels: d.channels,
+		JSONSites: uniqSites(d.jsonSites), JSONUnread: uniqSorted(d.jsonUnread)}, nil
 }
 
-func (d *discoverer) product(p Product, env []string) error {
-	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax |
-			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
-		Dir:       filepath.Join(d.repo, p.ModuleDir),
-		Fset:      d.fset,
-		Env:       env,
-		ParseFile: d.parseFile,
-	}
-	loaded, err := packages.Load(cfg, "./...")
+func (d *discoverer) product(p Product, v Variant, first bool, base []string) (map[string]bool, error) {
+	// Each variant is a separate load: its own file set, type objects and
+	// env sinks (discover_env.go keys them by type object).
+	// One process-wide file set: a file outside the checkout parsed by an
+	// earlier load is reused (discover_parsecache.go), and its positions
+	// must resolve in this load's file set.
+	d.fset = outsideParseFset
+	d.sinks = map[types.Object]map[int]bool{}
+	d.analyzed = map[string]bool{}
+	// A route handler names a package of this load; one left from an earlier
+	// variant would be looked up in another load's objects (routeBodies).
+	d.handlers = nil
+	d.variant = v.String()
+	env, buildFlags := v.loadEnv(base)
+	dir := filepath.Join(d.repo, p.ModuleDir)
+	patterns, err := d.loadPatterns(dir)
 	if err != nil {
-		return fmt.Errorf("surface: load %s: %w", p.ModuleDir, err)
+		return nil, err
 	}
-	for _, lp := range loaded {
-		for _, e := range lp.Errors {
-			d.issues = append(d.issues, fmt.Sprintf("load error in %s: %v", lp.PkgPath, e))
-		}
+	cfg := &packages.Config{
+		Mode:       d.loadMode(),
+		Dir:        dir,
+		Fset:       d.fset,
+		Env:        env,
+		BuildFlags: buildFlags,
+		ParseFile:  d.parseFile,
+	}
+	loaded, err := d.load(cfg, patterns)
+	if err != nil {
+		return nil, fmt.Errorf("surface: load %s for %s: %w", p.ModuleDir, v, err)
 	}
 	reach, external := d.reachable(loaded, p.Main)
+	if err := d.checkoutSyntax(reach); err != nil {
+		return nil, fmt.Errorf("surface: load %s for %s: %w", p.ModuleDir, v, err)
+	}
+	d.loadErrors(loaded, reach, first)
 	if len(reach) == 0 {
-		return fmt.Errorf("surface: product main %q not found in %s", p.Main, p.ModuleDir)
+		return nil, fmt.Errorf("surface: product main %q not found in %s for %s", p.Main, p.ModuleDir, v)
 	}
 	for mod, v := range external {
 		d.add(Decl{Kind: KindModule, Component: p.Component, Key: mod, Pos: filepath.ToSlash(filepath.Join(p.ModuleDir, "go.mod")), Detail: v})
 	}
+	dirs := map[string]bool{}
 	for _, rp := range reach {
 		d.analyzed[rp.PkgPath] = true
+		for _, f := range rp.GoFiles {
+			if d.insideRepo(f) {
+				dirs[filepath.Dir(f)] = true
+			}
+		}
 	}
 	d.findSinks(reach)
 	d.checkRegistriesReadOnly(p.Component, reach)
 	for _, lp := range reach {
 		d.scan(p.Component, lp)
 	}
+	d.routeBodies(p.Component, reach)
+	d.jsonStores(p.Component, reach)
 	// Every package main in the module must be a declared product or tool.
 	for _, lp := range loaded {
-		if lp.Name == "main" {
+		if lp.Name == "main" && d.ownModule(lp) {
 			d.add(Decl{Kind: KindMain, Component: p.Component, Key: lp.PkgPath, Pos: d.relDir(lp.GoFiles)})
 		}
 	}
-	return nil
+	return dirs, nil
 }
 
-func (d *discoverer) add(x Decl) { d.decls = append(d.decls, x) }
+// loadErrors reports load and type errors: under a product's first variant
+// those of every loaded package, as discovery always has; under any other
+// variant those of the packages the product compiles there. A package
+// outside the product (a Linux-only tool that does not build for windows)
+// cannot hide a declaration of that variant's binary.
+func (d *discoverer) loadErrors(loaded, reach []*packages.Package, first bool) {
+	pkgs := loaded
+	if !first {
+		pkgs = reach
+	}
+	for _, lp := range pkgs {
+		for _, e := range lp.Errors {
+			d.issues = append(d.issues, fmt.Sprintf("load error in %s: %v", lp.PkgPath, e))
+		}
+	}
+}
+
+// add records a declaration of the variant being loaded.
+func (d *discoverer) add(x Decl) {
+	if x.Variants == "" {
+		x.Variants = d.variant
+	}
+	d.decls = append(d.decls, x)
+}
 
 func (d *discoverer) issue(format string, a ...any) {
 	d.issues = append(d.issues, fmt.Sprintf(format, a...))
@@ -203,20 +333,86 @@ func (d *discoverer) parseFile(fset *token.FileSet, filename string, src []byte)
 	if d.insideRepo(filename) {
 		return parser.ParseFile(fset, filename, src, parser.AllErrors|parser.ParseComments|parser.SkipObjectResolution)
 	}
+	return parseOutside(fset, filename, src)
+}
+
+// parseOutsideUncached parses a file outside the checkout and strips it as
+// parseFile describes. parseOutside memoizes it.
+func parseOutsideUncached(fset *token.FileSet, filename string, src []byte) (*ast.File, error) {
 	f, err := parser.ParseFile(fset, filename, src, parser.SkipObjectResolution)
 	if f == nil {
 		return nil, err
 	}
 	for _, decl := range f.Decls {
-		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil {
-			at := fd.Body.Lbrace
-			fd.Body.List = []ast.Stmt{&ast.ExprStmt{X: &ast.CallExpr{
-				Fun: &ast.Ident{NamePos: at, Name: "panic"}, Lparen: at, Rparen: at,
-				Args: []ast.Expr{&ast.BasicLit{ValuePos: at, Kind: token.INT, Value: "0"}},
-			}}}
+		switch dd := decl.(type) {
+		case *ast.FuncDecl:
+			if dd.Body != nil {
+				at := dd.Body.Lbrace
+				dd.Body.List = []ast.Stmt{&ast.ExprStmt{X: &ast.CallExpr{
+					Fun: &ast.Ident{NamePos: at, Name: "panic"}, Lparen: at, Rparen: at,
+					Args: []ast.Expr{&ast.BasicLit{ValuePos: at, Kind: token.INT, Value: "0"}},
+				}}}
+			}
+		case *ast.GenDecl:
+			if dd.Tok == token.VAR {
+				for _, spec := range dd.Specs {
+					for _, v := range spec.(*ast.ValueSpec).Values {
+						emptyCompositeLits(v)
+					}
+				}
+			}
 		}
 	}
 	return f, err
+}
+
+// emptyCompositeLits drops the elements of every composite literal in a
+// package-level variable initializer OUTSIDE the checkout, for the reason
+// function bodies are replaced: importers need the variable's type, never
+// its value, and the standard library's tables (unicode, idna, norm) made
+// type-checking these elements the largest share of every load. A
+// literal's type is its type expression, except an array literal of
+// length [...], whose length IS its element count: an unkeyed one is
+// rewritten to the identical type [N]T, and a keyed one (its length
+// follows from constant index values) keeps its elements, with only the
+// literals nested inside it emptied. The operand of len or cap is left
+// whole: len of an array is constant only when the operand holds no
+// function call or receive, so emptying [64]int{f()} would turn
+// uint64(1) << len(...) from a valid shift into an overflowing constant.
+// The callee is unparenthesised first: (len)(x) and ((len))(x) are the
+// same builtin call, and parentheses are the only other way to spell it,
+// since a builtin can be neither renamed nor passed as a value.
+func emptyCompositeLits(e ast.Expr) {
+	ast.Inspect(e, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && (id.Name == "len" || id.Name == "cap") {
+				return false
+			}
+		}
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		if at, ok := lit.Type.(*ast.ArrayType); ok {
+			if open, ok := at.Len.(*ast.Ellipsis); ok {
+				if keyedElements(lit.Elts) {
+					return true
+				}
+				at.Len = &ast.BasicLit{ValuePos: open.Ellipsis, Kind: token.INT, Value: strconv.Itoa(len(lit.Elts))}
+			}
+		}
+		lit.Elts = nil
+		return false
+	})
+}
+
+func keyedElements(elts []ast.Expr) bool {
+	for _, e := range elts {
+		if _, ok := e.(*ast.KeyValueExpr); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // reachable returns the packages discovery must ANALYSE: every package

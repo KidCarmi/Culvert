@@ -52,6 +52,18 @@ func checkGeoDatabaseForRules(rules []PolicyRule) []OperatorContractCheck {
 		reason = "the configured GeoIP database failed to load (" + sanitizeLog(msg) + ")"
 		action = "Put a readable, valid .mmdb file at the path shown under the GeoIP settings. Culvert retries that path automatically (every two minutes at most) and loads it without a restart; a different path still needs the setting changed and a restart. Until it loads these rules never match."
 	}
+	// CHAOS-150: a database that loaded and then lost its mapping is a third
+	// cause, and it must not inherit the failed-load ACTION above. Nothing
+	// retries this one: the deferred loader only re-attempts a load that failed
+	// at STARTUP, and GEO-1 (internal/geoip/geoip.go) records why this engine has
+	// no reload path at all — closing a reader an in-flight lookup may still
+	// hold is itself a process kill. Telling the operator that Culvert retries
+	// every two minutes would be telling them to wait for something that will
+	// never happen while the country half of policy is silently not enforcing.
+	if faults, degraded := geoMemFaultsFn(); degraded {
+		reason = fmt.Sprintf("the GeoIP database's memory mapping faulted after a healthy open (%d contained fault(s)) and country lookups were switched off to keep the gateway alive", faults)
+		action = "Treat the data volume as suspect: the .mmdb was readable at startup and could not be read later, which usually means the filesystem or the device under it. Check the volume, replace the GeoIP database file, then restart Culvert — nothing retries this automatically and there is no reload path. Until the restart these rules never match."
+	}
 	return []OperatorContractCheck{{
 		Code:   "geoip_database_for_rules",
 		Status: diagWarn,

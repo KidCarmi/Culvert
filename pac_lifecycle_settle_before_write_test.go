@@ -85,7 +85,7 @@ func TestPACBoundary_W4_ImportAndRollbackDeferTargetWhileSettlementCannotPersist
 	cur := pacProfiles.Get()
 	rb := configBackup{Version: configBackupVersion, PACProfiles: []pac.Profile{later}, PACPools: cur.Pools,
 		PACProxyHost: pacStore.Get().ProxyHost, PACProxyPort: pacStore.Get().ProxyPort, PACExclusions: pacStore.Get().Exclusions}
-	if err := applyPACFromBackup(&rb); err == nil {
+	if err := applyPACFromBackup(&rb, currentLocalAuthority()); err == nil {
 		t.Fatal("the rollback must report the deferred PAC profiles slice")
 	}
 	if p, ok := pacBoundaryProfile(t, "branch-il"); !ok || p.Revision != 2 || pac.ProfileSpecDigest(p) != pac.ProfileSpecDigest(spec) {
@@ -96,7 +96,7 @@ func TestPACBoundary_W4_ImportAndRollbackDeferTargetWhileSettlementCannotPersist
 	}
 	// Persistence recovers: the rollback applies, settling X first.
 	pac.LifecycleWriteHook = nil
-	if err := applyPACFromBackup(&rb); err != nil {
+	if err := applyPACFromBackup(&rb, currentLocalAuthority()); err != nil {
 		t.Fatalf("rollback once X can be settled: %v", err)
 	}
 	pacTargetRestartAndAssert(t, opX, spec, func(t *testing.T, stage string, _ map[string]any) {
