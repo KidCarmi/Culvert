@@ -99,7 +99,11 @@ back door. Shipped: ENABLE goes through the durable-write chokepoint, which also
 renames OVER a symlink standing at the predictable path rather than writing
 through it and reports to the CHAOS-45 observers, so a read-only or full data
 directory now degrades the storage row and fires the same alert it does for
-every other persisted store instead of reaching only the admin who clicked;
+every other persisted store instead of reaching only the admin who clicked —
+the DISABLE direction deliberately stays off that plane, because notifying its
+failures with no matching success seam would latch the storage row with nothing
+able to clear it by evidence, which is the same reason `WriteFileExclusive` is
+not wired to those observers either;
 DISABLE fsyncs the parent directory, and an already-absent sentinel still
 confirms an earlier removal so the retry after a failed toggle can complete what
 that toggle could not. **The rule an independent review had to teach this fix**

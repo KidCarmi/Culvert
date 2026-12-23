@@ -125,9 +125,10 @@ Two ways to turn CDR on, and either one is enough — you do not need both:
    > fsynced, together with the data directory's own entry for them, before
    > the API answers. A **500** from the toggle means the decision did NOT
    > reach the disk and the running process kept its previous posture: retry
-   > it, and check the operator contract's storage row, because a failure
-   > here is counted and alerted exactly like a failed write of any other
-   > persisted store. A **200** means the change is on the disk; if the
+   > it. When the failure was on the *enable* direction, check the operator
+   > contract's storage row too: that write goes through the same chokepoint
+   > as every other persisted store, so it is counted and alerted there. A
+   > failed *disable* is reported to you and nowhere else. A **200** means the change is on the disk; if the
    > directory fsync that *confirms* it could not complete, the change has
    > still taken effect for every reader and for the next boot, and the log
    > carries `the runtime-enable sentinel is … but its directory fsync did not

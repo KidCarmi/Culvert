@@ -99,7 +99,7 @@ attacker, no unusual configuration and no second fault.
 | 3 | Admin disables CDR; power loss within the writeback window | Unlink lost. CDR silently returns at the next boot. Fail-closed direction, but a toggle whose two halves have different durability is its own operational surprise. | The unlink fsyncs the parent directory; the disable survives. |
 | 4 | Data directory read-only or full when the toggle is written | `os.WriteFile` fails, HTTP 500 to the one admin who clicked. The storage row of the operator contract, its metric and its alert do not move — the write was never at the chokepoint that counts them. | Routed through `fileutil.AtomicWrite`, so the failure degrades the storage row and fires the same alert as every other persisted store, and a later success clears it by evidence. |
 | 5 | A symlink stands at `<dataDir>/cdr_enabled` | `O_CREAT` without `O_EXCL`/`O_NOFOLLOW` writes **through** it; a target on a tmpfs the next boot clears reads back as "never enabled". `perm` applies only on creation, so a pre-existing mode is kept. | The rename replaces whatever stands at the path with a 0600 regular file this call created. |
-| 6 | Toggle called on an already-absent sentinel | Idempotent no-op. | Unchanged — nothing was altered, so nothing is fsynced and no directory is opened. |
+| 6 | Toggle called on an already-absent sentinel | Idempotent no-op. | Still a no-op for the sentinel, and still reports success — but it DOES open and fsync the data directory, so that a retry after an unconfirmed unlink can confirm it (row 9). A directory that is not there is tolerated. |
 | 7 | The *confirming* parent-directory fsync fails (EIO) after a successful unlink | Not reachable; no fsync existed. | The unlink has already landed, so memory follows the disk: `cfg.Enabled` goes false, the pool transition and the audit entry both happen, the API answers 200, and the unconfirmed durability is logged. See §9a — the first shape of this fix got this backwards. |
 | 8 | `AtomicWrite` returns `ErrReplacedNotSynced` on an enable (rename succeeded, directory fsync failed) | Not reachable. | Same rule, and the one `fileutil` names explicitly: the sentinel is at the path, so the flag follows it rather than rolling back. |
 | 9 | The operator retries a disable whose fsync did not confirm | Not reachable. | The retry finds nothing to unlink and still fsyncs the directory, so it can confirm what the first call could not. A missing data directory is tolerated as the state already asked for. |
@@ -201,9 +201,22 @@ no temp survives.
 
 Before: zero signals on the losing path, by construction — the lost enablement
 produces the ordinary "CDR is off" boot, and the failing-write path produced an
-HTTP 500 and nothing else. After: the failing-write path joins the CHAOS-45
-durable-write plane (metric, operator-contract storage row, rate-limited alert,
-and a success seam that can clear it by evidence rather than by elapsed time).
+HTTP 500 and nothing else. After: the failing-write path on the ENABLE
+direction joins the CHAOS-45 durable-write plane (metric, operator-contract
+storage row, rate-limited alert, and a success seam that can clear it by
+evidence rather than by elapsed time), because that is the direction that goes
+through the chokepoint the plane watches.
+
+**The disable direction deliberately does not, and the asymmetry is the plane's
+own rule rather than an oversight.** A failing `os.Remove` (EROFS or EIO on a
+remounted volume), a failing `os.MkdirAll`, and a failing directory fsync all
+reach the operator through the handler's 500 (or, for the fsync, the 200 and
+the "did not confirm" log line) and through nothing else. Wiring them to the
+failure observer would latch the storage row with **no success seam able to
+clear it by evidence** — which is exactly why `fileutil.WriteFileExclusive`,
+the other durable helper off the chokepoint, is "deliberately NOT wired to the
+AtomicWrite observers". A one-sided notification is worse than none, so the
+claim is narrowed to the enable path rather than the plane widened to carry it.
 The *losing* path is now closed rather than instrumented, which is the better
 outcome and the only honest one available: see §4 and §9 for why a detector
 cannot be built on the disk state alone.

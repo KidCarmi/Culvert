@@ -31,9 +31,13 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   path rather than a write through a symlink standing at it), and a removal
   fsyncs the directory so a disable cannot be undone by a crash either. A
   toggle that cannot be made durable now answers **500** and leaves the running
-  process on its previous posture, and the failure is counted, surfaced in the
+  process on its previous posture, and on the enable direction — the one that
+  goes through the chokepoint — the failure is also counted, surfaced in the
   operator contract's storage row and alerted like any other failed durable
-  write, instead of reaching only the one admin who clicked. An already-absent
+  write, instead of reaching only the one admin who clicked. A failure on the
+  disable direction still reaches that admin alone: notifying the storage row
+  from a path with no matching success seam would latch it with nothing able to
+  clear it. An already-absent
   sentinel stays the idempotent no-op it has always been, and still confirms
   the durability of an earlier removal, so the retry after a failed toggle can
   complete what that toggle could not. Both durable operations change the file
