@@ -2,6 +2,12 @@
 
 ## 0. Current status (authoritative)
 
+**2026-12-23: the program is closing, PENDING the final audit (§34.5).** See the
+[closeout](#34-program-closeout-2026-12-23) and
+[CI-OPERATIONS](../docs/engineering/CI-OPERATIONS.md). Where this section or a
+later one disagrees with the closeout, the closeout wins. The rest of this
+section is the status as of 2026-09-25.
+
 As of 2026-09-25, main `fb0e92c` (#1498, the lane start order, §18.5.1)
 plus the second determinism slice (§19.1); before it, main `b59c054` (#1497: per-platform qualification pulls,
 §21.7.1; the first build-once release, `v1.0.244`, §21.7.2) plus the lane
@@ -5620,6 +5626,151 @@ known.
   cost, since one earlier run waited 51 s, but they are the figure to watch.
 
 **Decision: keep the split.**
+
+## 34. Program closeout (2026-12-23)
+
+**Status: PENDING the final audit (§34.5).** After it, the program is in maintenance. Operating rules, baselines,
+thresholds and reopening conditions are in
+[CI-OPERATIONS](../docs/engineering/CI-OPERATIONS.md). This section is the
+summary; each row links to the section that holds its evidence.
+
+Labels used below:
+
+* **Controlled:** paired runs on the same commit.
+* **Observed:** read from Actions job times or logs of ordinary runs.
+* **Estimate:** derived, not measured as an outcome.
+
+### 34.1 Architecture: before and now
+
+| | Before | Now |
+|---|---|---|
+| PR gates | Overlapping workflows, about 40–60 min of jobs (§7, estimate) | Two gates, Fast and Deep, chosen by what changed (§1) |
+| Race suite | One process, run again for coverage | 8 root shards on 4 runners plus a non-root lane; coverage from the same run (§9, §13–15, §31) |
+| Floors | Their own job after the verdict | Inside the verdict job, one queue wait fewer (§23) |
+| Main evidence | Race ran in both QA and Security | One owner per event (§10) |
+| Release | Image rebuilt on the tag; `latest` could move before the verdict (§5a) | One candidate, tested, then promoted by digest (§21) |
+| Compiler | Several pins | One `go.mod` toolchain, enforced by tests (§20) |
+| Drift detection | None | Weekly same-commit audit and trend report (§17) |
+
+### 34.2 Adopted
+
+| Change | Result | Evidence |
+|---|---|---|
+| Sharded race in Fast (§15) | Fast 27.7–34.6 → 11.9–12.2 min, for 11–14 more runner minutes | Observed, 8 and 2 runs |
+| Lane start order (§18.5.1, §27.2) | About 7 % less Fast runner time; later about 11 % off the lane | Controlled |
+| One lint analysis (§22.6) | Code Review 450 → 35 s per push | Observed (§26.4) |
+| bcrypt and PBKDF2 test cost (§26.2, §32.2) | Root Determinism −8.4 % adjusted from the root PBKDF2 change | Controlled, 4 pairs |
+| Contract parse cache (§27.5) | Lane −48 % | Controlled, 4 pairs |
+| Two shards per runner (§28.1) | Billed root minutes −42.9 %, no material delay | Controlled, 5 pairs |
+| Variant 2 (§31) | Race stage −3.1 min median; root minutes +15 % billed | Controlled, 4 pairs |
+| Contract tests from export data (ADR-0067) | −75 % and −45 % for the two packages, warm cache | Controlled, local only |
+| Determinism split (§33) | 86 s controlled; 149 s observed | Both |
+
+### 34.3 Rejected
+
+| Idea | Why |
+|---|---|
+| `mcp/execution` in its own job (§18.5.1) | No runner time saved, no earlier PR completion |
+| Lint cache seeded from main (§22.5) | A small root edit still took 334 s of 340 s |
+| Parallel contract tests, `GOGC` (§30.3) | Under 10 % of one package |
+| `t.Parallel` in root (§32.4) | 56 s against a 60 s bar; weakens audit-ring assumptions |
+| Moving tests out of root (§33.2) | 25–50 s for 116 files moved |
+| Sharding Determinism (§32.5) | Would hide the interference it looks for |
+| Adaptive scheduling (§28.3) | No reliable capacity input |
+| Automatic artifact retry (§28.5) | One fault seen; failing closed is safer |
+
+### 34.4 Performance and cost now
+
+Observed on green first attempts. Load was low.
+
+| Gate | n | Wall median (range), min | Runner min | Billed min | Peak jobs per run |
+|---|---|---|---|---|---|
+| Fast, code PR | 10 | 9.6 (8.5–11.9) | 51 | 62 | 12 |
+| Deep, code PR | 10 | 17.2 (14.9–18.4) | 27 | 31 | 4 |
+| Fast / Deep, docs PR | 2 | 1.1 / 0.7 | 1 / 0.3 | 3 / 2 | 1 |
+| QA, main | 14 | 18.8 (16.2–22.0) | 75 | 83 | 10 |
+| Security, main | 18 | 3.5 (2.5–4.3) | 10 | 15 | 9 |
+| CI, main | 13 | 19.6 (16.9–22.6) | 25 | 29 | 2 |
+| CI, tag release | 13 | 14.4 (12.6–15.3) | 23 | 37 | 5 |
+| Security, tag | 13 | 36.9 (31.8–48.1) | 46 | 51 | 10 |
+
+Windows: Fast and Deep from 2026-12-22T18:09Z (after the split); the others
+from 2026-12-20T17:32Z (after Variant 2). Billed minutes are each job rounded
+up; a public repository is not charged for them.
+
+**Concurrency (observed).** In two busy windows (12-22 16:30–18:40Z, 728 jobs;
+12-23 05:00–06:25Z, 282 jobs) running jobs touched the account limit of 40.
+Queue per job was 8 s at the median, 22–26 s at p90 and 93 s at worst. On
+2026-12-16 the median was 13–26 **minutes** (§22.2).
+
+**Not measured:** the current design under sustained saturation. No such period
+has occurred since. The closest is the seven-PR burst in §31.4.
+
+### 34.5 Equivalence, race detection, determinism, contracts
+
+* **Final audit, on main `b94abb49c`: run 51269452222, in progress.**
+* **Earlier audits of Variant 2:** 50652797147 and 50911160105, both green.
+* **The scheduled audit has passed once in 13 runs:** 2026-12-20 (50591653099),
+  on the 4-shard partition. The 12 before it failed, from causes since fixed
+  (§24.5, §25, §29). The first scheduled audit of Variant 2 is due 2026-12-27.
+  If it fails, that is a reopening condition only if the partition is the cause.
+* **Race detector:** on for every shard, the lane and the reference.
+* **Determinism:** every package twice, shuffled; root is still one process.
+* **Contracts:** the trusted gate still runs base-branch code and never builds
+  the pull request (ADR-0067). The fast loader is used only by tests.
+* **Coverage exceptions:** none.
+
+### 34.6 Fail-closed guarantees
+
+| Guarantee | Seen working |
+|---|---|
+| Missing, truncated or failed shard evidence fails the gate | Fault dispatches (§26.3, §28.2) |
+| A coverage breach fails the gate | Fault dispatches (§26.3, §28.2) |
+| No tag or promotion without green QA **and** Security for that commit | `ad85d11ff` and `0f63dcfc3`: QA was cancelled by a newer merge, and both were refused |
+| An infrastructure fault stops a release | `v1.0.617` (51263570722): the registry login timed out, so no release was made and no version tag moved |
+| A re-run cannot turn a red audit green | §17.7 |
+| Production binaries cannot use the cheap test hashing cost | §26.2 |
+
+### 34.7 Limitations and accepted trade-offs
+
+* **The production-cost hashing suite does not block a tag release.** It runs on
+  the tag, next to publication. `v1.0.616` was published at 05:47Z and that
+  suite went green at 06:11Z. Main's QA, which does block, uses the test cost.
+  The suite detects a problem about 25 min after publication; it does not
+  prevent one.
+* **Open security action (owner): `v*` tag creation is not restricted.** The
+  `v-tag-protection` ruleset blocks deleting and moving a tag, not creating one.
+  Someone with push access can tag an arbitrary tree, and the release guard is
+  read from that tree (§5a). Add the creation rule with only
+  `github-actions[bot]` allowed to bypass it.
+* **Installer, upgrade and catalog end-to-end runs are advisory** for a release
+  (`release-evidence.txt`). Making them mandatory is an owner decision.
+* **Main is guarded by a ruleset, not by required checks.** Only the owner
+  account can update it, and GitHub itself does not require Fast or Deep to be
+  green (§5, step 1).
+* **Quick successive merges** cancel the earlier commit's QA run, so that commit
+  gets no release.
+* **Variant 2 doubles concurrent root runners** and loses its gain when the
+  account is saturated (§31.4).
+* **The trend report cannot warn yet:** its baseline has no named reviewer.
+
+### 34.8 Backlog, classified
+
+**Genuine blockers to closing the program: none.** The first row is the one item
+with security weight; it is a repository setting, not pipeline work.
+
+| Item | Class |
+|---|---|
+| Restrict `v*` tag creation (§34.7) | Maintenance (owner), do first |
+| First scheduled audit of Variant 2 (2026-12-27) | Maintenance |
+| Name a reviewer for `ci-perf-baseline.json` | Maintenance (owner) |
+| Require Fast and Deep in the main ruleset | Maintenance (owner) |
+| Group `go.etcd.io/*` in Dependabot (§31.4) | Maintenance (owner) |
+| `TestShadowExitC7_LatencyBudget` | Closed: 0 failures in 80 runs (§28.2) |
+| Re-measure under saturation | Deferred, until it happens |
+| Lifecycle mutation campaign | Deferred |
+| Admission controller, artifact retry, larger runners | Deferred; needs a [reopening condition](../docs/engineering/CI-OPERATIONS.md#7-reopening-the-program) |
+| Installer end-to-end as a mandatory gate; production-cost suite before publish | Deferred, owner decision on release policy |
 
 ## Package-isolation follow-up (2026-09-30)
 
