@@ -808,6 +808,30 @@ components:
           type: integer
           format: int64
           description: Durable per-store mutation generation. Echo it back as the optional `ifVersion` query parameter on POST/PUT/DELETE for optimistic concurrency; a mismatch returns the structured 409 conflict ({error, currentVersion, yourVersion}).
+    ThreatFeedSources:
+      type: object
+      required: [feed_enabled, sources, urlhaus_auth_key_set]
+      additionalProperties: true
+      properties:
+        feed_enabled: { type: boolean }
+        urlhaus_auth_key_set: { type: boolean }
+        sources:
+          type: array
+          items:
+            type: object
+            required: [id, name, enabled, state, entries, authenticated]
+            additionalProperties: true
+            properties:
+              id: { type: string }
+              name: { type: string }
+              enabled: { type: boolean }
+              state: { type: string, enum: [disabled, never_synced, healthy, stale, access_refused, failing] }
+              reason: { type: string }
+              http_status: { type: integer }
+              last_attempt: { type: string, format: date-time }
+              last_success: { type: string, format: date-time }
+              entries: { type: integer }
+              authenticated: { type: boolean }
     MetricsConfig:
       type: object
       required: [tokenSet, path]
@@ -2380,6 +2404,14 @@ components:
         ifRevision:
           type: string
           description: "Optional stale-writer fence (2E-A): the `revision` from the matching GET. When present, a mismatch refuses the write with the structured 409 and no mutation; when absent, the legacy last-writer-wins contract applies."
+    SetThreatFeedSources:
+      type: object
+      additionalProperties: false
+      x-culvert-sensitive: true
+      properties:
+        urlhaus: { type: boolean }
+        openphish: { type: boolean }
+        urlhaus_auth_key: { type: string, format: password }
     SetMetricsToken:
       type: object
       required: [token]
@@ -9627,6 +9659,64 @@ paths:
           content:
             application/json:
               schema: { type: object, additionalProperties: true }
+        '403': { $ref: '#/components/responses/PlainForbidden' }
+  /api/security-scan/feeds/sources:
+    get:
+      operationId: getThreatFeedSources
+      tags: [security]
+      summary: Threat-list sources
+      description: >-
+        Returns, for each third-party threat list, whether this node fetches it
+        and its state (disabled, never_synced, healthy, stale, access_refused,
+        failing), and whether a URLhaus Auth-Key is saved. Never returns the key.
+      security:
+        - sessionCookie: []
+        - basicAuth: []
+      x-culvert-visibility: admin-supported
+      x-culvert-permission: viewer
+      x-culvert-tenant-scope: appliance
+      x-culvert-stability: stable
+      x-culvert-idempotency: safe
+      x-culvert-introduced-version: 2.2.0
+      responses:
+        '200':
+          description: Threat-list sources.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ThreatFeedSources' }
+        '403': { $ref: '#/components/responses/PlainForbidden' }
+    post:
+      operationId: setThreatFeedSources
+      tags: [security]
+      summary: Set threat-list sources
+      description: >-
+        Turns a third-party threat list on or off for this node, and sets or
+        clears the operator's own URLhaus (abuse.ch) Auth-Key. Absent fields are
+        unchanged. Turning a list off removes its entries at once. Node-local:
+        not versioned, exported or synchronised to other nodes.
+      security:
+        - sessionCookie: []
+        - basicAuth: []
+      x-culvert-visibility: admin-supported
+      x-culvert-permission: admin
+      x-culvert-tenant-scope: appliance
+      x-culvert-stability: stable
+      x-culvert-idempotency: idempotent
+      x-culvert-introduced-version: 2.2.0
+      x-culvert-danger-level: medium
+      x-culvert-audit-event: threatfeed.sources
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SetThreatFeedSources' }
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ThreatFeedSources' }
+        '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
   /api/security-scan/feeds/sync:
     post:

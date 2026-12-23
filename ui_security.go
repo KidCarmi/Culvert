@@ -2340,6 +2340,7 @@ func registerSecurityRoutes(mux *http.ServeMux) {
 
 	// ── Security scanning (ClamAV / YARA / Threat Feeds) ─────────────────
 	mux.HandleFunc("/api/security-scan/status", apiSecScanStatus)                   // GET
+	mux.HandleFunc("/api/security-scan/feeds/sources", apiSecFeedSources)           // GET/POST — which lists are fetched, URLhaus Auth-Key
 	mux.HandleFunc("/api/security-scan/feeds/sync", apiSecFeedsSync)                // POST — force immediate sync
 	mux.HandleFunc("/api/security-scan/feeds/domain-allowlist", apiDomainAllowlist) // GET/PUT — threat feed domain allowlist
 	mux.HandleFunc("/api/security-scan/yara/reload", apiSecYARAReload)              // POST — reload YARA rules from dir

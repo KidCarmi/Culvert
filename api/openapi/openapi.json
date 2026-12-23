@@ -6172,6 +6172,23 @@
         },
         "type": "object"
       },
+      "SetThreatFeedSources": {
+        "additionalProperties": false,
+        "properties": {
+          "openphish": {
+            "type": "boolean"
+          },
+          "urlhaus": {
+            "type": "boolean"
+          },
+          "urlhaus_auth_key": {
+            "format": "password",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "x-culvert-sensitive": true
+      },
       "SetUIAllowIPsBody": {
         "additionalProperties": false,
         "properties": {
@@ -6706,6 +6723,80 @@
           "effective_enabled",
           "credential_set",
           "status"
+        ],
+        "type": "object"
+      },
+      "ThreatFeedSources": {
+        "additionalProperties": true,
+        "properties": {
+          "feed_enabled": {
+            "type": "boolean"
+          },
+          "sources": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "authenticated": {
+                  "type": "boolean"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "entries": {
+                  "type": "integer"
+                },
+                "http_status": {
+                  "type": "integer"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "last_attempt": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "last_success": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "disabled",
+                    "never_synced",
+                    "healthy",
+                    "stale",
+                    "access_refused",
+                    "failing"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "enabled",
+                "state",
+                "entries",
+                "authenticated"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "urlhaus_auth_key_set": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "feed_enabled",
+          "sources",
+          "urlhaus_auth_key_set"
         ],
         "type": "object"
       },
@@ -23886,6 +23977,97 @@
         "x-culvert-danger-level": "medium",
         "x-culvert-idempotency": "idempotent",
         "x-culvert-introduced-version": "1.0.0",
+        "x-culvert-permission": "admin",
+        "x-culvert-stability": "stable",
+        "x-culvert-tenant-scope": "appliance",
+        "x-culvert-visibility": "admin-supported"
+      }
+    },
+    "/api/security-scan/feeds/sources": {
+      "get": {
+        "description": "Returns, for each third-party threat list, whether this node fetches it and its state (disabled, never_synced, healthy, stale, access_refused, failing), and whether a URLhaus Auth-Key is saved. Never returns the key.",
+        "operationId": "getThreatFeedSources",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreatFeedSources"
+                }
+              }
+            },
+            "description": "Threat-list sources."
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainForbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "summary": "Threat-list sources",
+        "tags": [
+          "security"
+        ],
+        "x-culvert-idempotency": "safe",
+        "x-culvert-introduced-version": "2.2.0",
+        "x-culvert-permission": "viewer",
+        "x-culvert-stability": "stable",
+        "x-culvert-tenant-scope": "appliance",
+        "x-culvert-visibility": "admin-supported"
+      },
+      "post": {
+        "description": "Turns a third-party threat list on or off for this node, and sets or clears the operator's own URLhaus (abuse.ch) Auth-Key. Absent fields are unchanged. Turning a list off removes its entries at once. Node-local: not versioned, exported or synchronised to other nodes.",
+        "operationId": "setThreatFeedSources",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetThreatFeedSources"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreatFeedSources"
+                }
+              }
+            },
+            "description": "Updated."
+          },
+          "400": {
+            "$ref": "#/components/responses/PlainBadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/PlainForbidden"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "summary": "Set threat-list sources",
+        "tags": [
+          "security"
+        ],
+        "x-culvert-audit-event": "threatfeed.sources",
+        "x-culvert-danger-level": "medium",
+        "x-culvert-idempotency": "idempotent",
+        "x-culvert-introduced-version": "2.2.0",
         "x-culvert-permission": "admin",
         "x-culvert-stability": "stable",
         "x-culvert-tenant-scope": "appliance",

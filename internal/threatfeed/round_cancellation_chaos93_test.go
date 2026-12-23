@@ -37,7 +37,7 @@ func TestFetchTextFeed_HonoursContextCancellation(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() {
-		_, err := tf.fetchTextFeed(ctx, srv.URL, sourceURLhaus, map[string]entry{}, map[string]entry{})
+		_, _, err := tf.fetchTextFeed(ctx, srv.URL, sourceURLhaus, map[string]entry{}, map[string]entry{})
 		errc <- err
 	}()
 

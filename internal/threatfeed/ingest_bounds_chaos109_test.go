@@ -46,7 +46,7 @@ func TestCommentOnlyBodyIsChargedToTheByteBudget(t *testing.T) {
 
 	tf := New()
 	urls, domains := map[string]entry{}, map[string]entry{}
-	n, err := tf.fetchTextFeed(context.Background(), srv.URL, sourceURLhaus, urls, domains)
+	n, _, err := tf.fetchTextFeed(context.Background(), srv.URL, sourceURLhaus, urls, domains)
 	if err == nil {
 		t.Fatal("a comment-only body past the byte budget was scanned to completion; " +
 			"maxFeedLines cannot bound it because no line is ever charged")
@@ -80,7 +80,7 @@ func TestLegitimateFeedWithinTheBudgetIsUnaffected(t *testing.T) {
 
 	tf := New()
 	urls, domains := map[string]entry{}, map[string]entry{}
-	n, err := tf.fetchTextFeed(context.Background(), srv.URL, sourceURLhaus, urls, domains)
+	n, _, err := tf.fetchTextFeed(context.Background(), srv.URL, sourceURLhaus, urls, domains)
 	if err != nil {
 		t.Fatalf("a small normal feed is well inside the budget, got: %v", err)
 	}
