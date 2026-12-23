@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -119,19 +120,11 @@ func dialWebSocketUpstream(w http.ResponseWriter, r *http.Request) (net.Conn, bo
 // plain-HTTP checks before a byte reaches the client: the Upgrade/Connection
 // headers are client-chosen, and an origin that ignores them (any static file
 // server) answers 200 with the file. isWebSocketUpgrade(r) exempted the request
-// from the URL checks in preDispatchBlocked and applyPolicyDecision, so they
-// are applied here, followed by handleHTTP's two response checks.
+// from the file-extension checks in preDispatchBlocked and applyPolicyDecision,
+// so they are applied here, followed by handleHTTP's two response checks. The
+// full-URL threat check is not repeated: preDispatchBlocked runs it for upgrade
+// requests too, before the origin is dialled.
 func relayDeclinedUpgrade(w http.ResponseWriter, r *http.Request, resp *http.Response, match *PolicyMatch, id ProxyIdentity) {
-	if globalSecScanner.Enabled() {
-		if result := globalSecScanner.CheckRequestURL(r.URL); result != nil {
-			cip, _, _ := net.SplitHostPort(r.RemoteAddr)
-			atomic.AddInt64(&statBlocked, 1)
-			recordRequestAuth(cip, r.Method, r.Host, "THREAT_BLOCKED", result.Source, result.Reason, id.Identity, AuthLogFields{AuthSource: id.AuthSource})
-			logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", cip, sanitizeLog(r.Host), sanitizeLog(result.Reason))
-			serveBlockPage(w, r.Host, "Threat Intelligence", result.Reason)
-			return
-		}
-	}
 	if ext := fileBlocker.CheckPath(r.URL.Path); ext != "" {
 		serveHTTPFileBlock(w, r, ext, "declined upgrade", id)
 		return
@@ -1496,6 +1489,11 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 		return exchangeOutcome{kind: exBlocked}
 	}
 
+	// Exact-URL threat intelligence, before the upstream is contacted.
+	if inspectURLThreatBlocked(ex) {
+		return exchangeOutcome{kind: exBlocked}
+	}
+
 	// Scrub client-spoofable forwarded/identity headers on the DECRYPTED inner
 	// request (prevents X-User-Identity spoofing / private XFF leakage), then
 	// strip hop-by-hop headers before forwarding upstream.
@@ -1543,6 +1541,44 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 	}
 	resp.Body.Close() //nolint:errcheck // best-effort cleanup after delivery
 	return exchangeOutcome{kind: exDelivered, closeAfter: closeAfter}
+}
+
+// inspectURLThreatBlocked applies the threat feed's exact-URL check to one
+// decrypted inner request and reports whether it refused it (block emitted,
+// request body closed, nothing forwarded).
+//
+// preDispatchBlocked runs this check for plain HTTP only: a CONNECT arrives
+// there with a host and no URL, and the inner requests never return to it, so
+// without this a listed https:// URL was matched by nothing. The feed's domain
+// row usually refuses the CONNECT first; on a host in the domain allowlist it
+// does not, and the URL row is then the only control left (see
+// docs/operator/threat-feed-domain-allowlist.md).
+//
+// The key is the URL being fetched: https, the tunnel's authorized host (the
+// inner Host was pinned to it above) and the inner path. The feed strips the
+// port and the query, as it does for plain HTTP. A bare IPv6 host is bracketed
+// to form an authority.
+func inspectURLThreatBlocked(ex *inspectExchange) bool {
+	if !globalSecScanner.Enabled() {
+		return false
+	}
+	authority := ex.host
+	if strings.IndexByte(authority, ':') >= 0 {
+		authority = "[" + authority + "]"
+	}
+	path := ex.req.URL.Path
+	result := globalSecScanner.CheckRequestURL(&url.URL{Scheme: "https", Host: authority, Path: path})
+	if result == nil {
+		return false
+	}
+	if ex.req.Body != nil {
+		ex.req.Body.Close() //nolint:errcheck // best-effort; nothing was forwarded
+	}
+	atomic.AddInt64(&statBlocked, 1)
+	recordInspectBlock(ex.id, "THREAT_BLOCKED", result.Source, result.Reason, ex.host, path, ex.match, ex.dec)
+	logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", sanitizeLog(ex.clientIP), sanitizeLog(ex.host), sanitizeLog(result.Reason))
+	ex.responder.blockBeforeResponse("text/plain; charset=utf-8", "Blocked by threat intelligence\r\n")
+	return true
 }
 
 // inspectFileBlocked runs the inner-request file-block checks against a decrypted
