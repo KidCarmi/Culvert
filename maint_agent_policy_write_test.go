@@ -169,6 +169,10 @@ func TestMaintAgentPolicyPut_ForwardsAuditsAndAlerts(t *testing.T) {
 	if !strings.Contains(e.Detail, "outcome=succeeded") || !strings.Contains(e.Detail, "revision=1") {
 		t.Errorf("audit detail = %q", e.Detail)
 	}
+	// No session or Basic identity in this request: attributed to the client.
+	if e.Actor != "198.51.100.77" {
+		t.Errorf("audit actor = %q, want the client 198.51.100.77", e.Actor)
+	}
 	if !strings.Contains(e.Before, "converge") || !strings.Contains(e.After, `"off"`) {
 		t.Errorf("audit before/after = %q / %q", e.Before, e.After)
 	}
@@ -381,6 +385,55 @@ func TestMaintAgentPolicyPut_RBACThroughTheMiddleware(t *testing.T) {
 	}
 	if n := len(agent.sent()); n != 1 {
 		t.Errorf("agent got %d writes, want exactly the admin's", n)
+	}
+}
+
+// TestMaintAgentPolicyPut_ResumeWriteAuditedToTheAdmin (§4, §8.9): a write of
+// resume_interrupted_gate by an admin signed in through the production
+// middleware chain leaves one console audit entry for that request, attributed
+// to the admin's session identity, with the key's effective value before and
+// its new value after, and the same identity is forwarded as the claimed actor.
+func TestMaintAgentPolicyPut_ResumeWriteAuditedToTheAdmin(t *testing.T) {
+	agent := startFakePolicyAgent(t, agentStatusWithPolicy(false, ""))
+	agent.putBody = `{"revision":1,"pending":{"resume_interrupted_gate":"false"}}`
+	h, cookies := policyRBACRig(t)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/api/maintenance-agent/policy",
+		strings.NewReader(`{"expected_revision":0,"set":{"resume_interrupted_gate":"false"},"confirm":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "198.51.100.79:4242"
+	req.AddCookie(&http.Cookie{Name: cookies[RoleAdmin].Name, Value: cookies[RoleAdmin].Value}) // #nosec G124 -- request-side test cookie, never sent to a browser
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body.String())
+	}
+	sent := agent.sent()
+	if len(sent) != 1 {
+		t.Fatalf("agent got %d writes, want 1", len(sent))
+	}
+	reqID, _ := sent[0]["request_id"].(string)
+	if ca, _ := sent[0]["claimed_actor"].(map[string]any); ca["user"] != "ada" {
+		t.Errorf("claimed_actor = %v, want the signed-in admin ada", ca)
+	}
+	var mine []AuditEntry
+	entries := auditGet()
+	for i := range entries {
+		if entries[i].Action == "maint_agent.policy.update" && strings.Contains(entries[i].Detail, "request_id="+reqID) {
+			mine = append(mine, entries[i])
+		}
+	}
+	if len(mine) != 1 {
+		t.Fatalf("%d audit entries for request %s, want 1", len(mine), reqID)
+	}
+	e := mine[0]
+	if e.Actor != "ada@198.51.100.79" {
+		t.Errorf("audit actor = %q, want ada@198.51.100.79", e.Actor)
+	}
+	if !strings.Contains(e.Detail, "outcome=succeeded") || !strings.Contains(e.Detail, "keys=resume_interrupted_gate") {
+		t.Errorf("audit detail = %q", e.Detail)
+	}
+	if !strings.Contains(e.Before, `"resume_interrupted_gate":"true"`) || !strings.Contains(e.After, `"resume_interrupted_gate":"false"`) {
+		t.Errorf("audit before/after = %q / %q, want resume_interrupted_gate true -> false", e.Before, e.After)
 	}
 }
 
