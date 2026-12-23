@@ -9,6 +9,21 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A control plane that starts without its blocklist file no longer clears the
+  blocklist on every data plane.** A replacement node, or a restore that missed
+  the file, published an empty list as an instruction to clear. It now publishes
+  the list and its mode as absent, and data planes keep both. An administrator
+  who empties the list still clears the fleet. An empty allow-list is still
+  published, because it is a configured policy. Data planes on an earlier
+  release still clear on an absent list, so upgrade them too.
+
+- **Saved YARA engine settings are held to the same limits as the settings
+  page.** A restored or hand-edited `admin_settings.json` could install an
+  unbounded in-flight cap or an unknown posture. Such a value is now refused,
+  the default is kept, and Diagnostics names the setting. A settings request that
+  left out `enabled` or `alert_degraded` turned that setting off; an omitted
+  setting now keeps its value.
+
 - **A YARA condition that combines `any of them` / `all of them` with other
   operands is now evaluated in full.** The rule compiler treated any condition
   containing either phrase as the bare quantifier and discarded the rest:
