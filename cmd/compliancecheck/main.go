@@ -367,7 +367,7 @@ func runRelease(reg *compliance.Registry, args []string, out io.Writer) error {
 	if !res.Eligible {
 		return report("profile "+*profile+" is NOT eligible for release", res.Blockers)
 	}
-	say(out, "profile %s: no supplier blocks release\n", *profile)
+	say(out, "profile %s: every covered supplier use is decided\n", *profile)
 	return nil
 }
 

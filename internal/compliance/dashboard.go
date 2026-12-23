@@ -46,6 +46,27 @@ func DashboardCounts(r *Registry) string {
 	fmt.Fprintf(&b, "| Suppliers recorded | %d | |\n", len(r.Suppliers.Suppliers))
 	fmt.Fprintf(&b, "| Go modules declared | %d | |\n", len(r.Modules.Modules))
 	fmt.Fprintf(&b, "| Hosts declared | %d | |\n", len(r.Egress.Hosts))
+	b.WriteString("\n| Profile | Mechanical verdict | Undecided uses | Uses covered |\n|---|---|---|---|\n")
+	for i := range r.Policy.Profiles {
+		pr := &r.Policy.Profiles[i]
+		blockers, err := ReleaseBlockers(r, pr.ID)
+		if err != nil {
+			continue
+		}
+		covered := 0
+		for j := range r.Suppliers.Suppliers {
+			for k := range r.Suppliers.Suppliers[j].Uses {
+				if pr.covers(&r.Suppliers.Suppliers[j].Uses[k]) {
+					covered++
+				}
+			}
+		}
+		verdict := "REFUSED"
+		if len(blockers) == 0 {
+			verdict = "eligible"
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %d | %d |\n", pr.ID, verdict, len(blockers), covered)
+	}
 	b.WriteString(CountsEnd + "\n")
 	return b.String()
 }

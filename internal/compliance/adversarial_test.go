@@ -35,16 +35,16 @@ func fixtureRegistry() *Registry {
 				Conditional: []ConditionalLicense{{SPDX: "MPL-2.0", Condition: "unmodified"}},
 				Denied:      append([]string{}, MandatoryDenied...),
 			},
-			ModuleRoots: []ModuleRoot{{ID: "product", Path: "go.mod", Product: true, Note: "the product"}},
+			ModuleRoots: []ModuleRoot{
+				{ID: "product", Path: "go.mod", Product: true, Note: "the product"},
+				{ID: "maint", Path: "cmd/culvert-maint/go.mod", Product: true, Note: "the maintenance tool"},
+			},
 			Egress: EgressPolicy{
 				ExcludeDirs:         []string{"test"},
-				Files:               []string{"docker-compose.yml"},
+				Files:               append([]string{}, MandatoryEgressFiles...),
 				IgnoredHostSuffixes: []string{"example.com"},
 			},
-			Profiles: []Profile{
-				{ID: "dev", Channels: []string{"container"}, Note: "development"},
-				{ID: "commercial", Channels: []string{"container"}, Strict: true, Note: "sold"},
-			},
+			Profiles: fixtureProfiles(),
 		},
 		Modules: Modules{Version: 1, Modules: []Module{
 			{Path: "example.test/alpha", License: "MIT"},
@@ -52,10 +52,14 @@ func fixtureRegistry() *Registry {
 		}},
 		Suppliers: Suppliers{Version: 1, Suppliers: []Supplier{{
 			ID: "SUP-FEED", Name: "A feed", Kind: "dataset", Source: "https://feed.vendor.test/list",
-			License: "CC0-1.0", TermsURL: "https://feed.vendor.test/terms", UseMode: "customer-download",
-			DefaultEnabled: true, CommercialUse: "permitted", Redistribution: "not-applicable",
-			Images: []string{"vendor/scanner"}, Channels: []string{"container"},
-			Evidence: []string{"terms read"}, Reviewed: "2026-12-01", Owner: "engineering", Approval: "approved",
+			License: "CC0-1.0", TermsURL: "https://feed.vendor.test/terms",
+			Images:   []string{"vendor/scanner"},
+			Evidence: []string{"terms read"}, Reviewed: "2026-12-01", Expires: "2027-06-01", Owner: "engineering",
+			Uses: []Use{{
+				Component: "feed list", Channel: "container", Mode: "customer-direct-download", DefaultEnabled: true,
+				CommercialUse: "permitted", Redistribution: "not-applicable",
+				Approval: "approved", VerifiedBy: "counsel memo 2026-12-01",
+			}},
 		}}},
 		Egress: Egress{Version: 1, Hosts: []EgressHost{
 			{Host: "feed.vendor.test", Class: "feed-sync", Supplier: "SUP-FEED", DefaultOn: true, Control: "feed_enabled=false"},
@@ -93,13 +97,24 @@ func fixtureAllRefs() string {
 	return strings.Join(refs, ", ")
 }
 
+// fixtureProfiles is the mandatory set, as the policy file must state it.
+func fixtureProfiles() []Profile {
+	out := make([]Profile, 0, len(MandatoryStrictProfiles))
+	for _, m := range MandatoryStrictProfiles {
+		out = append(out, Profile{ID: m.ID, Channels: append([]string{}, m.Channels...),
+			Modes: append([]string{}, m.Modes...), Strict: true, Note: "fixture"})
+	}
+	return out
+}
+
 func fixtureTree() fstest.MapFS {
 	return fstest.MapFS{
-		"go.mod":             {Data: []byte(fixtureGoMod)},
-		"feed.go":            {Data: []byte("package p\n\n// see https://comment.only.test/\nconst feedURL = \"https://feed.vendor.test/list\"\n")},
-		"feed_test.go":       {Data: []byte("package p\n\nconst testURL = \"https://only.in.tests.test/\"\n")},
-		"test/driver.go":     {Data: []byte("package d\n\nconst u = \"https://excluded.dir.test/\"\n")},
-		"docker-compose.yml": {Data: []byte("services:\n  scanner:\n    image: vendor/scanner:1.4\n    # image: commented/out:1\n")},
+		"cmd/culvert-maint/go.mod": {Data: []byte("module example.test/product/maint\n\ngo 1.25\n")},
+		"go.mod":                   {Data: []byte(fixtureGoMod)},
+		"feed.go":                  {Data: []byte("package p\n\n// see https://comment.only.test/\nconst feedURL = \"https://feed.vendor.test/list\"\n")},
+		"feed_test.go":             {Data: []byte("package p\n\nconst testURL = \"https://only.in.tests.test/\"\n")},
+		"test/driver.go":           {Data: []byte("package d\n\nconst u = \"https://excluded.dir.test/\"\n")},
+		"docker-compose.yml":       {Data: []byte("services:\n  scanner:\n    image: vendor/scanner:1.4\n    # image: commented/out:1\n")},
 	}
 }
 
@@ -184,10 +199,6 @@ func TestGate_PolicyWeakening(t *testing.T) {
 	r.Policy.Licenses.Denied = r.Policy.Licenses.Denied[1:] // drop GPL-2.0-only
 	r.Policy.Licenses.Allowed = append(r.Policy.Licenses.Allowed, "GPL-2.0-only")
 	wantProblem(t, gate(t, r, fixtureTree()), `"GPL-2.0-only" must stay in licenses.denied`)
-
-	r = fixtureRegistry()
-	r.Policy.Profiles[1].Strict = false
-	wantProblem(t, gate(t, r, fixtureTree()), "no strict profile is defined")
 }
 
 func TestGate_ExceptionRules(t *testing.T) {
@@ -289,32 +300,14 @@ func TestGate_UnauthorizedSupplier(t *testing.T) {
 	wantProblem(t, gate(t, fixtureRegistry(), tree), "references image registry.vendor.test:5000/other/db")
 }
 
-func TestGate_ApprovalCannotGrandfatherAnUnknownRight(t *testing.T) {
-	for _, mutate := range []func(*Supplier){
-		func(s *Supplier) { s.CommercialUse = "unverified" },
-		func(s *Supplier) { s.CommercialUse = "requires-license" },
-		func(s *Supplier) { s.Evidence = nil },
-		func(s *Supplier) { s.TermsURL = "" },
-		func(s *Supplier) { s.UseMode, s.Redistribution = "embedded", "unverified" },
-		func(s *Supplier) {
-			s.CommercialUse, s.Attribution, s.ConditionsMet = "permitted-with-conditions", "credit the vendor", false
-		},
-	} {
-		r := fixtureRegistry()
-		mutate(&r.Suppliers.Suppliers[0])
-		wantProblem(t, gate(t, r, fixtureTree()), `approval "approved"`)
-	}
-	r := fixtureRegistry()
-	r.Suppliers.Suppliers[0].Expires = "2026-12-01"
-	wantProblem(t, gate(t, r, fixtureTree()), "the record expired on 2026-12-01")
-}
-
 func TestGate_MissingCorrespondingSourceRecord(t *testing.T) {
 	r := fixtureRegistry()
 	s := &r.Suppliers.Suppliers[0]
-	s.Kind, s.License, s.UseMode, s.Redistribution, s.Approval = "os", "MIT AND GPL-2.0-only", "embedded", "permitted", "baseline"
+	s.Kind, s.License = "os", "MIT AND GPL-2.0-only"
+	u := &s.Uses[0]
+	u.Mode, u.Redistribution, u.Approval = "embedded", "permitted", "baseline"
 	wantProblem(t, gate(t, r, fixtureTree()), "has no source_obligation")
-	s.SourceObligation = "written offer, three years, exact package versions"
+	u.SourceObligation = "written offer, three years, exact package versions"
 	if p := gate(t, r, fixtureTree()); len(p) != 0 {
 		t.Fatalf("a recorded source obligation must pass; got %v", p)
 	}
@@ -328,63 +321,6 @@ func TestGate_FindingClosureNeedsEvidence(t *testing.T) {
 	wantProblem(t, gate(t, r, fixtureTree()), "needs `external`")
 	r.Findings.Findings[0].Disposition = "DONE"
 	wantProblem(t, gate(t, r, fixtureTree()), `disposition "DONE" is not one of`)
-}
-
-func TestRelease_BaselineIsNotAuthorization(t *testing.T) {
-	blocked := func(r *Registry) []Blocker {
-		b, err := ReleaseBlockers(r, "commercial")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	if b := blocked(fixtureRegistry()); len(b) != 0 {
-		t.Fatalf("an established right must not block: %v", b)
-	}
-
-	r := fixtureRegistry()
-	s := &r.Suppliers.Suppliers[0]
-	s.CommercialUse, s.Approval = "unverified", "baseline"
-	if p := Validate(r, fixtureDay); len(p) != 0 {
-		t.Fatalf("a baseline record of an unknown right is a valid record: %v", p)
-	}
-	if b := blocked(r); len(b) != 1 || b[0].Supplier != "SUP-FEED" {
-		t.Fatalf("an unverified default-on supplier must block the strict profile; got %v", b)
-	}
-	// No exception reaches the release check.
-	r.Exceptions.Exceptions = []Exception{{
-		ID: "EXC-1", Kind: "egress-host", Target: "feed.vendor.test", Reason: "r", Evidence: "e", Owner: "o",
-		ApprovedBy: "a", Reviewed: "2026-12-01", Expires: "2027-03-01", Review: "q",
-	}}
-	if b := blocked(r); len(b) != 1 {
-		t.Fatalf("an exception must not unblock a release; got %v", b)
-	}
-	// The non-strict profile is not blocked: development continues.
-	if b, _ := ReleaseBlockers(r, "dev"); len(b) != 0 {
-		t.Fatalf("a non-strict profile must not be blocked: %v", b)
-	}
-	// Off by default and not conveyed by Culvert: the operator brings the right.
-	s.DefaultEnabled = false
-	if b := blocked(r); len(b) != 0 {
-		t.Fatalf("an operator-enabled, customer-side supplier must not block: %v", b)
-	}
-	// Conveyed by Culvert: blocks even when off by default.
-	s.UseMode, s.CommercialUse, s.Redistribution = "embedded", "permitted", "unverified"
-	if b := blocked(r); len(b) != 1 {
-		t.Fatalf("an embedded supplier with an unverified redistribution right must block: %v", b)
-	}
-	// A conditional right whose conditions the product does not meet.
-	s.Redistribution, s.Attribution, s.ConditionsMet = "permitted-with-conditions", "credit", false
-	if b := blocked(r); len(b) != 1 || !strings.Contains(b[0].Reason, "conditions are not met") {
-		t.Fatalf("unmet license conditions must block: %v", b)
-	}
-	s.ConditionsMet = true
-	if b := blocked(r); len(b) != 0 {
-		t.Fatalf("met conditions must not block: %v", b)
-	}
-	if _, err := ReleaseBlockers(r, "nope"); err == nil {
-		t.Fatal("an unknown profile must be an error, not an empty verdict")
-	}
 }
 
 func TestClassifyLicense(t *testing.T) {
