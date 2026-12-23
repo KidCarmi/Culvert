@@ -89,7 +89,7 @@ func run(cmd string, args []string, out io.Writer) error {
 	case "notices":
 		return runNotices(reg, args, out)
 	case "verify-notices":
-		return runVerifyNotices(args, out)
+		return runVerifyNotices(reg, args, out)
 	case "packages":
 		return runPackages(args, out)
 	case "release":
@@ -287,7 +287,7 @@ func runNotices(reg *compliance.Registry, args []string, out io.Writer) error {
 	return os.WriteFile(*dest, []byte(text), 0o644) // #nosec G306 -- a public notices file
 }
 
-func runVerifyNotices(args []string, out io.Writer) error {
+func runVerifyNotices(reg *compliance.Registry, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("verify-notices", flag.ContinueOnError)
 	bin := fs.String("binary", "", "built binary")
 	notices := fs.String("notices", "", "notices file shipped with it")
@@ -305,7 +305,7 @@ func runVerifyNotices(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := report(*notices, compliance.VerifyNotices(string(text), bi)); err != nil {
+	if err := report(*notices, compliance.VerifyNotices(reg, string(text), bi)); err != nil {
 		return err
 	}
 	say(out, "%s covers all %d modules %s links\n", *notices, len(bi.Deps), *bin)
