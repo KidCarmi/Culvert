@@ -153,8 +153,9 @@ func applySavedInputs() []savedInput {
 }
 
 // applySavedDifferences runs got and want over the generated input set and
-// returns every input whose outcome differs, and how many inputs ran.
-func applySavedDifferences(got, want restoreFunc) (diffs []string, total int) {
+// returns the inputs whose outcome differs, and how many inputs ran. It stops
+// after limit differences (0: runs every input).
+func applySavedDifferences(got, want restoreFunc, limit int) (diffs []string, total int) {
 	inputs := applySavedInputs()
 	for _, pre := range applySavedPreStates {
 		for i := range inputs {
@@ -167,6 +168,9 @@ func applySavedDifferences(got, want restoreFunc) (diffs []string, total int) {
 			g, w := restoreOutcome(gf, gr, gIP, gEx), restoreOutcome(wf, wr, wIP, wEx)
 			if g != w {
 				diffs = append(diffs, fmt.Sprintf("pre=%s input=%+v:\n  got  %s\n  want %s", pre.name, *in, g, w))
+				if len(diffs) == limit {
+					return diffs, total
+				}
 			}
 		}
 	}
@@ -179,7 +183,7 @@ func applySavedDifferences(got, want restoreFunc) (diffs []string, total int) {
 // limiter exactly as the frozen inline restore did, with the same invalid
 // entries reported.
 func TestApplySaved_DifferentialAgainstInline(t *testing.T) {
-	diffs, total := applySavedDifferences(ownerRestore, inlineRestore)
+	diffs, total := applySavedDifferences(ownerRestore, inlineRestore, 0)
 	if total < 19000 {
 		t.Fatalf("the generated input set shrank to %d combinations", total)
 	}
@@ -249,7 +253,7 @@ func TestApplySaved_DifferentialDetectsADifferentDecision(t *testing.T) {
 		}),
 	}
 	for name, fn := range wrong {
-		if diffs, _ := applySavedDifferences(fn, inlineRestore); len(diffs) == 0 {
+		if diffs, _ := applySavedDifferences(fn, inlineRestore, 1); len(diffs) == 0 {
 			t.Errorf("%s: the differential found no difference: it cannot tell decisions apart", name)
 		}
 	}
