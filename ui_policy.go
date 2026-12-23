@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/alerts"
 	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/feedsync"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
@@ -98,11 +99,38 @@ func blocklistList(w http.ResponseWriter, r *http.Request) {
 	filtered = filtered[offset:]
 
 	jsonOK(w, map[string]any{
-		"entries": filtered[:limit],
+		"entries": blocklistEntriesForRole(uiRole(r), filtered[:limit]),
 		"count":   total,
 		"offset":  offset,
 		"limit":   limit,
 	})
+}
+
+// feedURLForRole is the blocklist feed URL as the given role may read it.
+// Threat-feed origins authenticate the subscriber by the URL alone (an API key
+// in the path or query, or userinfo net/http sends as Basic auth), so the full
+// URL is a credential: it is shown only to the role that manages feeds
+// (operator) and never written to the viewer-readable audit log. Below that
+// the URL is reduced to scheme://host, as webhook URLs are (webhooksForRole).
+func feedURLForRole(role UIRole, feedURL string) string {
+	if role.HasRole(RoleOperator) {
+		return feedURL
+	}
+	return alerts.URLOrigin(feedURL)
+}
+
+// blocklistEntriesForRole reduces each entry's attributing feed URL for a role
+// below operator. It copies the page; the caller's slice is left untouched.
+func blocklistEntriesForRole(role UIRole, page []BlocklistEntry) []BlocklistEntry {
+	if role.HasRole(RoleOperator) {
+		return page
+	}
+	out := make([]BlocklistEntry, len(page))
+	for i := range page {
+		out[i] = page[i]
+		out[i].Feed = alerts.URLOrigin(page[i].Feed)
+	}
+	return out
 }
 
 // parseListWindow parses pagination query values against total entries:
@@ -371,7 +399,7 @@ func apiBlocklistFeed(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleViewer) {
 			return
 		}
-		blocklistFeedList(w)
+		blocklistFeedList(w, uiRole(r))
 
 	case http.MethodPost:
 		if !requireRole(w, r, RoleOperator) {
@@ -390,7 +418,7 @@ func apiBlocklistFeed(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func blocklistFeedList(w http.ResponseWriter) {
+func blocklistFeedList(w http.ResponseWriter, role UIRole) {
 	feeds := blFeedSyncer.Feeds()
 	out := make([]map[string]any, 0, len(feeds))
 	for i := range feeds {
@@ -398,11 +426,17 @@ func blocklistFeedList(w http.ResponseWriter) {
 		if !feeds[i].LastSync.IsZero() {
 			lastSyncStr = feeds[i].LastSync.UTC().Format(time.RFC3339)
 		}
+		// The engine's error text quotes the feed URL, so below operator it is
+		// replaced whole: the viewer learns THAT the feed is failing.
+		lastError := feeds[i].LastError
+		if lastError != "" && !role.HasRole(RoleOperator) {
+			lastError = "sync failed (detail is shown to operators)"
+		}
 		out = append(out, map[string]any{
-			"url":              feeds[i].URL,
+			"url":              feedURLForRole(role, feeds[i].URL),
 			"interval":         feeds[i].Interval.String(),
 			"last_sync":        lastSyncStr,
-			"last_error":       feeds[i].LastError,
+			"last_error":       lastError,
 			"imported_count":   feeds[i].ImportedCount,
 			"attributed_count": bl.CountByFeedSource(feeds[i].URL),
 		})
@@ -447,7 +481,8 @@ func blocklistFeedUpsert(w http.ResponseWriter, r *http.Request) {
 		interval = blFeedDefaultInterval
 	}
 	applyBlocklistFeedUpsert(body.URL, interval) // ends a stale-alert episode on auto-sync → off
-	auditEvent(r, "blocklist.feed.set", body.URL, "")
+	// Origin only: the audit log is viewer-readable and outlives the feed.
+	auditEvent(r, "blocklist.feed.set", alerts.URLOrigin(body.URL), "")
 	adminSettingsSave()
 	jsonOK(w, map[string]any{"ok": true, "url": body.URL, "interval": interval.String()})
 }
@@ -476,11 +511,11 @@ func blocklistFeedDelete(w http.ResponseWriter, r *http.Request) {
 	if perr != nil {
 		// The feed-config removal itself still persists through admin
 		// settings; only the purge of its entries failed to land.
-		respondUnpersisted(w, r, "blocklist.feed.delete", feedURL, "feed removed; purge of its entries", perr)
+		respondUnpersisted(w, r, "blocklist.feed.delete", alerts.URLOrigin(feedURL), "feed removed; purge of its entries", perr)
 		adminSettingsSave()
 		return
 	}
-	auditEvent(r, "blocklist.feed.delete", feedURL, fmt.Sprintf("purged %d attributed entries", purged))
+	auditEvent(r, "blocklist.feed.delete", alerts.URLOrigin(feedURL), fmt.Sprintf("purged %d attributed entries", purged))
 	adminSettingsSave()
 	// The feed configuration is node-local; a purge changes the blocklist the
 	// snapshot carries.
@@ -509,7 +544,7 @@ func apiBlocklistFeedSync(w http.ResponseWriter, r *http.Request) {
 	} else {
 		count, err = blFeedSyncer.SyncAll()
 	}
-	auditEvent(r, "blocklist.feed.sync", feedURL, "")
+	auditEvent(r, "blocklist.feed.sync", alerts.URLOrigin(feedURL), "")
 	// Published on the error path too: a multi-feed sync can merge some feeds
 	// before one fails, and what merged is enforced here.
 	pubErr := publishClusterSettingChange("blocklist.feed.sync")
@@ -3186,13 +3221,14 @@ func apiExport(w http.ResponseWriter, r *http.Request) {
 		cw.Write([]string{"timestamp", "time", "ip", "identity", "method", "host", "status", "level", "rule_matched", "action_taken", "bytes_sent", "bytes_recv", "ssl_action"}) //nolint:errcheck // CSV write
 		for i := range entries {
 			e := &entries[i]
-			cw.Write([]string{ //nolint:errcheck // CSV write
+			// Identity, Method and Host are chosen by the proxied client.
+			cw.Write(csvTextRow( //nolint:errcheck // CSV write
 				fmt.Sprintf("%d", e.TS),
 				e.Time, e.IP, e.Identity, e.Method, e.Host, e.Status, e.Level,
 				e.RuleMatched, e.ActionTaken,
 				fmt.Sprintf("%d", e.BytesSent), fmt.Sprintf("%d", e.BytesRecv),
 				e.SSLAction,
-			})
+			))
 		}
 		cw.Flush()
 
