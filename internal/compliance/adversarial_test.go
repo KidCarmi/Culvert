@@ -459,18 +459,35 @@ func TestNotices_GenerateAndVerify(t *testing.T) {
 			t.Errorf("the notices lack %q", want)
 		}
 	}
-	if p := VerifyNotices(text, bi); len(p) != 0 {
+	if p := VerifyNotices(r, text, bi); len(p) != 0 {
 		t.Fatalf("the notices of a binary must verify against it: %v", p)
 	}
 
 	// Missing attribution: one component cut from the notices.
 	cut := strings.Replace(text, "==== example.test/alpha v1.0.0", "==== something else", 1)
-	wantProblem(t, VerifyNotices(cut, bi), "do not cover example.test/alpha v1.0.0")
+	wantProblem(t, VerifyNotices(r, cut, bi), "do not cover example.test/alpha v1.0.0")
+
+	// A table of contents is not a notice: headers kept, every text removed.
+	var bare []string
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(l, "==== ") {
+			bare = append(bare, l)
+		}
+	}
+	wantProblem(t, VerifyNotices(r, strings.Join(bare, "\n"), bi), "example.test/alpha v1.0.0, which the binary links does not state the declared license MIT")
+
+	// The license line kept, the license text removed.
+	stripped := strings.Replace(text, "Permission is hereby granted, free of charge, to any person obtaining a copy", "", 1)
+	wantProblem(t, VerifyNotices(r, stripped, bi), "example.test/alpha v1.0.0, which the binary links reproduces no text that reads as MIT")
+
+	// The stated license rewritten to something the registry does not declare.
+	relabeled := strings.Replace(text, "==== example.test/beta v1.2.0\nLicense: Apache-2.0", "==== example.test/beta v1.2.0\nLicense: MIT", 1)
+	wantProblem(t, VerifyNotices(r, relabeled, bi), "example.test/beta v1.2.0, which the binary links does not state the declared license Apache-2.0")
 
 	// The notices of another build: a module at a different version.
 	rebuilt := fixtureBinary()
 	rebuilt.Deps[1].Version = "v1.3.0"
-	wantProblem(t, VerifyNotices(text, rebuilt), "do not cover example.test/beta v1.3.0")
+	wantProblem(t, VerifyNotices(r, text, rebuilt), "do not cover example.test/beta v1.3.0")
 
 	// Missing license bundle: a linked module that ships no license file.
 	if err := os.Remove(filepath.Join(alpha, "LICENSE")); err != nil {
@@ -547,6 +564,32 @@ func TestImageRepo(t *testing.T) {
 	} {
 		if got := ImageRepo(in); got != want {
 			t.Errorf("ImageRepo(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestAdversarial_LicenseExpressionGrouping pins SPDX precedence: AND binds
+// tighter than OR, parentheses group, and nothing unparsable passes.
+func TestAdversarial_LicenseExpressionGrouping(t *testing.T) {
+	pol := &fixtureRegistry().Policy
+	for expr, want := range map[string]string{
+		"MIT":                                    "allowed",
+		"MIT OR GPL-3.0-only":                    "allowed",
+		"MIT AND GPL-3.0-only":                   "denied",
+		"GPL-3.0-only AND (MIT OR Apache-2.0)":   "denied",
+		"(MIT OR Apache-2.0) AND GPL-3.0-only":   "denied",
+		"(GPL-3.0-only AND MIT) OR Apache-2.0":   "allowed",
+		"MIT AND (MPL-2.0 OR GPL-3.0-only)":      "conditional",
+		"(MIT OR (Apache-2.0 AND GPL-3.0-only))": "allowed",
+		"GPL-3.0-only WITH Classpath-exception":  "unlisted",
+		"(MIT":                                   "unlisted",
+		"MIT)":                                   "unlisted",
+		"MIT OR":                                 "unlisted",
+		"MIT Apache-2.0":                         "unlisted",
+		"":                                       "unlisted",
+	} {
+		if got := pol.licenseStanding(expr); got != want {
+			t.Errorf("licenseStanding(%q) = %s, want %s", expr, got, want)
 		}
 	}
 }

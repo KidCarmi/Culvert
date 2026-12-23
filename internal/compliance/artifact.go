@@ -244,7 +244,7 @@ func GenerateNotices(r *Registry, bi *BinaryInfo, name, modCache, goRoot, repoRo
 	}
 	var w noticeWriter
 	fmt.Fprintf(&w.b, noticesPreamble, name)
-	if err := w.emit(noticeHeader("Go standard library and runtime", bi.GoVersion), "BSD-3-Clause", "", goRoot); err != nil {
+	if err := w.emit(noticeHeader(goNoticeTitle, bi.GoVersion), "BSD-3-Clause", "", goRoot); err != nil {
 		return "", err
 	}
 	for _, d := range bi.Deps {
@@ -267,23 +267,86 @@ func GenerateNotices(r *Registry, bi *BinaryInfo, name, modCache, goRoot, repoRo
 	return w.b.String(), nil
 }
 
-// VerifyNotices reports every module the binary links that the notices text
-// does not introduce at exactly the linked version, and a missing Go
-// distribution notice. It proves the notices shipped with an artifact are the
-// notices OF that artifact.
-func VerifyNotices(notices string, bi *BinaryInfo) []string {
-	var p problems
-	lines := map[string]bool{}
+// goNoticeTitle introduces the Go distribution in a notices file.
+const goNoticeTitle = "Go standard library and runtime"
+
+// noticeSections splits a notices text into its components, keyed by header
+// line. Each value is the component's body: everything up to the next header.
+func noticeSections(notices string) map[string][]string {
+	sections := map[string][]string{}
+	cur := ""
 	for _, l := range strings.Split(notices, "\n") {
-		lines[strings.TrimRight(l, "\r")] = true
+		l = strings.TrimRight(l, "\r")
+		if strings.HasPrefix(l, "==== ") {
+			cur = l
+			sections[cur] = []string{}
+			continue
+		}
+		if cur != "" {
+			sections[cur] = append(sections[cur], l)
+		}
 	}
-	if !lines[noticeHeader("Go standard library and runtime", bi.GoVersion)] {
-		p.addf("the notices do not cover the Go distribution %s the binary was built with", bi.GoVersion)
+	return sections
+}
+
+// sectionProblem says what is wrong with one component's body, or "". The
+// body must state the declared license and reproduce at least one text that
+// reads as that license: a header alone is not a notice.
+func sectionProblem(body []string, license string) string {
+	if len(body) == 0 || body[0] != "License: "+license {
+		return "does not state the declared license " + license
+	}
+	var texts []string
+	for _, l := range body[1:] {
+		if strings.HasPrefix(l, "---- ") {
+			texts = append(texts, "")
+			continue
+		}
+		if len(texts) > 0 {
+			texts[len(texts)-1] += l + "\n"
+		}
+	}
+	for _, t := range texts {
+		if got := ClassifyLicense(t); got != "UNKNOWN" && strings.Contains(license, got) {
+			return ""
+		}
+	}
+	return "reproduces no text that reads as " + license
+}
+
+// VerifyNotices reports every module the binary links that the notices text
+// does not cover at exactly the linked version, and a missing Go distribution
+// notice. A component is covered when its section states the license the
+// registry declares and reproduces a text that reads as that license. It
+// proves the notices shipped with an artifact are the notices OF that
+// artifact, with their content, not merely their table of contents.
+func VerifyNotices(r *Registry, notices string, bi *BinaryInfo) []string {
+	var p problems
+	sections := noticeSections(notices)
+	check := func(what, header, license string) {
+		body, ok := sections[header]
+		if !ok {
+			p.addf("the notices do not cover %s", what)
+			return
+		}
+		if why := sectionProblem(body, license); why != "" {
+			p.addf("the notices for %s %s", what, why)
+		}
+	}
+	check("the Go distribution "+bi.GoVersion+" the binary was built with",
+		noticeHeader(goNoticeTitle, bi.GoVersion), "BSD-3-Clause")
+	declared := map[string]string{}
+	for i := range r.Modules.Modules {
+		declared[r.Modules.Modules[i].Path] = r.Modules.Modules[i].License
 	}
 	for _, d := range bi.Deps {
-		if !lines[noticeHeader(d.Path, d.Version)] {
-			p.addf("the notices do not cover %s %s, which the binary links", d.Path, d.Version)
+		what := d.Path + " " + d.Version + ", which the binary links"
+		license, ok := declared[d.Path]
+		if !ok {
+			p.addf("the binary links %s %s, which %s does not declare", d.Path, d.Version, ModulesFile)
+			continue
 		}
+		check(what, noticeHeader(d.Path, d.Version), license)
 	}
 	return p
 }
