@@ -5588,6 +5588,39 @@ remaining root tests kept their outcome.
 * **Trap for any later move:** `api-contract.yml` selects root tests by name.
   19 of the 413 match, and would silently stop running there.
 
+### 33.3 Measured on PR runs (2026-12-23)
+
+**Observed.** Every completed `pull_request` Deep run in which Determinism ran,
+from the merge of #2440 (2026-12-22T00:27Z) to 2026-12-23T06:24Z. All were first
+attempts and all passed. The 10-run minimum was set before the results were
+known.
+
+| | Before (10 runs) | Split (11 runs) |
+|---|---|---|
+| Run start to Determinism done, median | 1,160 s | **1,011 s** |
+| The same, range | 1,001–1,204 s | 882–1,087 s |
+| Job time, median | 1,136 s | root 973 s, rest 326 s |
+| Runner wait, median (worst) | 8 s (51 s) | root 15 s (75 s), rest 23 s (93 s) |
+
+* **Median saving: 149 s;** 95 % bootstrap range 32–223 s. Runner wait is
+  included in these times.
+* **Same branch before and after:** three branches, median savings of 11, 38
+  and 222 s. Their code may have changed between runs.
+* **Determinism still ends last** in all 21 Deep runs, and after the Fast gate
+  (512–723 s) in each. The root leg always ended last of the two.
+
+**Inferred.**
+
+* **The split saves time; 149 s is not its proven size.** The runs differ in
+  code and runner, and the earlier ones fall into two groups (about 1,000–1,080
+  and 1,160–1,200 s), so part of the gap can be which runner a job got. The
+  controlled estimate stays trial 3's 86 s (§32.3), which lies inside the range.
+* **§33.1's revert condition is not met.** Root's median wait grew by 7 s. The
+  four longest waits of any split run (42–93 s) are not proof of a queueing
+  cost, since one earlier run waited 51 s, but they are the figure to watch.
+
+**Decision: keep the split.**
+
 ## Package-isolation follow-up (2026-09-30)
 
 The new [package-isolation program](PACKAGE-ISOLATION.md) revisits current root
