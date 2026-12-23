@@ -7,6 +7,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Added
+
+- **Diagnostics names the cause when saved request history cannot be opened
+  because of its encryption.** When "Save logs to disk" is on but the history
+  store will not open, the `request_history` row now says why if the cause is
+  one Culvert recognises. A missing or damaged `.salt` sidecar gets a "restore
+  the sidecar from a backup" action, which recovers all history. A history
+  passphrase (`CULVERT_LOG_PASSPHRASE`) that does not open the store gets a
+  "restore the original passphrase, or purge" action. Previously the row told
+  every admin to check the volume and read the server logs. Store behaviour is
+  unchanged.
+
 ### Fixed
 
 - **Diagnostics now warns when an internal fault was recently contained
