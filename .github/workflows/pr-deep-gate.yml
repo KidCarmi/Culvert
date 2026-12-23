@@ -218,6 +218,13 @@ jobs:
             rm "image-evidence/$binary"
           done
 
+      # Legal Compliance Gate, artifact level (compliance/README.md): the image
+      # this run built must carry the notices of the binaries inside it, and
+      # only the operating-system packages compliance/packages/container.txt
+      # declares. Reads the image without running it; reuses the artifact.
+      - name: Legal compliance (notices and package inventory of the built image)
+        run: bash .github/scripts/image-compliance.sh culvert:ci-smoke image-evidence/compliance
+
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.2.0
         with:
           version: v0.69.3

@@ -64,10 +64,11 @@ suppliers:
     owner: engineering
     approval: baseline
     note: >-
-      conditions_met is false because no notices file ships in any artifact
-      (finding F-001). `compliancecheck notices` generates one from the built
-      binary; set conditions_met true when the image and the release assets
-      carry it and `verify-notices` runs in the release gate.
+      The container image carries the notices in /app/licenses, generated from
+      the binaries inside it and checked by the Deep PR Gate
+      (.github/scripts/image-compliance.sh). conditions_met stays false
+      because the release BINARIES are still published without them (finding
+      F-001); set it true when the release assets carry the notices too.
 
   - id: SUP-FRONTEND-DEPENDENCIES
     name: JavaScript bundled into the admin UI (React, React Router, TanStack Query, Chart.js)
@@ -111,12 +112,14 @@ suppliers:
     channels: [container, ova]
     evidence:
       - Dockerfile (FROM alpine:3.24 AS runtime; tag, not digest)
+      - "compliance/packages/container.txt: 18 packages read from a built image on 2026-12-23; 8 are GPL-2.0-only (busybox, apk-tools, libapk, scanelf, ssl_client, alpine-baselayout)"
     reviewed: "2026-12-23"
     owner: engineering
     approval: baseline
     note: >-
-      Package list and versions are inferred from the Dockerfile; the image
-      itself was not inspected in this review (finding F-006).
+      The package set is now declared and checked against the built image.
+      Alpine installs no per-package licence texts, and no source offer ships
+      (finding F-006).
 
   - id: SUP-DBIP
     name: DB-IP IP to Country Lite database
@@ -138,13 +141,15 @@ suppliers:
     evidence:
       - Dockerfile (geoip stage downloads dbip-country-lite and the runtime stage copies it to /app/GeoLite2-Country.mmdb)
       - "terms page read 2026-12-23: 'provided you give attribution to DB-IP.com for the data'"
+      - compliance/notices/DATA-ATTRIBUTION.txt ships in the image at /app/licenses (attribution and licence with the redistributed copy)
     reviewed: "2026-12-23"
     expires: "2027-12-23"
     owner: engineering
     approval: baseline
     note: >-
-      The shipped copy is named GeoLite2-Country.mmdb and the UI and flag help
-      call it MaxMind GeoLite2; no customer-visible attribution exists
+      The attribution now travels with the image. conditions_met stays false:
+      DB-IP also asks a web application to link back where results are shown,
+      and the admin UI and flag help still call the data MaxMind GeoLite2
       (findings F-003, F-004).
 
   - id: SUP-OPENPHISH
