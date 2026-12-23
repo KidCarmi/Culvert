@@ -116,10 +116,30 @@ egress:
 # profile is refused while any supplier it conveys or contacts by default has
 # a commercial right that is not established. Exceptions do not apply.
 profiles:
-  - id: internal-development
-    channels: [source, binary, container]
-    strict: false
-    note: Development and CI inside the project. No conveyance to a customer.
+  # The set, strictness, channels and mode filters below are fixed in code
+  # (internal/compliance/rights.go, MandatoryStrictProfiles). Relaxing one is
+  # a code change with a review, not an edit here.
+  - id: internal-development-synthetic
+    channels: [internal]
+    modes: [build-only]
+    strict: true
+    note: >-
+      Engineering and CI that use only synthetic fixtures and build tooling,
+      and contact no supplier's live service.
+  - id: internal-development-live
+    channels: [internal]
+    modes: [internal-development, internal-qa]
+    strict: true
+    note: >-
+      Engineering, CI or QA that reaches a supplier's live service or uses its
+      data. Internal use is not automatically permitted: several suppliers
+      restrict commercial development itself.
+  - id: customer-evaluation
+    channels: [binary, container]
+    strict: true
+    note: >-
+      A pilot or trial at a customer. A free pilot still conveys the artifact
+      and is still commercial use.
   - id: commercial-binary
     channels: [binary]
     strict: true
@@ -132,3 +152,9 @@ profiles:
     channels: [container, ova]
     strict: true
     note: The virtual appliance. Conveys the container image and a guest operating system.
+  - id: managed-service
+    channels: [managed-service]
+    strict: true
+    note: >-
+      Culvert operated on customers' behalf. No such use is recorded; the
+      profile exists so that offering one requires recording it.

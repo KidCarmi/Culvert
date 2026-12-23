@@ -25,7 +25,7 @@ claims that Culvert is compliant with any licence or regulation.
 | 1. Fast | Registry soundness, undeclared modules, undeclared hosts and images, expired exceptions, policy weakening | `go test ./internal/compliance/` (part of the ordinary suite, so the Fast PR Gate runs it; files only, no network) |
 | 2. Deep | Licence text of the exact version of every required module against its declaration | `go run ./cmd/compliancecheck licenses` (needs the module cache) |
 | 2. Artifact | A built binary links only declared, allowed modules; the notices cover exactly what it links | `compliancecheck binary <file>`, `compliancecheck verify-notices` |
-| 3. Release | A distribution profile is refused while a supplier's right is not established; the artifact digest is the released one | `compliancecheck release -profile <id> -artifact file=sha256` |
+| 3. Release | A profile is refused until every supplier use it covers is approved or has a verified not-applicable determination; the artifact digest is the released one | `compliancecheck release -profile <id> -artifact file=sha256` |
 | 4. Distribution | An image's or appliance guest's package inventory matches the declared one | `compliancecheck packages -declared <file> -actual <file>` |
 
 The container image is checked at the artifact level in the Deep PR Gate:
@@ -53,11 +53,28 @@ says nothing about an artifact.
 
 ## Rules the checker enforces on the records
 
-- `approval: approved` is a claim that rights are established. It needs
-  `evidence` and `terms_url`, and it is refused next to a right that is
-  `unverified`, `requires-license` or `prohibited`, or conditions that the
-  shipped product does not meet. `baseline` means "known and tracked", never
-  "allowed".
+- Rights are recorded per use: one component, one distribution channel, one
+  mode (`suppliers.yaml`, `uses:`). A customer download and a copy Culvert
+  embeds are two uses, and the first authorises nothing about the second.
+  Where Culvert conveys the material (`embedded`, `offline-bundle`,
+  `update-bundle`, `rollback-image`, `culvert-mirror`), redistribution can
+  never be `not-applicable`.
+- A strict profile is eligible only when every use it covers is decided.
+  `approved` needs evidence, `terms_url`, `verified_by` (an independent
+  check), an expiry within 366 days, established rights, met conditions and no
+  open finding. `not-applicable` needs a determination, `verified_by` and
+  evidence, and is unavailable where Culvert conveys the material. `baseline`
+  and `pending` always block, whatever the rights fields say, and whether or
+  not the use is on by default.
+- Internal use is decided like any other. `internal-development-synthetic`
+  covers work that touches no supplier's live service;
+  `internal-development-live` covers work that does; a customer pilot is
+  `customer-evaluation`, a commercial conveyance.
+- The mandatory profiles, their strictness, channels and mode filters, the
+  product module roots, the files the endpoint scan must read and the
+  directories it may skip are fixed in `internal/compliance/rights.go`.
+  Editing `policy.yaml` cannot relax them; the tests in `rights_test.go`
+  mutate each one.
 - An exception names one exact target, has an owner, an approver and an
   expiry at most 366 days after its review, and applies to the fast check
   only. `compliancecheck binary` and `compliancecheck release` ignore
