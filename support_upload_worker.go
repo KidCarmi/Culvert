@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"time"
+
+	"github.com/KidCarmi/Culvert/internal/supportupload"
 )
 
 // support_upload_worker.go — M6 Secure Upload, PR-5: the bounded background worker
@@ -76,10 +79,45 @@ func drainDueUploads(ctx context.Context, upload uploadFunc) {
 	}
 }
 
+// drainUploadEntryGuarded is drainUploadEntry with the fault boundary this
+// worker's contract already promises above: per ENTRY, not per tick.
+//
+// A panic inside one attempt used to unwind THROUGH drainUploadEntry and out to
+// the tick's runGuarded — which sits above finishUploadDrain's
+// saveUploadQueueEntry. The attempt's outcome was therefore never written, so
+// the on-disk entry kept `queued attempts=0 next_retry_at=0`, stayed DUE, and
+// panicked again on the next tick for the life of the process: Attempts never
+// advanced, so maxUploadAttempts could never trip and the entry could never
+// reach `deferred`. One fault cost every tick, not one.
+//
+// Containing the panic at the attempt makes it an ordinary transient failure,
+// which drainUploadEntry's existing bookkeeping already knows how to charge:
+// Attempts++, a backoff, `deferred` at the cap, and the cause on the entry
+// where the operator and the API can see it. The crash record the tick guard
+// would have written is written here instead, so the crash-reporting path
+// (CHAOS-105/119/120) is unchanged — it is the same component name.
+//
+// uploadID is deliberately left empty on this path: a panicked attempt cannot
+// tell us which gateway session it reached, and drainUploadEntry only overwrites
+// the entry's resume point when it is given a non-empty one (CHAOS-140).
+func drainUploadEntryGuarded(ctx context.Context, e uploadQueueEntry, upload uploadFunc, now time.Time) uploadQueueEntry {
+	contained := func(ctx context.Context, e uploadQueueEntry) (rec *supportupload.Receipt, uploadID string, err error) {
+		defer func() {
+			if v := recover(); v != nil {
+				supportUploadAttemptPanics.Add(1)
+				recordCrash(crashComponentSupportUpload, "", v)
+				rec, uploadID, err = nil, "", fmt.Errorf("upload attempt panicked: %v", v)
+			}
+		}()
+		return upload(ctx, e)
+	}
+	return drainUploadEntry(ctx, e, contained, now)
+}
+
 // finishUploadDrain runs one attempt, persists the result, and — on a terminal
 // state — records the outcome and removes the on-disk sealed blob.
 func finishUploadDrain(ctx context.Context, e uploadQueueEntry, upload uploadFunc) {
-	updated := drainUploadEntry(ctx, e, upload, time.Now())
+	updated := drainUploadEntryGuarded(ctx, e, upload, time.Now())
 	if err := saveUploadQueueEntry(updated); err != nil {
 		logger.Printf("support: persist upload entry %q failed: %v", sanitizeLog(updated.BundleID), err)
 	}
