@@ -125,7 +125,7 @@ W-D3:       #2116, #2183 → #2244                           ┘
 Merged:     #2299 (release gate)          ── O1 done
             #2331 (discovery channels, 94a47b2), #2332 (kind guard, 8d7e822), #2326 (evidence protection, b395866)
 Merged:     #2291 (SSL-bypass/DPI default-boot persistence), through #2454 (`57e46d0`)
-            #2306 (MGT-001 restarts phase; contains #2291's commit unchanged)
+Open:       #2306 (MGT-001 restarts phase; still carries #2291's commit until its refresh)
             #2330 (data-path probes; stacked on #2306)
             #2327 (backup paths; stacked on #2306)
 Merge order: #2291 → #2306 (rebase on main: the cherry-pick drops out; revalidate the exact SHA)
