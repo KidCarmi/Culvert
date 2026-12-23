@@ -243,6 +243,8 @@ func buildOperatorContract() OperatorContract {
 	// CULVERT_CA_PROVENANCE set to a value startup rejected while the loaded
 	// bundle is unclassified. Contributes nothing otherwise.
 	checks = append(checks, checkCAProvenanceEnv()...)
+	// security.ip_list entries startup skipped as unparseable.
+	checks = append(checks, checkIPFilterStartupRejected()...)
 	// Log disk guard: emergency minimal logging or pressure-forced early deletion.
 	// Contributes nothing until the guard has intervened.
 	checks = append(checks, checkLogDiskProtection()...)
