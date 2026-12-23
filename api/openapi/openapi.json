@@ -3187,14 +3187,16 @@
                   "converge",
                   "off"
                 ],
-                "type": "string"
+                "type": "string",
+                "x-culvert-capability": "maint.recovery.reconcile_on_startup"
               },
               "resume_interrupted_gate": {
                 "enum": [
                   "true",
                   "false"
                 ],
-                "type": "string"
+                "type": "string",
+                "x-culvert-capability": "maint.recovery.resume_interrupted_gate"
               },
               "runtime_health_interval": {
                 "enum": [
@@ -3206,14 +3208,16 @@
                   "6h",
                   "24h"
                 ],
-                "type": "string"
+                "type": "string",
+                "x-culvert-capability": "maint.recovery.runtime_recovery"
               },
               "runtime_recovery": {
                 "enum": [
                   "off",
                   "restore_last_gated"
                 ],
-                "type": "string"
+                "type": "string",
+                "x-culvert-capability": "maint.recovery.runtime_recovery"
               }
             },
             "type": "object"
