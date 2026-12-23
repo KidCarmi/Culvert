@@ -204,7 +204,7 @@ var uiRoutes = []uiRouteMetadata{
 		}},
 	{Path: "/api/fileblock", Handler: "apiFileblock", Domain: "policy", Public: false,
 		Methods: []uiRouteMethod{
-			{Method: "GET", MinRole: RoleViewer, Note: "GET branch protected by uiAuthMiddleware; no explicit requireRole call observed"},
+			{Method: "GET", MinRole: RoleViewer},
 			{Method: "POST", MinRole: RoleOperator, Mutating: true, AuditExpected: true},
 			{Method: "DELETE", MinRole: RoleOperator, Mutating: true, AuditExpected: true},
 		}},
@@ -221,7 +221,7 @@ var uiRoutes = []uiRouteMetadata{
 		}},
 	{Path: "/api/rewrite", Handler: "apiRewrite", Domain: "policy", Public: false,
 		Methods: []uiRouteMethod{
-			{Method: "GET", MinRole: RoleViewer, Note: "GET branch protected by uiAuthMiddleware; no explicit requireRole call observed"},
+			{Method: "GET", MinRole: RoleViewer},
 			{Method: "POST", MinRole: RoleOperator, Mutating: true, AuditExpected: true},
 			{Method: "DELETE", MinRole: RoleOperator, Mutating: true, AuditExpected: true},
 		}},

@@ -147,8 +147,14 @@ detect_distro() {
   case "$DISTRO_ID" in
     ubuntu|debian|linuxmint|pop)
       DISTRO_FAMILY="debian"
-      # Mint and Pop use Ubuntu repos
-      if [[ "$DISTRO_ID" == "linuxmint" || "$DISTRO_ID" == "pop" ]]; then
+      # Mint and Pop use Ubuntu repos — except Linux Mint Debian Edition
+      # (ID=linuxmint, ID_LIKE=debian, no UBUNTU_CODENAME), which is built on
+      # Debian and names its base in DEBIAN_CODENAME. Its VERSION_CODENAME is
+      # the Mint name (e.g. "faye"), which exists in neither Docker repo.
+      if [[ "$DISTRO_ID" == "linuxmint" && -z "${UBUNTU_CODENAME:-}" && -n "${DEBIAN_CODENAME:-}" ]]; then
+        DISTRO_ID="debian"
+        DISTRO_CODENAME="${DEBIAN_CODENAME}"
+      elif [[ "$DISTRO_ID" == "linuxmint" || "$DISTRO_ID" == "pop" ]]; then
         DISTRO_ID="ubuntu"
         # Map to Ubuntu codename
         DISTRO_CODENAME="${UBUNTU_CODENAME:-$DISTRO_CODENAME}"
@@ -301,10 +307,13 @@ case "$DISTRO_FAMILY" in
     done
     ;;
   amzn)
-    if rpm -q docker &>/dev/null; then
-      info "Removing Amazon Linux docker package..."
-      sudo yum remove -y docker 2>/dev/null || true
-    fi
+    # Nothing to remove. The distro `docker` package IS the engine this script
+    # installs on Amazon Linux (`yum install -y docker` below — there is no
+    # Docker CE repo for amzn), so removing it here uninstalled the working
+    # engine on every re-run, stopping every Culvert container, and left the
+    # install step to put it back — which also needs a fresh api.github.com
+    # lookup for the Compose plugin and aborts the run if that fails.
+    info "Amazon Linux — keeping the distro docker package (it is the engine this script installs)"
     ;;
   arch)
     info "Arch Linux — skipping package removal (pacman handles conflicts)"
@@ -331,9 +340,26 @@ else
       apt_install_with_repair ca-certificates curl gnupg
 
       sudo install -m 0755 -d /etc/apt/keyrings
-      if [[ ! -f /etc/apt/keyrings/docker.gpg ]]; then
-        curl -fsSL "https://download.docker.com/linux/${DISTRO_ID}/gpg" | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-        sudo chmod a+r /etc/apt/keyrings/docker.gpg
+      # `-s`, not `-f`, and dearmor into a temp file first: `gpg --dearmor -o F`
+      # creates F before reading any input, so a failed key download used to
+      # leave a ZERO-byte docker.gpg behind. Every re-run then skipped the
+      # download as "already present" and died on `apt-get update` (NO_PUBKEY,
+      # repository not signed) until the file was deleted by hand. The keyring
+      # is now only ever written from a complete, non-empty dearmored key, and
+      # an empty leftover from an earlier run is replaced.
+      #
+      # gpg runs WITHOUT sudo: the temp file belongs to the invoking user, and
+      # fs.protected_regular (2 on Ubuntu) refuses root opening another user's
+      # file for writing in sticky /tmp, which would fail every fresh install.
+      if [[ ! -s /etc/apt/keyrings/docker.gpg ]]; then
+        docker_key_tmp="$(mktemp)"
+        if ! curl -fsSL "https://download.docker.com/linux/${DISTRO_ID}/gpg" | gpg --batch --yes --dearmor -o "$docker_key_tmp" \
+           || [[ ! -s "$docker_key_tmp" ]]; then
+          rm -f "$docker_key_tmp"
+          error "Could not download Docker's apt signing key from https://download.docker.com/linux/${DISTRO_ID}/gpg. Check connectivity (and any HTTP proxy) and re-run."
+        fi
+        sudo install -m 0644 "$docker_key_tmp" /etc/apt/keyrings/docker.gpg
+        rm -f "$docker_key_tmp"
       fi
 
       echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/${DISTRO_ID} ${DISTRO_CODENAME} stable" | \
@@ -548,6 +574,11 @@ step "Setting up Culvert"
 if [[ -f "./docker-compose.yml" ]] && grep -q "culvert" ./docker-compose.yml 2>/dev/null; then
   info "Already inside a Culvert checkout/deployment dir: $(pwd)"
   INSTALL_DIR="$(pwd)"
+  # A fresh clone has no .env (it is never committed) yet shares the same
+  # compose project + volumes as a prior stack dir whose basename also
+  # lowercases to "culvert" — the same hazard as a newly provisioned dir
+  # below. No-op when this dir already has a .env.
+  carry_forward_prior_secrets
 elif [[ -f "$INSTALL_DIR/docker-compose.yml" ]]; then
   info "Culvert deployment already exists at $INSTALL_DIR"
 else
@@ -925,16 +956,39 @@ proxy_data_volume_mountpoint() {
   sudo docker volume inspect "$vol" --format '{{.Mountpoint}}' 2>/dev/null
 }
 
+# SEC-INSTALL-VOLLINK-1 (stage_rollback_floor): the volume is written by the proxy container, so a
+# compromised proxy can plant a link at the floor. Root following it would copy
+# any host file it names into a dir the invoking user owns. A link or
+# non-regular file there is refused with rc 2 (tampered), which the caller
+# turns into a FAILED resolution: a tampered floor is not "no floor" (rc 1),
+# which would silently drop anti-rollback. `cp -P` copies a link swapped in
+# after the check AS a link, and the staged copy is checked again. Messages go
+# to stderr: stdout is the staging dir the caller captures.
 stage_rollback_floor() {
-  local mp fdir
+  local mp fdir f
   mp="$(proxy_data_volume_mountpoint)" || return 1
-  { [[ -n "$mp" ]] && sudo test -f "$mp/release_catalog_state.json"; } || return 1
+  [[ -n "$mp" ]] || return 1
+  f="$mp/release_catalog_state.json"
+  if sudo test -L "$f" || { sudo test -e "$f" && ! sudo test -f "$f"; }; then
+    warn "Refusing the rollback floor $f: it is a symlink or not a regular file (the proxy-data volume may have been tampered with)." >&2
+    return 2
+  fi
+  sudo test -f "$f" || return 1
   fdir="$(mktemp -d "${INSTALL_DIR}/.floor.XXXXXX" 2>/dev/null)" || fdir="$(mktemp -d)" || return 1
-  if ! sudo cp "$mp/release_catalog_state.json" "$fdir/release_catalog_state.json" 2>/dev/null; then
+  # A FIFO swapped in after the check would block cp's read forever: bound it.
+  local -a cpf=(cp -P --)
+  if command -v timeout >/dev/null 2>&1; then cpf=(timeout 30 cp -P --); fi
+  if ! sudo "${cpf[@]}" "$f" "$fdir/release_catalog_state.json" 2>/dev/null; then
     rm -rf "$fdir"; return 1
   fi
+  if [[ -L "$fdir/release_catalog_state.json" || ! -f "$fdir/release_catalog_state.json" ]]; then
+    rm -rf "$fdir"
+    warn "Refusing the rollback floor $f: it was replaced by a symlink while it was being read." >&2
+    return 2
+  fi
   sudo chown "$(id -u):$(id -g)" "$fdir/release_catalog_state.json" 2>/dev/null || true
-  BOOTSTRAP_FLOOR_DIR="$fdir"
+  # The caller runs this in "$(...)", a subshell: setting BOOTSTRAP_FLOOR_DIR
+  # here would never reach cleanup_bootstrap_verifier. The caller records it.
   printf '%s\n' "$fdir"
 }
 
@@ -946,26 +1000,49 @@ stage_rollback_floor() {
 # volume ⇒ silently skip; never fail the install. World-readable (0644) — the record
 # is non-secret metadata and the container runs as a non-root user.
 persist_bootstrap_decision() {
-  local src mp rec_ref cur_ref
+  local src mp rec_ref cur_ref sdir
   src="$INSTALL_DIR/.catalog-bootstrap.json"
-  [[ -f "$src" ]] || return 0
+  # A link at the host record would have root copy whatever it names into the
+  # volume, world-readable: the bootstrap step only ever writes a regular file.
+  if [[ -L "$src" || ! -f "$src" ]]; then return 0; fi
+  # Work on a private copy: it is both what is checked below and what is
+  # published, so a record swapped afterwards changes neither. `cp -P` copies a
+  # link swapped in after the check AS a link, which is then refused.
+  sdir="$(mktemp -d 2>/dev/null)" || return 0
+  if ! cp -P -- "$src" "$sdir/decision.json" 2>/dev/null \
+     || [[ -L "$sdir/decision.json" || ! -f "$sdir/decision.json" ]]; then
+    rm -rf "$sdir"; return 0
+  fi
+  chmod 0644 "$sdir/decision.json"
   # Publish ONLY a record that matches the ACTUALLY-seeded image. A stale record from
   # a prior failed catalog attempt (followed by a break-glass/SEED_REF reseed) must
   # not misreport /api/releases as a catalog-authorized digest that was never
   # deployed. Compare the record's image_ref to the pinned image's registry digest.
-  rec_ref="$(grep -oE '"image_ref"[[:space:]]*:[[:space:]]*"[^"]+"' "$src" 2>/dev/null \
+  rec_ref="$(grep -oE '"image_ref"[[:space:]]*:[[:space:]]*"[^"]+"' "$sdir/decision.json" 2>/dev/null \
     | head -n1 | sed -E 's/.*"([^"]+)"[[:space:]]*$/\1/')" || true
   cur_ref="$(sudo docker image inspect "$PINNED_TAG" \
     --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' 2>/dev/null || true)"
   if [[ -z "$rec_ref" || "$rec_ref" != "$cur_ref" ]]; then
+    rm -rf "$sdir"
     return 0 # record does not match the running image (stale / non-catalog seed) — skip
   fi
-  mp="$(proxy_data_volume_mountpoint)" || return 0
-  [[ -n "$mp" ]] || return 0
-  if sudo cp "$src" "$mp/bootstrap_decision.json" 2>/dev/null; then
-    sudo chmod 0644 "$mp/bootstrap_decision.json" 2>/dev/null || true
+  if ! mp="$(proxy_data_volume_mountpoint)" || [[ -z "$mp" ]]; then
+    rm -rf "$sdir"; return 0
+  fi
+  # SEC-INSTALL-VOLLINK-1: the volume is written by the proxy container, so an
+  # entry planted at the destination resolves on the HOST when root follows it.
+  # --remove-destination replaces it (GNU cp then creates the file O_EXCL)
+  # instead of writing through a link; -T stops a link to a directory, or a
+  # directory, from being treated as a target directory (cp fails instead);
+  # --preserve=mode sets 0644 through cp's own descriptor. No path-based chmod
+  # follows: the container could swap a link in between, and root would then
+  # change the mode of the host file it names. A cp without these GNU options
+  # fails, which skips the record (best-effort).
+  if sudo cp -P -T --remove-destination --preserve=mode -- "$sdir/decision.json" "$mp/bootstrap_decision.json" 2>/dev/null; then
     info "Recorded the bootstrap catalog decision to /data (provenance on /api/releases)."
   fi
+  rm -rf "$sdir"
+  return 0
 }
 
 # seed_from_catalog — the TRUSTED fresh-install default: resolve the image digest
@@ -1029,10 +1106,17 @@ seed_from_catalog() {
   # verifier reads <data-dir>/release_catalog_state.json and refuses a catalog below
   # the version this host last accepted — closing the mirror-replay downgrade for the
   # volume-kept reinstall case.
-  local floordir
-  if floordir="$(stage_rollback_floor)"; then
+  local floordir frc=0
+  floordir="$(stage_rollback_floor)" || frc=$?
+  if [[ "$frc" -eq 0 ]]; then
+    BOOTSTRAP_FLOOR_DIR="$floordir" # removed by cleanup_bootstrap_verifier (RETURN trap)
     info "Enforcing the anti-rollback floor from the surviving proxy-data volume."
     cmd+=(--data-dir "$floordir")
+  elif [[ "$frc" -eq 2 ]]; then
+    # SEC-INSTALL-VOLLINK-1: a tampered floor fails closed, never "no floor".
+    warn "Signed-catalog resolution failed (fail-closed): the surviving rollback floor is not a regular file."
+    warn "Inspect the proxy-data volume; remove release_catalog_state.json only if you trust this host's last-accepted version is gone."
+    return 1
   fi
   # timeout is a second backstop against a hung/old binary (the capability probe is
   # the primary guard); tolerate hosts without coreutils `timeout`. Fold everything
@@ -1516,7 +1600,8 @@ is_fresh_deployment() {
 # docker compose resolves as NON-EMPTY". Exit 0 = set, 1 = absent or empty,
 # 2 = FILE could not be read (verdict unknown).
 #
-# Compose also accepts an `export ` prefix and leading blanks before KEY=, so
+# Compose also accepts an `export ` prefix, leading blanks before KEY, blanks
+# around the separator and a YAML-style `:` separator (`KEY = v`, `KEY: v`), so
 # those lines count; otherwise an operator's own passphrase reads as absent and
 # a second one is generated and appended (last wins), orphaning the CA key.
 #
@@ -1546,8 +1631,8 @@ is_fresh_deployment() {
 env_file_value_set() {
   local var="$1" file="$2" last=""
   [[ -r "$file" ]] || return 2
-  last="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${var}=" <(tr -d '\r' <"$file" 2>/dev/null) | tail -n 1)" || true
-  grep -Eq "^[[:space:]]*(export[[:space:]]+)?${var}=([^[:space:]\"']|[[:space:]]+([^[:space:]\"'#]|\"([^\"]|$)|'([^']|$))|\"([^\"]|$)|'([^']|$))" <<<"$last"
+  last="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*[=:]" <(tr -d '\r' <"$file" 2>/dev/null) | tail -n 1)" || true
+  grep -Eq "^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*[=:]([^[:space:]\"']|[[:space:]]+([^[:space:]\"'#]|\"([^\"]|$)|'([^']|$))|\"([^\"]|$)|'([^']|$))" <<<"$last"
 }
 
 # secret_already_set VAR — true if VAR is non-empty in the host env or in .env.
@@ -2027,7 +2112,7 @@ setup_at_rest_encryption() {
     if [[ -f "$envfile" ]]; then
       # CR stripped as in env_file_value_set, which already counted a CRLF
       # line as set; a trailing CR would otherwise fail the charset guard.
-      existing_pass="$(tr -d '\r' <"$envfile" | grep -E '^[[:space:]]*(export[[:space:]]+)?CULVERT_LOG_PASSPHRASE=' | tail -1 | cut -d= -f2-)" || true
+      existing_pass="$(tr -d '\r' <"$envfile" | grep -E '^[[:space:]]*(export[[:space:]]+)?CULVERT_LOG_PASSPHRASE[[:space:]]*[=:]' | tail -1 | sed -E 's/^[[:space:]]*(export[[:space:]]+)?CULVERT_LOG_PASSPHRASE[[:space:]]*[=:]//')" || true
       # Resolve the value as compose's dotenv parser does, so the charset
       # guard below judges the passphrase and not its .env syntax: drop
       # leading blanks; a quoted value is the inside of ONE matching pair

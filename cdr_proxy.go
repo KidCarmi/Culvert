@@ -276,6 +276,7 @@ func cdrGateOversize(body []byte, cfg CDRConfig, profileCap int64, host string) 
 		return nil
 	}
 	atomic.AddInt64(&statCDROversizeSkipped, 1)
+	noteCDROversizeSkip()
 	logger.Printf("CDR: skip oversize %d > %d (host=%q)", len(body), effective, sanitizeLog(host))
 	return cdrPassSkipped("SKIPPED_OVERSIZE")
 }
@@ -513,6 +514,7 @@ func cdrEmitStageBlock(res *cdrRunResult, br blockResponder, hostOnly, clientIP 
 func cdrHandleCallError(err error, profile, mode string, ms int64, cfg CDRConfig) *cdrRunResult {
 	if IsFileTooLarge(err) {
 		atomic.AddInt64(&statCDROversizeSkipped, 1)
+		noteCDROversizeSkip()
 		// CWE-117: a gRPC status description is written by Sluice, not by this
 		// process, so it is sanitised like any other non-local value.
 		logger.Printf("CDR: sluice rejected oversize — %s", sanitizeLog(err.Error()))

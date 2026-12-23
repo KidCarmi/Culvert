@@ -54,6 +54,7 @@ Companion files in this directory: `env_vars.tsv` (80 rows) and `deploy_config.t
 ## F2. The image's default CMD keeps the admin roster in memory, so the first-run admin window can reopen after a restart
 
 - **Severity:** Medium-High (likely; confirm in a runtime test)
+- **Status (2026-12-13):** Confirmed at runtime and fixed for the roster: the image `CMD` now passes `-ui-users-file /data/ui_users.json` (`TestDockerfileCMD_SetupAdminSurvivesRestart`). The other omitted flags listed below are still open.
 - **Evidence:**
   - `Dockerfile:230-237` sets no `-ui-users-file`. It also omits `-blocklist`, `-request-log`, `-idp-profiles-file`, `-fileprofiles-file`, `-cat-feed-db` and `-clamav-addr`.
   - The flag default is `""` (`main.go:431`). `auth_startup.go:47` loads the roster only when a path is set, and `auth_startup.go:92-95` logs that the roster is "IN-MEMORY ONLY".

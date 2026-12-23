@@ -1,0 +1,121 @@
+# Every host a shipped file names in a URL (internal/compliance ScanEgress),
+# sorted by host. `reference` hosts are never dialed. Any other class names the
+# supplier, whether a fresh install contacts it with no operator act
+# (default_on) and how the operator turns it off or redirects it (control).
+# Hosts the code writes without a scheme carry `seen_in`.
+#
+# Not listed because no shipped file names them as a host: cloud metadata
+# (169.254.169.254, link-local, never leaves the host's network) and
+# destinations the operator configures (SIEM, OTLP, webhooks, LDAP, IdPs,
+# upstream proxies, CDR, custom blocklist feeds, support upload).
+version: 1
+hosts:
+  - host: api.github.com
+    class: install
+    supplier: SUP-GITHUB
+    default_on: true
+    control: >-
+      Installer and data-plane bootstrap only (latest release tag, Compose
+      plugin fallback). Not contacted by the running proxy.
+  - host: catalog.culvertlabs.com
+    class: update
+    supplier: SUP-CULVERT
+    default_on: true
+    control: CULVERT_RELEASE_CATALOG_URL=off disables it at startup, in the periodic refresh and on manual refresh; a URL value redirects it.
+  - host: checkip.amazonaws.com
+    class: cert-generation
+    supplier: SUP-PUBLIC-IP-AWS
+    default_on: true
+    control: >-
+      CULVERT_PUBLIC_IP_DISCOVERY=metadata (cloud metadata only) or =off (no
+      probe) stops the request. Default auto: asked only when Culvert mints
+      its self-signed admin certificate inside a container and cloud metadata
+      does not answer. -tls-cert/-tls-key or -ui-no-tls also avoid the mint.
+  - host: database.clamav.net
+    class: feed-sync
+    supplier: SUP-CLAMAV-SIGNATURES
+    default_on: true
+    control: >-
+      Contacted by freshclam inside the ClamAV sidecar, not by Culvert. Set
+      CLAMAV_NO_FRESHCLAMD=true on the sidecar or point freshclam at a private
+      mirror.
+    seen_in: clamav_signature_freshness.go
+  - host: detectportal.firefox.com
+    class: runtime
+    supplier: SUP-MOZILLA-DETECTPORTAL
+    default_on: false
+    control: Probed through a configured upstream proxy only; with no upstream proxy it is never contacted. No override for the target (finding F-013).
+  - host: docs.docker.com
+    class: reference
+    note: Documentation links printed by the installer.
+  - host: download.db-ip.com
+    class: build
+    supplier: SUP-DBIP
+    default_on: false
+    control: Image build only (Dockerfile geoip stage). The running product never contacts it.
+  - host: download.docker.com
+    class: install
+    supplier: SUP-DOCKER
+    default_on: true
+    control: Installer and data-plane bootstrap only; skipped when Docker and the Compose plugin are already installed.
+  - host: feeds.culvertlabs.com
+    class: feed-sync
+    supplier: SUP-CULVERT
+    default_on: false
+    control: The signed SaaS category feed is off until an administrator enables it (Settings, or saas_feed_enabled).
+    seen_in: saas_feed_config.go
+  - host: get.docker.com
+    class: install
+    supplier: SUP-DOCKER
+    default_on: false
+    control: scripts/install-runner.sh only (CI runner setup), not the product installer.
+  - host: ghcr.io
+    class: install
+    supplier: SUP-GITHUB
+    default_on: true
+    control: Image pulls and tag lookup by the installer and the maintenance agent; CULVERT_PROXY_REPO redirects to another registry.
+  - host: github.com
+    class: install
+    supplier: SUP-GITHUB
+    default_on: true
+    control: Release assets and signature bundles fetched by the installer and the catalog verifier; not contacted by the proxy's request path.
+  - host: ipv4.icanhazip.com
+    class: cert-generation
+    supplier: SUP-PUBLIC-IP-ICANHAZIP
+    default_on: true
+    control: CULVERT_PUBLIC_IP_DISCOVERY=metadata or =off. Same trigger as checkip.amazonaws.com.
+  - host: openphish.com
+    class: feed-sync
+    supplier: SUP-OPENPHISH
+    default_on: true
+    control: >-
+      No per-source switch (finding F-008). Fetched whenever the threat feed
+      is active, which every shipped deployment makes it (-threat-feed-db).
+  - host: quay.io
+    class: install
+    supplier: SUP-ETCD
+    default_on: false
+    control: The optional etcd service image; pulled only when the HA profile is used.
+    seen_in: docker-compose.yml
+  - host: raw.githubusercontent.com
+    class: feed-sync
+    supplier: SUP-NETHSERVER-MIRROR
+    default_on: true
+    control: The UT1 category feed; active when -cat-feed-db is set (docker-compose.yml sets it). -cat-feed-url redirects it.
+  - host: schemas.microsoft.com
+    class: reference
+    note: SAML claim-type identifier.
+  - host: schemas.xmlsoap.org
+    class: reference
+    note: SAML claim-type identifiers.
+  - host: token.actions.githubusercontent.com
+    class: reference
+    note: Pinned Sigstore certificate issuer, compared as a string and never dialed.
+  - host: urlhaus.abuse.ch
+    class: feed-sync
+    supplier: SUP-ABUSECH-URLHAUS
+    default_on: true
+    control: No per-source switch and no credential support (findings F-007, F-009). Same trigger as openphish.com.
+  - host: www.w3.org
+    class: reference
+    note: XML and SAML namespace identifiers.

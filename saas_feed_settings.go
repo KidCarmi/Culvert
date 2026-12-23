@@ -118,8 +118,11 @@ func resolvedSaaSFeedConfig() (SaaSFeedConfig, error) {
 // concurrent writer can land between, pairing one configuration's raw fields
 // with another's resolution (POST-2D-A COHERENT-READ CORRECTION DISCOVERED
 // DURING 2D-B REVIEW). Pure/read-only.
+// The schema marker is passed through so a newer schema is refused
+// (ResolveSaaSFeedConfig).
 func resolveSaaSFeedConfigFrom(d saasFeedDurable) (SaaSFeedConfig, error) {
 	return ResolveSaaSFeedConfig(&AdminSettings{
+		SaaSStoreSchemaVersion: d.SchemaVersion,
 		SaaSFeedManaged:        d.Managed,
 		SaaSFeedEnabled:        d.Enabled,
 		SaaSFeedURL:            d.URL,

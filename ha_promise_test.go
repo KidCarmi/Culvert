@@ -155,17 +155,31 @@ func TestPromise_BreakPromisePromotesAndIsAudited(t *testing.T) {
 	}
 }
 
+// promisePagedLeaderSeq numbers the leader address of each invocation of the
+// page test below, so a page is attributable to the invocation that raised it.
+var promisePagedLeaderSeq atomic.Int64
+
 // While promised: no automatic promotion, no manual-failover page.
 func TestPromise_WhilePromisedTheStandbyNeitherPromotesNorPages(t *testing.T) {
 	p := newEligPair(t)
+	// Only THIS standby's pages count. Both producers of the page fire it with
+	// `go alerts.Fire(...)`, and alerts.Fire loads the process-global sink in
+	// that goroutine, at delivery time: a page another standby started before
+	// this test (every eligibility pair pages for the same eligLeaderAddr) can
+	// be delivered into the sink below under -shuffle. The page carries the
+	// loop's leader address as Host, so this invocation gets an address of its
+	// own and the sink counts only pages for it.
+	own := fmt.Sprintf("promised-leader-%d.ha-promise.example:50051", promisePagedLeaderSeq.Add(1))
+	p.s.leaderAddr = own
 	p.leader.serve(p.good)
 	p.s.guardedSyncOnce()
 	p.h.mu.Lock()
+	p.h.peerAddr = own
 	p.h.autoFailover = false // the page path
 	p.h.mu.Unlock()
 	var paged atomic.Int32
-	alerts.SetSink(func(event string, _ AlertPayload) {
-		if event == "ha_manual_failover_required" {
+	alerts.SetSink(func(event string, a AlertPayload) {
+		if event == "ha_manual_failover_required" && a.Host == own {
 			paged.Add(1)
 		}
 	})

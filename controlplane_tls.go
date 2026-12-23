@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +23,38 @@ var cpTLSConfig struct {
 	mu      sync.Mutex
 	cfg     *tls.Config
 	baseCAF string // path to base CA file (operator-provided)
+	// baseFPs holds the SHA-256 fingerprints of the base CA file's certificates
+	// as last loaded into cfg.ClientCAs. x509.CertPool cannot be asked what it
+	// contains, and the file may have changed since.
+	baseFPs map[string]bool
+}
+
+// certFingerprintsPEM returns the hex SHA-256 fingerprint of each certificate
+// AppendCertsFromPEM would accept from pemData.
+func certFingerprintsPEM(pemData []byte) map[string]bool {
+	fps := map[string]bool{}
+	for {
+		var block *pem.Block
+		block, pemData = pem.Decode(pemData)
+		if block == nil {
+			return fps
+		}
+		if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			continue
+		}
+		if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
+			sum := sha256.Sum256(cert.Raw)
+			fps[hex.EncodeToString(sum[:])] = true
+		}
+	}
+}
+
+// cpBaseCATrusts reports whether the operator's base CA file, as loaded into
+// the live client-CA pool, contains the certificate with this fingerprint.
+func cpBaseCATrusts(fingerprint string) bool {
+	cpTLSConfig.mu.Lock()
+	defer cpTLSConfig.mu.Unlock()
+	return fingerprint != "" && cpTLSConfig.cfg != nil && cpTLSConfig.baseFPs[fingerprint]
 }
 
 // rebuildCPCertPool rebuilds the TLS client CA pool with the base CA file
@@ -32,11 +67,13 @@ func rebuildCPCertPool() {
 		return
 	}
 	pool := x509.NewCertPool()
+	cpTLSConfig.baseFPs = nil
 	if cpTLSConfig.baseCAF != "" {
 		caPath := filepath.Clean(cpTLSConfig.baseCAF)
 		if !strings.Contains(caPath, "..") {
 			if pemData, err := os.ReadFile(caPath); err == nil { // #nosec G304 -- admin CLI flag, ".." rejected
 				pool.AppendCertsFromPEM(pemData)
+				cpTLSConfig.baseFPs = certFingerprintsPEM(pemData)
 			}
 		}
 	}
@@ -77,7 +114,7 @@ func buildServerTLS(certFile, keyFile, caFile string) (credentials.TransportCred
 	}
 	tlsCfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
 	if caFile != "" {
-		pool, err := loadCertPool(caFile)
+		pool, basePEM, err := loadCertPoolPEM(caFile)
 		if err != nil {
 			return nil, err
 		}
@@ -99,6 +136,7 @@ func buildServerTLS(certFile, keyFile, caFile string) (credentials.TransportCred
 		cpTLSConfig.mu.Lock()
 		cpTLSConfig.cfg = tlsCfg
 		cpTLSConfig.baseCAF = caFile
+		cpTLSConfig.baseFPs = certFingerprintsPEM(basePEM)
 		cpTLSConfig.mu.Unlock()
 
 		// Wire up the rotation callback so ImportCA/CleanupSecondary
@@ -130,18 +168,24 @@ func buildClientTLS(certFile, keyFile, caFile string) (credentials.TransportCred
 }
 
 func loadCertPool(caFile string) (*x509.CertPool, error) {
+	pool, _, err := loadCertPoolPEM(caFile)
+	return pool, err
+}
+
+// loadCertPoolPEM is loadCertPool that also returns the bytes it loaded.
+func loadCertPoolPEM(caFile string) (*x509.CertPool, []byte, error) {
 	// Guard: reject directory traversal in CLI-provided CA path.
 	cleaned := filepath.Clean(caFile)
 	if strings.Contains(cleaned, "..") {
-		return nil, fmt.Errorf("invalid CA path: directory traversal not allowed")
+		return nil, nil, fmt.Errorf("invalid CA path: directory traversal not allowed")
 	}
 	pool := x509.NewCertPool()
 	pemData, err := os.ReadFile(cleaned) // #nosec G304 -- admin-provided CLI flag, ".." rejected above
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !pool.AppendCertsFromPEM(pemData) {
-		return nil, fmt.Errorf("no valid certificates in %s", sanitizeLog(caFile))
+		return nil, nil, fmt.Errorf("no valid certificates in %s", sanitizeLog(caFile))
 	}
-	return pool, nil
+	return pool, pemData, nil
 }

@@ -180,7 +180,7 @@ func TestASTRA5_ReportEscapesUntrustedText(t *testing.T) {
 	if err := r.Write(&b, false); err != nil {
 		t.Fatal(err)
 	}
-	prefixes := []string{"Management Surface Contract", "scope:", "declarations:", "capabilities:", "debt entries:", "NOTE ", "PROBLEM ", "result:"}
+	prefixes := []string{"Management Surface Contract", "scope:", "declarations:", "capabilities:", "debt entries:", "channel: ", "NOTE ", "PROBLEM ", "result:"}
 	for _, line := range strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n") {
 		known := false
 		for _, p := range prefixes {

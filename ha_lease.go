@@ -479,7 +479,10 @@ func (h *HAState) selfFenceWhen(held func() bool, reason string) {
 	// Persist INSIDE the lock: anyone observing the demotion (IsLeader/
 	// Status take h.mu) is then guaranteed the config write has completed —
 	// the small file write is worth the determinism (matches EnableAsLeader).
-	_ = saveHAConfig(h.snapshotConfigLocked())
+	// CHAOS-148: the error is reported, not dropped — a self-fence that never
+	// reached the disk restarts as the LEADER it just gave up, beside whoever
+	// took the lease it lost.
+	reportHAConfigPersistFailure("the self-fence to standby", "standby", saveHAConfig(h.snapshotConfigLocked()))
 	// M5: record the demotion in the failover ring INSIDE the lock too, before
 	// the role flip above becomes observable. IsLeader/Status take h.mu, so an
 	// observer cannot see role=="standby" until this Unlock returns — recording

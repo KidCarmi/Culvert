@@ -500,6 +500,7 @@ complete_list() {
   done
   for a in amd64 arm64; do echo "culvert-maint-linux-$a 100"; echo "culvert-maint-linux-$a.sigstore.json 100"; done
   for s in culvert.sbom.cdx.json culvert-maint.sbom.cdx.json; do echo "$s 100"; echo "$s.sigstore.json 100"; done
+  for s in THIRD_PARTY_NOTICES.culvert.txt THIRD_PARTY_NOTICES.culvert-maint.txt; do echo "$s 100"; echo "$s.sigstore.json 100"; done
   echo "culvert-release-catalog-v1.2.3.tar.gz 100"
   echo "multiple.intoto.jsonl 100"
 }
@@ -522,6 +523,16 @@ complete_list | sed 's|^culvert-darwin-arm64.sigstore.json 100|culvert-darwin-ar
 if ASSERT_RELEASE_ASSETS_FILE="$WORK/assets" bash "$SCRIPTS/assert-release-complete.sh" v1.2.3 >/dev/null 2>&1; then
   bad "a zero-byte signature bundle blocks publication" "a 0-byte .sigstore.json counted as present"
 else ok "a zero-byte signature bundle blocks publication"; fi
+
+complete_list | grep -v '^THIRD_PARTY_NOTICES.culvert-maint.txt ' > "$WORK/assets"
+if ASSERT_RELEASE_ASSETS_FILE="$WORK/assets" bash "$SCRIPTS/assert-release-complete.sh" v1.2.3 >/dev/null 2>&1; then
+  bad "missing third-party notices block publication" "published without the maintenance agent's notices"
+else ok "missing third-party notices block publication"; fi
+
+complete_list | sed 's|^THIRD_PARTY_NOTICES.culvert.txt 100|THIRD_PARTY_NOTICES.culvert.txt 0|' > "$WORK/assets"
+if ASSERT_RELEASE_ASSETS_FILE="$WORK/assets" bash "$SCRIPTS/assert-release-complete.sh" v1.2.3 >/dev/null 2>&1; then
+  bad "an empty third-party notices file blocks publication" "a 0-byte notices file counted as present"
+else ok "an empty third-party notices file blocks publication"; fi
 
 complete_list | grep -v '^culvert-windows-amd64.exe ' > "$WORK/assets"
 if ASSERT_RELEASE_ASSETS_FILE="$WORK/assets" bash "$SCRIPTS/assert-release-complete.sh" v1.2.3 >/dev/null 2>&1; then
@@ -763,7 +774,8 @@ for n in culvert-linux-amd64 culvert-linux-arm64 culvert-darwin-amd64 culvert-da
 ${n}.sigstore.json 100
 "
 done
-for n in culvert-maint-linux-amd64 culvert-maint-linux-arm64 culvert.sbom.cdx.json culvert-maint.sbom.cdx.json; do
+for n in culvert-maint-linux-amd64 culvert-maint-linux-arm64 culvert.sbom.cdx.json culvert-maint.sbom.cdx.json \
+         THIRD_PARTY_NOTICES.culvert.txt THIRD_PARTY_NOTICES.culvert-maint.txt; do
   full="${full}${n} 100
 ${n}.sigstore.json 100
 "

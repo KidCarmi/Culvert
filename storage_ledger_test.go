@@ -246,6 +246,7 @@ var configLedgerMetaExempt = map[string]string{
 	"snapshot_lineage":        "ADR-0064 activation lineage, stamped on commit; its durability is the ancestry record (ha_ancestry.json), not a config store",
 	"snapshot_digest":         "ADR-0064 digest of the committed bytes; set on served copies only, never stored in a config store",
 	"snapshot_provenance_tag": "ADR-0064 provenance tag; set on served copies only, derived from the keyring (its own file and diagnostics row)",
+	"presence_explicit":       "CLU-010 wire capability marker stamped on every capture by the binary itself; describes the snapshot's encoding, not a config store",
 }
 
 // TestConfigLedgerTargets_CoverEveryCapturedStore: every store

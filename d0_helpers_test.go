@@ -72,13 +72,15 @@ func d0WrappedHandler(t *testing.T) http.Handler {
 // injects RoleAdmin and lets every request through.
 func d0EnableLocalAuth(t *testing.T) {
 	t.Helper()
-	prevUser := cfg.GetUser()
+	// snapshotAuthGlobals, not `SetAuth(prevUser, "")` on cleanup: SetAuth
+	// also MIRRORS the user into the RBAC roster (cfg.uiUsers), and clearing
+	// the legacy pair leaves that admin behind. AuthEnabled() then stayed
+	// true for every later test in the process, so TestSSEAuthStillValid
+	// silently skipped in every CI shard that ran after a D0 test.
+	snapshotAuthGlobals(t)
 	if err := cfg.SetAuth("d0_admin", "D0Passw0rd!"); err != nil {
 		t.Fatalf("d0EnableLocalAuth: SetAuth failed: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = cfg.SetAuth(prevUser, "")
-	})
 }
 
 // d0Request builds a bare request with a unique-per-test RemoteAddr so

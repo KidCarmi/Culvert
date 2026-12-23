@@ -97,6 +97,11 @@ key — purge saved logs, then enable again"* and the second as its own message
 naming the sidecar, because **the remedies are different and only one of them
 is reversible.**
 
+The `request_history` diagnostics row makes the same distinction when the store
+fails to open at boot, where no admin request sees the API's message. It names
+the salt-sidecar restore or the passphrase remedy and does not point you to the
+server log.
+
 ### If the `.salt` sidecar is missing or damaged
 
 Culvert **refuses to mint a replacement** when history already exists on disk,

@@ -127,7 +127,7 @@ jobs:
       - name: Upload SARIF to GitHub Security tab
         if: always()
         continue-on-error: true   # requires GitHub Advanced Security; skip gracefully if unavailable
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           sarif_file: gosec-results.sarif
           category: gosec
@@ -239,7 +239,7 @@ jobs:
       - name: Upload Trivy SARIF
         if: always()
         continue-on-error: true   # requires GitHub Advanced Security; skip gracefully if unavailable
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           sarif_file: trivy-fs.sarif
           category: trivy-fs
@@ -296,7 +296,7 @@ jobs:
       - name: Upload Trivy image SARIF
         if: always()
         continue-on-error: true   # requires GitHub Advanced Security; skip gracefully if unavailable
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           sarif_file: trivy-image.sarif
           category: trivy-image
@@ -425,8 +425,8 @@ jobs:
   # which executes the same suite — the same -race, -count=1, per-binary
   # 40m -timeout, coverage scope and TEST_SEED — as 4 isolated root-package
   # shards plus every other package, proves the evidence complete, and
-  # publishes the authoritative `qa-coverage` profile that `qa-coverage`
-  # enforces the floors on. Running it here as well executed the whole suite
+  # publishes the authoritative `qa-coverage` profile, then enforces the
+  # floors on it (CI-REDESIGN §23). Running it here as well executed the whole suite
   # twice per main push for one verdict.
   #
   # It is NOT removed, because the two workflows do not run on the same events:
@@ -490,6 +490,10 @@ jobs:
       - name: Run tests with race detector
         env:
           TEST_SEED: "20260421"   # same seed as the other gates — reproducible reruns
+          # Every test at production bcrypt cost. The root test binary hashes
+          # at bcrypt.MinCost elsewhere (main_test.go TestMain); this run, on
+          # every release tag and weekly, keeps the pre-seam qualification.
+          CULVERT_TEST_BCRYPT_COST: production
         run: go test -v -race -count=1 -timeout=60m -coverprofile=coverage.out ./...
 
       - name: Check coverage threshold (≥ 55%)
@@ -545,7 +549,7 @@ jobs:
       - name: Upload Hadolint SARIF
         if: always()
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v3
         with:
           sarif_file: hadolint.sarif
           category: hadolint

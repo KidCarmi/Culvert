@@ -224,12 +224,52 @@ for example, `policy_loaded` is **informational** in `/ready`
   the profile IDs and stable issue codes, never the warning text. It reads the
   in-memory state behind the PAC File page's degraded badge and clears when the
   profile next serves cleanly (not on elapsed time, not on edit).
+* **`state_file_outside_backup`.** `warn` row, present only while one of
+  these settings points at a file other than its archived name in the data
+  directory: `proxy.ssl_bypass_file` (`ssl_bypass.json`), `proxy.dpi_file`
+  (`dpi_patterns.json`), `proxy.policy_file` / `-policy` (`policy.json`),
+  `proxy.fileprofiles_file` / `-fileprofiles-file` (`fileprofiles.json`),
+  `proxy.blocklist` / `-blocklist` (`blocklist.txt`),
+  `proxy.url_categories_file` (`categories.json`), `cluster.state_db` /
+  `-cluster-db` (`cluster.json`), `proxy.idp_profiles_file` /
+  `-idp-profiles-file` (`idp_profiles.json`), `-ui-users-file`
+  (`ui_users.json`) or `proxy.ca_path` / `-ca-path` (`ca.bundle`). These are
+  the backup artifacts whose path is configurable; every other artifact has
+  a fixed name in the data directory. `--backup` archives only those fixed
+  names and a restore writes nowhere else, so such a store comes back empty
+  or at its defaults after a restore although every edit was accepted. The
+  row names the setting and the file's base name, never the directory. The
+  `-ui-users-file` entry is admin-roster posture and is shown to
+  administrators only: below admin the row omits it, and the row is absent
+  when that is its only entry. To clear it, stop the process, move the file to its archived name in the data
+  directory together with its sidecars (the policy's `<file>.meta`; the
+  blocklist's `<file>.mode`, `<file>.manual`, `<file>.exceptions` and
+  `<file>.sources`; for cluster state, `cluster-ca.crt`, `cluster-ca.key`,
+  `cluster-ca.kek`, `provenance-keyring.json` and, on an HA node,
+  `ha_config.json` and `ha_promise.json` from the same directory), point the setting there and
+  start it again. Report-only: it refuses no configuration. An upgraded
+  node whose cluster state is still in the working directory (kept in place
+  at startup, never moved) is named here until those files are moved.
 * **`pac_legacy_config_newer`.** `warn` row, present only when startup found a
   legacy `pac_config.json` newer than the active PAC store (the signature of
   edits made by a downgraded build, which the current build ignores). It
   replaces a log-only warning; the message names no paths (the startup log
   has them). It is a boot-time fact and clears at the next restart after the
   files are reconciled.
+* **`pac_exceptions_load_failed`.** `warn` row, present only when startup could
+  not load the PAC DIRECT-exception governance store (`pac_exceptions.json`
+  unreadable, or corrupt and quarantined to `pac_exceptions.json.corrupt`). The
+  store then starts empty, so DIRECT-capable profiles read `ungoverned`. It
+  replaces a log-only warning and names no paths or record contents; the served
+  PAC is unaffected. It is a boot-time fact and clears at the next start that
+  loads the store cleanly.
+* **`data_epoch_unreadable` / `data_epoch_newer`.** `warn` rows, present only
+  when startup could not read the data epoch marker (`.data-epoch`), or read
+  one written by a newer build than this one reads. An unreadable marker makes
+  the maintenance agent's runtime recovery treat the data as of unknown
+  compatibility, so it will not restore an earlier image onto it; newer data
+  means the node runs a downgraded image. They replace log-only warnings, name
+  no paths (the startup log has the read error) and clear at the next start.
 * **What `storage_path` does and does not check.** The `storage_path`
   row reports the result of a **one-shot writability probe** that runs
   once at startup against the configured data directory. The probe
@@ -350,7 +390,9 @@ for example, `policy_loaded` is **informational** in `/ready`
   `last_good_version` stays below its `config_version` enforces a version
   it would not restart on: check that node's `dp_last_known_good_config`
   and `config_store_durability` diagnostics rows. Neither field changes
-  `converged`, which still means "applied the Control Plane's version".
+  `converged`, which still means "applied the Control Plane's version". The
+  Cluster panel's Config Sync Convergence table shows the same reading in
+  its Restart column (hover for the diagnostics row to check).
 * **HA standby bundle (`ha_standby_config_snapshot.json`).** A standby
   writes the leader bundle it applied to this file in `dataDir` (0600; it
   carries the IdP secrets, like the data plane's last-known-good file). The
@@ -376,8 +418,19 @@ for example, `policy_loaded` is **informational** in `/ready`
   Plane activates and publishes. The configuration it adopted from the old
   leader (default action, IP filter, rate limit, rewrite rules, base URL,
   OTLP and the other admin settings) thereby becomes its own, so a restart as
-  leader keeps enforcing and publishing it. This is the only point at which a
-  standby writes that file: syncing a bundle never does. A promotion waits
+  leader keeps enforcing and publishing it. The settings the leader's
+  snapshot carries whole (IP filter, rate limit, OTLP endpoint, base URL and
+  forwarded-header trust) are saved with their `*_saved` marker (ADR-0066
+  RC3), so an off, 0 or empty value adopted from the leader also survives
+  that restart instead of the node's own `config.yaml` value coming back.
+  The UI SANs, the connection-limit enablement, the admin-UI allow-list, the
+  metrics token and the trusted-proxy CIDRs are node-local, are not in the
+  leader's snapshot and keep their own markers. Syncing or replaying a bundle
+  never writes the file. An admin save on the standby itself (any node-local
+  admin change) does write it, but it does not add the adopted settings'
+  markers: the standby only records them as pending, and only this promotion
+  save stamps them, so a standby that is never promoted keeps following its
+  own `config.yaml` for those settings after a restart. A promotion waits
   for a bundle apply already in progress, so it never saves half a bundle,
   and once it begins the standby applies no further bundle. A failed save never
   refuses the promotion. It is logged, `admin_settings.json` stays on the
@@ -517,21 +570,30 @@ linked above is the only supported reference.
 * `ca.bundle` — encrypted root CA (passphrase required to use)
 * `policy.json[.meta]` — policy ruleset and version
 * `blocklist.txt`, `category_groups.json`, `cdr_policies.json` — content
-  controls. `categories.json` (Layer-1 URL categories) defaults to a path
-  relative to the working directory (`/app` in the shipped image), **not**
-  `/data`. To make it survive a container recreate **and** be captured
-  by `--backup`, set `proxy.url_categories_file: /data/categories.json`
-  in `config.yaml` — that exact path, because `--backup` archives only
-  `<dataDir>/categories.json` and silently skips any other filename. The
-  shipped `docker-compose.yml` does not pass `-config`, so a mounted
-  `config.yaml` is ignored until you also uncomment its
-  `./config.yaml:/app/config.yaml:ro` volume and add
-  `"-config", "/app/config.yaml"` to the proxy `command`. On an existing
-  deployment, copy the live store across **first**
-  (`docker compose exec proxy cp /app/categories.json /data/categories.json`):
-  once the path changes, a missing `/data/categories.json` is re-seeded
-  with the built-in defaults, and recreating the container discards the
-  old `/app` copy, so customised categories would otherwise be lost.
+  controls. `categories.json` (Layer-1 URL categories) lives at
+  `<dataDir>/categories.json` unless `proxy.url_categories_file` names
+  another file; `--backup` archives only that data-dir path. Earlier
+  releases defaulted to a path relative to the working directory (`/app`
+  in the shipped image), which a container recreate discarded. At startup
+  a missing `<dataDir>/categories.json` is copied once from a legacy
+  `categories.json` in the working directory (the legacy file is left in
+  place). An upgrade from such a release runs in a NEW container, where the
+  old `/app` copy no longer exists, so copy the live store across **before**
+  upgrading
+  (`docker compose exec proxy cp /app/categories.json /data/categories.json`);
+  otherwise `/data/categories.json` is seeded with the built-in defaults.
+  The same holds for every other store: `--backup` archives fixed names in
+  the data directory only, so `ssl_bypass_file` must be
+  `/data/ssl_bypass.json` and `dpi_file` `/data/dpi_patterns.json` (or left
+  unset on a deployment without `-config`, which uses exactly those names).
+  `config.example.yaml` ships these values, and the
+  `state_file_outside_backup` diagnostics row names each configurable store
+  kept elsewhere (§1 lists them). **Before adopting the new example on a
+  deployment that used the old one**, stop the process and move
+  `/data/ssl-bypass.json` to `/data/ssl_bypass.json` and
+  `/data/content-scan.json` to `/data/dpi_patterns.json`, or the node starts
+  with an empty SSL-bypass list (bypassed hosts are intercepted) and no DPI
+  patterns.
 * `cluster.json`, `cluster-ca.crt/key` — cluster identity
 * `provenance-keyring.json` — the keys this control plane will tag its
   configuration commits with (ADR-0064 part D), beside `cluster-ca.key` and

@@ -38,6 +38,14 @@ type binding struct {
 	// Direct marks a capability a host path (file reload, SIGHUP) can also
 	// set; no bound capability has one yet.
 	Direct bool
+	// Traffic marks a capability that changes traffic handling (design
+	// §16.6, last row): its engine must bind a Probe through the real proxy
+	// handler, and the harness requires the datapath phase. Read by the gate
+	// like Direct, and like Direct it may not be switched off against the
+	// base without an approved amended record. Switching it off on a row
+	// whose engine still binds a Probe also fails
+	// TestManagementSurfaceHarness_TrafficRequiresProbe.
+	Traffic bool
 	// Secret marks a row that seeds the non-disclosure crawler; SeedSecret
 	// writes the crawler's canary into every place the capability's claims
 	// hold the secret (mgmt_surface_crawler_test.go).
@@ -74,9 +82,24 @@ func mgmtBindings() []binding {
 			Path:       "/api/dpi",
 			Valid:      []string{"mgt001-dpi-alpha", "mgt001-dpi-bravo"},
 			Invalid:    []string{"(mgt001-unclosed", "mgt001-[z-a]", "mgt001-a{2,1}"},
+			Traffic:    true, // blocks inspected response content
 			Writer:     RoleOperator,
 			Write:      mgmtWriteAdds,
 			Engine:     mgmtDPIPatternsEngine(),
+		},
+		{
+			// advanced_admin, cluster-synced: the other half of #2291. The
+			// Valid values are a glob and a regex naming loopback probe
+			// hosts, so a CONNECT to them is dialable (datapath).
+			Capability: "proxy.security.ssl_bypass",
+			Method:     http.MethodPost,
+			Path:       "/api/ssl-bypass",
+			Valid:      []string{"127.0.0.2", `~^127\.0\.0\.3$`},
+			Invalid:    []string{"~(mgt001-unclosed", "~mgt001-[z-a]", "~mgt001-a{2,1}"},
+			Traffic:    true, // decides whether a CONNECT is intercepted
+			Writer:     RoleOperator,
+			Write:      mgmtWriteAdds,
+			Engine:     mgmtSSLBypassEngine(),
 		},
 		{
 			// advanced_admin, node-local (not on the cluster snapshot).
@@ -91,25 +114,30 @@ func mgmtBindings() []binding {
 		},
 		{
 			// advanced_admin, cluster-synced; persisted in admin_settings.json
-			// and restored by internal/admission's ApplySaved. "" is not a
-			// probe: the route reads it as "leave the mode unchanged".
+			// and restored by internal/admission's ApplySaved. "" (off) is
+			// accepted but is not a probe: a filter that is off is also what
+			// a fresh owner holds, so its persists check would be vacuous.
+			// TestSecurityIPFilterOff_* and the RC3 saved-marker tests pin it.
 			Capability: "proxy.security.ip_filter_mode",
 			Method:     http.MethodPost,
 			Path:       "/api/security",
 			Valid:      []string{"allow", "block"},
 			Invalid:    []string{"permit", "ALLOW", "block "},
+			Traffic:    true, // decides which client addresses the proxy serves
 			Writer:     RoleAdmin,
 			Write:      mgmtWriteReplaces,
 			Engine:     mgmtIPFilterModeEngine(),
 		},
 		{
-			// advanced_admin, cluster-synced; as above. 0 (off) is accepted
-			// but is not a probe: a saved 0 restores nothing at boot.
+			// advanced_admin, cluster-synced; as above, 0 (off) included.
+			// The values are small because the data-path probe sends one
+			// request more than the limit allows.
 			Capability: "proxy.security.rate_limit_rpm",
 			Method:     http.MethodPost,
 			Path:       "/api/security",
-			Valid:      []string{"120", "600"},
+			Valid:      []string{"4", "7"},
 			Invalid:    []string{"-1", "-600"},
+			Traffic:    true, // decides how many requests the proxy serves
 			Writer:     RoleAdmin,
 			Write:      mgmtWriteReplaces,
 			Engine:     mgmtRateLimitRPMEngine(),

@@ -7,7 +7,1128 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Added
+
+- **More problems are visible in the console instead of only in the log.**
+  Diagnostics lists IP filter entries in `security.ip_list` that startup could
+  not parse, and counts enrolled CDR instances left out of the scan pool instead
+  of reporting CDR as healthy. The HA panel and `GET /api/cluster/ha`
+  (`auto_promote_listener_blocked`) say when a standby will not take over
+  automatically because its own Control Plane listener is down. **Support → TAC
+  trust keys** and the upload error say when `CULVERT_TAC_ACTIVE_KEY_ID` names no
+  trusted key. No enforcement changes.
+- **Diagnostics names the cause when saved request history cannot be opened
+  because of its encryption.** When "Save logs to disk" is on but the history
+  store will not open, the `request_history` row now says why if the cause is
+  one Culvert recognises. A missing or damaged `.salt` sidecar gets a "restore
+  the sidecar from a backup" action, which recovers all history. A history
+  passphrase (`CULVERT_LOG_PASSPHRASE`) that does not open the store gets a
+  "restore the original passphrase, or purge" action. Previously the row told
+  every admin to check the volume and read the server logs. Store behaviour is
+  unchanged.
+- **The console says which settings a managed data plane does not own.** On an
+  enrolled data plane, each view that shows control-plane settings now states
+  which ones can only be changed on the control plane and what is still this
+  node's own. Before, the forms looked editable and the 409 came only on save.
+  `GET /api/stats` gains the additive boolean `managedDataPlane`. No refusal
+  changes.
+
 ### Fixed
+
+- **Diagnostics now warns when an internal fault was recently contained
+  (Product Experience).** A recovered panic is counted
+  (`culvert_crash_records_total{component}`), logged, written to the audit
+  ring as `panic_recovered` and — only if a webhook already subscribes to
+  "Contained panic" — alerted. The diagnostics report said nothing, so a node
+  whose feed sync, HA round or request handler had just crashed read healthy
+  to an administrator with no metrics scrape and no webhook, and a fault in
+  the alert-delivery plane itself (which cannot page) had no on-appliance
+  signal at all. A new report-only `contained_panic_recent` WARN row gives
+  the count since startup, how long ago the latest one happened (on the
+  monotonic clock), and the component and crash id of the latest recorded
+  one; it points at the `panic_recovered` audit filter, the support bundle
+  and the webhook event, and clears 24h after the last one. It names only
+  what the audit log already shows a viewer — never the panic value or the
+  stack. No row when nothing was contained. Containment, throttling, the
+  alert latch and every request outcome are unchanged.
+
+- **Diagnostics reports a data epoch marker startup could not read, or data a
+  newer build wrote (Product Experience).** Both were one startup log line.
+  Infrastructure → Diagnostics now shows `data_epoch_unreadable` (the maintenance agent's
+  runtime recovery treats such data as of unknown compatibility and will not
+  restore an earlier image onto it) or `data_epoch_newer` (this build is
+  running on data it was not built to read), as `warn` rows that name no path
+  and clear at the next start. Report-only: the marker and the boot are
+  unchanged.
+
+- **Diagnostics reports saved settings that startup refused.** When the saved
+  decryption auto-exclusion tunables or support-bundle retention caps are
+  outside the allowed range, startup still refuses them and runs the defaults,
+  but the Diagnostics report now carries an `admin_settings_refused` warning
+  naming the setting and the panel to fix it on, instead of a log line only.
+  Saving the setting clears the warning.
+
+- **The Cluster panel's Config Sync Convergence table shows each data
+  plane's restart durability.** A new Restart column reads the
+  `durability_reported`, `last_good_version` and `stores_durable` fields
+  `GET /api/cluster/convergence` already returns: Durable, Would revert to
+  vN, Not durable, or Unknown for a build that does not report them. Display
+  only; the API, `converged` and every enforcement path are unchanged.
+
+- **Diagnostics now warns when CDR has recently skipped oversize documents
+  (Product Experience).** A document larger than the per-file cap
+  (`cdr.max_file_size_mb`, at most 50 MB, or the Sluice profile's lower
+  limit) skips CDR and continues unsanitized under either `fail_mode`; DPI
+  and antivirus still run after it. That is not a fail-mode event, so the
+  `cdr` and `cdr_fail_open_recent` rows stayed quiet and no request-log row
+  was written: the only signals were `culvert_cdr_oversize_skipped_total` on
+  `/metrics` and a log line. A new report-only `cdr_oversize_skipped_recent`
+  WARN row gives the count since startup, the effective cap and how long ago
+  the latest skip happened (monotonic clock), and clears 24h after the last
+  one. No row while CDR is off or before any skip; no cap or outcome changes.
+
+- **Diagnostics reports a refused config-file reload (`config_file_reload`).**
+  A SIGHUP reload whose `config.yaml` could not be opened, parsed or validated
+  keeps the running configuration, and used to say so only in the log, so an
+  operator saw unchanged values in the GUI with no hint the file was rejected.
+  The row now warns with the time and class of the refusal (never the loader's
+  error text, which can quote file content), also warns when SIGHUP reaches a
+  process started without `-config`, and names the settings an accepted file
+  sets that the reload did not apply (saved in the GUI, governed by the control
+  plane, held while HA leadership is unconfirmed, or an unloadable policy or
+  blocklist file). It returns to OK when a reload applies everything.
+
+- **A blocked IP address stays blocked however the client writes it.** Entries
+  were matched as text, so `::ffff:192.0.2.7` reached a blocked `192.0.2.7`.
+  Blocklist exceptions and allow-list mode follow the same rule. Enter addresses
+  in their standard spelling: an entry stored as `::ffff:192.0.2.7` still matches
+  only that spelling, and adding one now returns a warning naming the form to use.
+
+- **A misspelled `sslAction` or schedule is refused instead of saved.** A rule
+  with `"sslAction": "inspect"` was accepted and never inspected; a schedule
+  with `"Thursday"` never matched, and `"9:00"` to `"17:00"` was active
+  overnight. Creating, editing or importing such a rule now returns 400 (a merge
+  import skips it with a warning). CDR rule schedules get the same check. Rules
+  already stored load and match exactly as before.
+
+- **A self-service password change can no longer undo an administrator's.** If
+  the account was deleted or its password reset while the request was waiting,
+  the change brought the account back or replaced the reset. It is now refused.
+
+- **A CA bundle whose private key is not its certificate's is reported as
+  unusable.** It showed as healthy while every inspected connection failed.
+  Restore now refuses such a bundle.
+
+- **Inspected connections to an IP address now complete.** A client that sends
+  no server name, as for every `https://<ip>/` request, was given a certificate
+  for the name `unknown`. It now gets one for the address or host it asked for.
+
+- **Viewers no longer see credentials in blocklist feed URLs.** Below operator,
+  the feed list, entry attribution and sync errors show only the feed's scheme
+  and host. New audit entries record the same; existing entries are unchanged.
+
+- **MCP four-eyes approval compares the administrator, not their address.** The
+  same administrator could count as a second approver from another client
+  address. No publication could be committed this way in this release.
+
+- **CSV exports no longer hand a spreadsheet a formula.** In the traffic-log
+  (`GET /api/export?format=csv`) and audit-log (`GET /api/audit?format=csv`)
+  downloads, a cell that starts with `=`, `+`, `-`, `@`, TAB or CR now gets a
+  leading apostrophe, so Excel, LibreOffice and Google Sheets show it as text.
+  An unauthenticated proxy client could put such a value in the traffic log by
+  naming it as the destination host of a refused request. Other cells and the
+  JSON exports are unchanged.
+
+- **A control plane that starts without its blocklist file no longer clears the
+  blocklist on every data plane.** A replacement node, or a restore that missed
+  the file, published an empty list as an instruction to clear. It now publishes
+  the list and its mode as absent, and data planes keep both. An administrator
+  who empties the list still clears the fleet. An empty allow-list is still
+  published, because it is a configured policy. Data planes on an earlier
+  release still clear on an absent list, so upgrade them too.
+
+- **Saved YARA engine settings are held to the same limits as the settings
+  page.** A restored or hand-edited `admin_settings.json` could install an
+  unbounded in-flight cap or an unknown posture. Such a value is now refused,
+  the default is kept, and Diagnostics names the setting. A settings request that
+  left out `enabled` or `alert_degraded` turned that setting off; an omitted
+  setting now keeps its value.
+
+- **A YARA condition that combines `any of them` / `all of them` with other
+  operands is now evaluated in full.** The rule compiler treated any condition
+  containing either phrase as the bare quantifier and discarded the rest:
+  `any of them and not $benign` fired on content the operator had excluded,
+  and `all of them or $critical` never fired on `$critical` alone. A
+  quantifier is now one operand of the boolean expression; the bare forms
+  (with or without parentheses) keep their fast path. A condition with an
+  operand the engine does not support (`filesize`, `uint16(0)`, `#a`, module
+  calls) is unchanged in behaviour and is now logged at load, because it is not
+  evaluated as written.
+
+- **YARA `fail_closed` now blocks a rule whose negated regex could not be
+  matched.** When a regex string timed out, was skipped at the in-flight cap, or
+  panicked, the on_timeout / on_saturation posture was applied to that one
+  STRING ("hit" under fail_closed) before the rule's condition was evaluated.
+  Under `not` that inverts: for `$a and not $re`, a timed-out `$re` made the rule
+  not fire, so `fail_closed` admitted the body, and `fail_open_with_alert`
+  blocked one it should have admitted. Each posture now assumes its own side's
+  worst case for the RULE: it fires iff, for every value of its fail-open
+  strings, some value of its fail-closed strings makes the condition true. For
+  conditions without `not` (including `any of them` / `all of them`) that is the
+  same result as before, under any mix of postures. A rule with more than 8
+  undetermined strings falls back to a sound three-valued evaluation that fires
+  an undecided rule under `fail_closed`. A contained match panic that
+  `fail_open_with_alert` admits now sends the `yara_degraded` alert that posture
+  promises (reason `match_panic`, at most one per 30 seconds).
+
+- **Cluster state, the cluster CA and the HA configuration now default to the
+  data directory.** With no `-cluster-db` and no `cluster.state_db` (the
+  Control Plane command in `docs/deployment-guide.md`, and a control plane
+  enabled from the GUI on the shipped `docker-compose.yml`), `cluster.json`
+  resolved relative to the working directory. Its directory also holds
+  `cluster-ca.crt`/`cluster-ca.key`, `ha_config.json` and the provenance
+  keyring, so in the container all of them lived in `/app`: outside the
+  `/data` volume and outside every `--backup`. Recreating the container (the
+  upgrade path) discarded the enrolled-node registry and generated a new
+  cluster CA, so every enrolled Data Plane lost mTLS trust. The default is now
+  `<dataDir>/cluster.json`. An explicit path is unchanged. An install that
+  already holds cluster state in the working directory, and none in the data
+  directory, keeps loading it in place (nothing is copied or moved; a log line
+  names both locations).
+
+- **An unreadable HA config no longer erases the synced-standby record
+  (CHAOS-148).** Saving the leader's HA config while `ha_config.json` could not
+  be read (permission or I/O error, truncated file) silently cleared
+  `standby_synced`, so a later restart could resume leadership beside a standby
+  that had taken over. That save is now refused. Enabling HA, a promotion and a
+  demotion still reach the disk under the same fault. Failed HA config writes
+  are logged and counted: `haConfigWriteErrors` on `/healthz` and
+  `culvert_ha_config_write_errors_total`.
+- **A node certificate the control plane could not record is no longer issued
+  (`CHAOS-131`).** `RenewCert` signed the CSR, advanced the enrolled node to
+  the new serial in memory, and treated the durable write as advisory: it
+  logged the failure and returned the certificate anyway. The data plane does
+  not treat the reply as advisory — it writes the new certificate over its own
+  and rewrites its private key from the fresh keypair — so honouring the reply
+  destroyed the only copy of the credential the control plane still pinned.
+  Nothing looked wrong while the process lived, because the in-memory serial
+  matched. At the next control-plane restart the store reloaded the last serial
+  it had durably recorded and refused the node on a cert-serial mismatch, and
+  from there every exit was closed by the same check: it could not renew
+  (renewal verifies first), could not heartbeat, held no copy of the pinned
+  certificate, and could not re-enroll while its *stored* expiry was still in
+  the future — which it always is, because renewal runs before expiry. The
+  recovery window opened only when the superseded certificate would have
+  expired on its own, and throughout it the node kept proxying on its last-good
+  configuration: a gateway that had silently stopped receiving policy,
+  blocklist, threat-feed and revocation updates while still serving traffic.
+  Disk full, a read-only remount, a quota or an EIO on the control plane is the
+  whole trigger. A failed write is now terminal: the record is rolled back to
+  the certificate the node still holds, the renewal is refused with
+  `Unavailable` so the poller retries when storage recovers, and the signed-but-
+  unrecorded serial is logged with its remediation. Two siblings in the same
+  shape are fixed with it — `RegisterNode` returned no error at all, so
+  enrollment could not fail closed on a registration it failed to persist (the
+  token write already guarded the common case, which is now pinned by a test),
+  and the expired-node re-enrollment audit entry asserted "old serial added to
+  CRL" even on the branch where that write had failed.
+- **The restrictive edge of a policy-posture change now leads it
+  (CHAOS-135).** A configuration rollback and a control-plane snapshot each
+  move two separately published values — the ordered rulebase and the default
+  action for traffic no rule matches — and the request path reads them
+  independently, so the interval between the two publications was a window in
+  which traffic was judged by a mix of the outgoing and incoming
+  configurations. That interval contains the rulebase's own durable write
+  (fsync), measured at 1.5 ms for one rule and 7-10 ms for two thousand on a
+  fast filesystem and unbounded on a loaded one.
+  - The two paths had opposite orders, each safe only in the direction the
+    other was unsafe in. A rollback published the rulebase first, so rolling
+    back TO a hardened configuration kept allowing everything the restored
+    rules did not name for the width of that write — the posture the operator
+    had just revoked. A snapshot published the default action first, so a push
+    that relaxed it allowed exactly what the incoming rules were about to
+    deny, on every data plane the push reached.
+  - Both paths now publish through one chokepoint that chooses the order by
+    direction: a deny-ward default action is published BEFORE the rulebase
+    swap and its write, an allow-ward one AFTER, so the window's posture is
+    deny whenever either side's is. Every value that enforces deny — including
+    an empty, legacy `block` or miscapitalised value — is treated as
+    deny-ward.
+  - **Operator-visible:** a rollback or push that RELAXES the default action
+    now denies unmatched traffic for the width of one durable write, where it
+    previously allowed it an instant early. A rollback that does not change
+    the default action is unaffected and costs no availability.
+  - The SIGHUP configuration reload keeps the earlier ordering: a refused
+    policy file must keep both the running rules and the running default
+    action (POL-005), so the default action's publication depends on the
+    outcome of the rule load and cannot precede it.
+- **The memory backstop read the wrong cgroup, so on a whole class of hosts it
+  never engaged and said so as OK (CHAOS-138).** The GOMEMLIMIT soft limit that
+  turns a large configuration apply into GC pressure instead of an OOM kill
+  derived its cap from the cgroup MOUNT ROOT. Docker on a cgroup-v1 host and
+  Kubernetes do not virtualize that mount: the container sees the host
+  hierarchy, the root reports the kernel's "unlimited" sentinel, and the real
+  cap sits on the nested path named by `/proc/self/cgroup`. The limit was
+  therefore reported as absent, `debug.SetMemoryLimit` was never called, and
+  the Diagnostics `memory_backstop` row reported that posture as `ok`.
+  Measured on a live cgroup-v1 container: a real 13.35 GiB cap on the
+  process's own cgroup, an unlimited sentinel at the root the code read, no
+  backstop installed, row `ok`. The probe now resolves this process's own
+  cgroup and walks it up to the root, taking the TIGHTEST finite limit — which
+  is the effective one, because an ancestor's limit binds its descendants,
+  where the root is the loosest point of that path. The mount-root files stay
+  in the candidate set, so the cgroup-namespaced layout that already worked is
+  unchanged. A readable hierarchy with no cap stays an honest `ok`; a
+  hierarchy that could not be read at all is now a distinct `warn` naming
+  `GOMEMLIMIT` as the remedy, instead of sharing the `ok` arm with it. Every
+  row and boot line that reports a limit now names the cgroup file it was read
+  from, so the number can be checked with one `cat`.
+- **`--reset-password` no longer crashes when the admin roster is absent.** The
+  one-shot runs before the application logger exists, and the roster loader
+  logs when the file is missing and when a quarantined `.corrupt.*` sibling sits
+  beside it, so the break-glass panicked on a nil logger in exactly the states
+  it exists to repair: a fresh volume, and a roster that a prior corrupt load
+  moved aside. It now falls back to a stderr logger, as `bootstrap-resolve`
+  already does. An intact roster, and the refusal to overwrite a roster that is
+  present but unreadable, behave as before.
+
+- **An unreadable admin roster no longer reopens the unauthenticated first-run
+  setup window (CHAOS-139).** The first-run window grants unauthenticated
+  administrator access to every admin API, and it closes when the durable admin
+  roster records a completed setup. That check had two answers where it needs
+  three: it reported "no setup has completed" both when it had **established**
+  that and when it simply **could not find out** — and the second is the
+  permissive answer. So a roster the node could not read or parse reopened the
+  unauthenticated admin control plane on a gateway that had been configured for
+  a year, while startup logged the load failure and carried on. Three ordinary
+  storage faults reached it: the roster file unreadable (wrong ownership after
+  an image upgrade changes the container user, an I/O error, or the roster path
+  resolving to a directory because a bind-mount source did not exist), the file
+  truncated by a power loss on a volume that could not sync, and the file
+  quarantined by a prior corrupt load — which leaves the real accounts in a
+  `.corrupt.*` sibling beside an absent path. Measured in all three states, an
+  unauthenticated request was granted the administrator role, and in two of them
+  an unauthenticated `POST /api/setup/complete` succeeded and created an
+  account — in one case over the only surviving copy of the roster, password
+  hashes, roles and TOTP enrollments. The window now opens only on a
+  **positively established** fresh install: an affirmatively absent roster with
+  no quarantine beside it, or a well-formed roster that records no account (a
+  genuine first run, and a rolled-back setup, both of which stay retryable).
+  Anything the node cannot establish holds the window **closed** for the life of
+  the process. Because a held-closed window means nobody can sign in, it is
+  reported as a failing `setup_window_sealed` diagnostics row naming the cause
+  and the `--reset-password` break-glass, and as the
+  `culvert_setup_window_sealed` and `culvert_setup_window_seal_reason` metrics,
+  both established at startup rather than on the first admin request.
+  **Operator-visible change:** a node whose admin roster cannot be read is now
+  unadministrable from the network until the roster is restored (or
+  `--reset-password` is used) and the node restarts, where it was previously
+  administrable by anyone who connected.
+
+- **A read fault on the CDR enable marker is no longer read as "never enabled"
+  (CHAOS-143).** The marker that records a GUI CDR enable was checked with a
+  test that treated *every* failure to read it as the operator's decision to
+  leave CDR off — a permission error after a volume remount, an I/O or stale
+  handle error on a sick mount, or a bind mount that puts a file where the data
+  directory belongs. That marker is the only durable record of the choice (the
+  toggle writes no configuration version by design, and CDR is not in
+  `admin_settings.json`), so the node booted with CDR **off** and no log line,
+  because that is the ordinary path for a node whose admin never wanted CDR.
+  Worse, `cdr.fail_mode: closed` is conditioned on CDR being enabled, so the
+  one setting that exists for "CDR cannot run" could not engage, and every
+  document was forwarded **unsanitized** — while the diagnostics `cdr` row
+  reported **OK, "disabled"**. The marker check now distinguishes *absent* from
+  *unreadable*: an unreadable marker is reported exactly as an unreadable
+  `admin_settings.json` already was — a loud startup log line, an authenticated
+  `state_file_cdr_enabled` diagnostics row and a `state_file_corrupt` alert —
+  and the marker itself is never moved or modified. The `cdr` row no longer
+  reports OK when the node could not tell whether CDR was enabled. A deployment
+  that genuinely never asked for CDR is unchanged on every surface.
+
+- **A data plane stranded on a demoted control plane no longer reports healthy
+  (CHAOS-144).** A data plane correctly refuses configuration from a control
+  plane whose fencing epoch says it lost leadership — but that refusal left no
+  machine-readable trace anywhere on the node. The CP-poll health flag is
+  cleared on the transport success that *delivers* the refused payload, so a
+  demoted control plane that still answers every poll held it green; and the
+  fence is deliberately excluded from the snapshot-apply marker, on the recorded
+  grounds that it is "already observable via the HA lease/fencing surface" — a
+  control-plane surface a data plane is not on. The result was a node reporting
+  `control plane polling healthy` and `last config snapshot/delta applied
+  successfully`, with a green readiness probe and a green top-level diagnostics
+  verdict, while it sat **permanently** on stale policy and auth: the node does
+  not fail over either, because failover is charged only by a transport error
+  and a control plane that answers polls never charges one. The only artifact
+  was one log line per poll. The data plane now has its own view of the fence,
+  reported as `dp_config_fenced` on `/api/diagnostics` — a warning on the first
+  refusal, escalating to a failure once the fence has been up past the grace
+  window, naming why and what to do — plus `culvert_dp_config_fenced` (alert on
+  this) and `culvert_dp_config_fence_refusals_total` (size the incident with
+  this). Nothing about what is accepted or refused changes, and the signal
+  clears by itself the moment the node reaches the control plane that actually
+  holds the lease. The fence's exclusion from the apply marker stands: this
+  supplies the surface that exclusion always assumed existed.
+
+- **A fenced-out control plane can no longer make a data plane decode the
+  snapshot it is about to refuse (CHAOS-142).** The data plane's epoch fence
+  reads a field *of the decoded snapshot*, so it could not run until the whole
+  `ConfigSnapshot` had already been built — and building it is the expensive
+  part. The fence's integrity job was always correct; nothing on that path was
+  guarding the *cost*. A demoted control plane keeps answering config polls
+  (that RPC checks only whether it has a servable config, never whether it
+  leads), and a stale-epoch refusal is not an RPC failure, so the node had
+  already recorded the poll as healthy and did not back off or move to another
+  address. It therefore repaid the decode **on every poll, indefinitely**, while
+  reporting a healthy control-plane poll and receiving no configuration at all.
+  Measured, a 4 MiB reply of a million blocked hosts cost **84 MiB of
+  allocation** — about 20x the bytes on the wire — against a 128 MiB frame
+  ceiling. The node now reads the epoch from the cheap scalar pass it already
+  performs before the full decode, and refuses a fenced stamp there: the same
+  reply costs 0.01 MiB. Accepted snapshots are unaffected — no snapshot that
+  applied before is refused now, and the epoch ratchet is still advanced only
+  after validation, so a refused snapshot still cannot move it. One
+  operator-visible reclassification: a snapshot that is both fenced *and*
+  over-cap is now recorded as fenced rather than as a bad-content rejection,
+  which is the separation the apply-health surface already documents — a
+  fencing refusal is a leadership condition, not a verdict on the
+  configuration's contents.
+
+- **A support-evidence upload whose outcome could not be written to disk no
+  longer destroys the evidence or claims a delivery it cannot prove.** The
+  upload drain persisted the result of an attempt, logged a persist failure and
+  carried on to delete the sealed blob — the only copy of the bytes the
+  bundle's hash was computed over — and to write the `support.bundle.upload`
+  audit record. On a full, read-only or failing support volume that lost both
+  the evidence and the gateway's signed receipt (the appliance's only proof of
+  delivery) while the audit trail said the upload had succeeded; the next
+  attempt then opened the deleted blob, was misread as a transient network
+  failure, exhausted the retry budget, and left the queue entry `deferred` — so
+  the operator view and the audit trail asserted opposite outcomes for the same
+  bundle. The same lost write discarded the attempt counter and backoff, so the
+  bounded six-attempt ladder became a re-send every 30 s that could never reach
+  `deferred`. The persist is now authoritative: an outcome that did not reach
+  disk deletes nothing, audits nothing, and is held in memory — which also
+  stops the bundle being re-uploaded to the vendor on every tick while the
+  volume stays unwritable. It commits by itself as soon as a write succeeds,
+  with no operator action and no re-consent, and commits even while upload is
+  disabled (recording a transfer that already happened dials nothing). Two new
+  scrapeable series report the condition:
+  `culvert_support_upload_commit_held` (gauge) and
+  `culvert_support_upload_commit_held_total` (counter). If the process restarts
+  while an outcome is held the bundle is re-sent to obtain a receipt the
+  appliance can prove — see `docs/operator/secure-upload.md`.
+- **Re-running `scripts/install.sh` on Amazon Linux no longer uninstalls the
+  Docker Engine the first run installed.** On that family the install step is
+  `yum install -y docker` — the distro package is the engine Culvert runs on —
+  but the "Cleaning up old Docker installations" step ran `yum remove -y
+  docker` whenever that package was present, so every re-run removed the
+  working engine from under the running stack and relied on the install step
+  to put it back. That step also needs a fresh `api.github.com` lookup for the
+  Compose plugin, and a failed lookup (the unauthenticated limit is per source
+  IP) aborts the run under `set -e` after the engine was already removed. The
+  step no longer removes anything on Amazon Linux. New
+  `install_script_amzn_rerun_keeps_docker_test.go` drives the script's own
+  cleanup and install arms through a first run and a re-run; it fails before
+  the change and passes after. Verified against package-manager shims, not a
+  live Amazon Linux host. Same class as the RHEL/Fedora `containerd.io` fix
+  below.
+- **The TAC upload gateway no longer sizes this node's allocation, and a faulting
+  upload attempt no longer repeats forever (CHAOS-140).** The secure-upload client
+  treats the gateway as untrusted everywhere — https-only origin, SSRF guard on the
+  dial and on every redirect hop, a 64 KiB cap on every response body, the session
+  id path-escaped, the received offset advance-checked, the receipt hash
+  re-compared against the bytes sent. One field escaped that treatment and it was
+  the one that allocates: the `chunk_size` in the gateway's session-init response
+  reached a single buffer allocation with a floor at zero and no ceiling. A
+  12-byte bundle against an advertised 1 GiB allocated 1 GiB; an absurd value
+  raised a `makeslice` panic, and a value the host could not satisfy would have
+  been a fatal out-of-memory throw that no crash guard can recover — the whole
+  gateway, not just the upload. The operator-configured CDR chunk size was
+  already validated to 16–3072 KiB; this one now is too. The bound holds at the
+  allocation in both transfer paths: a value past a 64 MiB ceiling is clamped and
+  the correction is **counted**, and the buffer is never larger than the bundle.
+  Clamping rather than refusing keeps a misconfigured gateway from costing an
+  operator a delivery, because the size governs only this node's own reads.
+  Separately, a panic inside one upload attempt used to unwind before the queue
+  entry was saved, so the attempt was never charged: the entry stayed `queued`
+  with `attempts=0`, stayed due, and faulted again every 30 s for the life of the
+  process, never reaching the retry cap. A faulting attempt is now contained to
+  its own entry and charged like any transient failure — attempts, backoff, then
+  `deferred` with the cause recorded — and the crash record is still written. New
+  on `/metrics`: `culvert_support_upload_gateway_chunk_clamped_total` and
+  `culvert_support_upload_attempt_panics_total`, both of which should read zero.
+- **A YARA regex timeout is now counted, alerted and rate-limited like the
+  other two ways the scanner can decide without the rule (CHAOS-136).** The
+  engine has three ways to return a verdict it did not derive from the rule —
+  the in-flight cap, a contained match panic, and a per-string timeout — and
+  the first two were already counted on the scan-status surface as
+  `yara_saturation_skips` and `yara_match_panics`. The timeout, the only one
+  driven by the content being scanned rather than by capacity or by a bug, had
+  no cumulative counter at all: the sole signal was the `yara_inflight` gauge,
+  which is given back as soon as the runaway match returns, so an operator who
+  looked after the episode saw zero.
+  - A new `yara_timeouts` counter is published on `/api/security-scan/status`
+    and as a **YARA rule timeouts** tile on the Security panel. It is
+    cumulative for the life of the process and, like the other two counters, is
+    not reset by a rule reload.
+  - A timeout now fires the `yara_degraded` alert with the bounded reason class
+    `timeout`. Previously that alert had only the two saturation classes, so
+    `yara_on_timeout = fail_open_with_alert` let unscanned content through
+    without sending the alert its name promises, and the default `fail_closed`
+    blocked traffic just as silently.
+  - The timeout log line is now rate-limited to one per 30 s, on its own gate,
+    and carries the running total. A timeout does not abort the scan, so the
+    line previously repeated once per regex string per scanned body whenever
+    the posture's verdict could not short-circuit the rule's condition — 50
+    regex strings produced 50 synchronous lines per body on a log sink that
+    blocks its producer, adding latency to every proxied response precisely
+    while the engine was already degraded. The alert dispatch is rate-limited
+    too, on a *separate* gate that is armed only when an alert is actually
+    sent, so an operator who reacts to the counter by configuring a
+    `yara_degraded` webhook mid-episode receives the next timeout's alert
+    immediately rather than waiting out a window armed while nobody was
+    subscribed.
+  - Scan verdicts are unchanged: `fail_closed` still blocks and
+    `fail_open_with_alert` still allows.
+- **Audit entries lost at shutdown are now counted and reported (CHAOS-134).**
+  When a configured audit log cannot be opened at startup (a volume not yet
+  mounted, a wrong owner), the trail keeps the entries recorded in the meantime
+  and writes them as soon as the path becomes writable. If the proxy exited
+  before that happened, the shutdown hook discarded that backlog in silence:
+  up to 500 admin-action records were destroyed while the audit write-error
+  count on `/api/stats`, `/healthz` and `/metrics` stayed at 0 and nothing was
+  written to the log. The shutdown now charges every discarded entry to that
+  count — including the ones already evicted from the full backlog — and writes
+  one line naming how many were lost and which path they were waiting for,
+  while the log file is still open. A healthy shutdown is unchanged, and so is
+  the ordinary recovery, where the entries are written to the file rather than
+  lost. Note the entries are not recoverable; the gap is now visible, which it
+  previously was not. A node killed outright (`SIGKILL`, OOM) in that window
+  still runs no shutdown hook and so still reports nothing.
+- **Reading the parent-proxy pool's status no longer spends a tripped circuit
+  breaker's retry window (CHAOS-133).**
+  - `CircuitBreaker.Allow` performs the open→half-open transition that is the
+    breaker's only route back to service, and `Proxy.eligible` — which calls
+    it — was the predicate used by both the request path and the read-only
+    status surfaces `Pool.List` and `Pool.Effective`. Seven production call
+    sites read through those two, so one `/api/diagnose` poll, one support
+    bundle, one Upstream-panel refresh, one configuration export or one entry
+    save flipped every tripped parent in the pool from `open` to `half-open`
+    with no request behind it. Three of those call sites never read the
+    `circuit` field at all.
+  - Because half-open is left only by a charged request outcome — the periodic
+    health probe never touches the breaker, and a client abort is deliberately
+    not charged — the label then stuck: `circuit` could not report `open`
+    again until some request failed, so the field that exists to show the trip
+    converged to one value for the life of the process.
+  - `CircuitBreaker.Permits` now answers the same verdict with no state change
+    and the status surfaces use it, so `eligible`, `usable_count` and `OK` are
+    unchanged in every state while `circuit` reports what requests actually
+    did. The request path still performs the transition, and still owns the
+    backward-clock-step re-anchor (CHAOS-84), which a status poll must not
+    perform.
+  - New: `culvert_upstream_circuit_half_open_total` counts retry windows
+    opened on tripped parents, and a `circuit HALF-OPEN for <parent>` log line
+    is emitted once per window. The recovery attempt had been counted and
+    logged by nothing; the trip has been logged since CHAOS-11. A flat counter
+    beside `circuit="half-open"` means the breaker is parked rather than
+    probing.
+  - No change to routing, admission or any security decision: the half-open
+    state still admits every caller, which for this pool is the contained
+    direction because `Pool.Next` falls back to direct egress when no parent
+    is eligible.
+- **Enabling HA on a replacement node no longer discards the evidence that
+  another node led (CHAOS-146).** The fencing lease records every grant in a
+  history key, and a grant replaces that key in the same transaction that reads
+  it — so the evidence a new leader decides from is consumed by the very act of
+  taking the lease. A boot resume and a lease recovery therefore record the
+  grant durably before taking it, and a promotion arms the publication gate
+  before taking it. HA enable did neither, because "genesis starts unarmed" was
+  reasoned about a brand-new deployment — and enable's only precondition is
+  that this process holds no HA role, which a **replacement** node whose
+  predecessor's data planes are still enrolled satisfies just as well. Enabling
+  HA on such a node read the record saying the former leader had held the
+  lease, discarded it, and started with the publication gate unarmed and
+  nothing written down that a later attempt could recover. HA enable now
+  records its grant before taking it and takes the same decision from it that a
+  resume does, arming the gate — audited, and on disk before the node claims
+  the leader role — when the backend itself says another node led. A gate that
+  cannot be written refuses the enable and leaves a clean, retryable node. A
+  genuinely new deployment is unchanged: a fresh backend holds no previous
+  grant, so nothing arms.
+- **Turning CDR on now survives a power loss (CHAOS-151).** The admin toggle
+  and the first-enrollment auto-enable record the decision in one empty file,
+  `<dataDir>/cdr_enabled` — on a deployment enabled through the GUI that file is
+  the *only* durable record, because `PUT /api/cdr/config` writes no
+  configuration version by design and CDR is not in the configuration rollback
+  surface. It was created with a plain `os.WriteFile`: one
+  `openat(O_WRONLY|O_CREAT|O_TRUNC)` and a close, with no `fsync` on the file
+  and none on the data directory, so the API answered 200 while the change
+  existed only in the page cache. A power loss, kernel panic or node reboot
+  inside the filesystem's writeback window (ext4's default is five seconds)
+  could therefore lose an enablement that had already been confirmed and
+  audited, and bring CDR back **disabled** — while the instance registry and
+  the enrollment receipt, both already durable, still said the Sluice instance
+  was enrolled. Because `cdr.fail_mode` deliberately says nothing about a
+  feature that is off, that did not *degrade* a fail-closed deployment's
+  posture for a document CDR cannot scan: it removed it, and every document was
+  forwarded unsanitized with no log line and no counter. Both transitions are
+  now durable — the create goes through the same chokepoint as every other
+  persisted store (content and parent-directory `fsync`, and a rename over the
+  path rather than a write through a symlink standing at it), and a removal
+  fsyncs the directory so a disable cannot be undone by a crash either. A
+  toggle that cannot be made durable now answers **500** and leaves the running
+  process on its previous posture, and on the enable direction — the one that
+  goes through the chokepoint — the failure is also counted, surfaced in the
+  operator contract's storage row and alerted like any other failed durable
+  write, instead of reaching only the one admin who clicked. A failure on the
+  disable direction still reaches that admin alone: notifying the storage row
+  from a path with no matching success seam would latch it with nothing able to
+  clear it. An already-absent
+  sentinel stays the idempotent no-op it has always been, and still confirms
+  the durability of an earlier removal, so the retry after a failed toggle can
+  complete what that toggle could not. Both durable operations change the file
+  before they can confirm it — a directory entry cannot be fsynced before it
+  exists or after it is gone — so a failure of the *confirming* fsync is
+  reported as what it is: the change has taken effect for every reader and for
+  the next boot, the API answers 200, the pool transition and the audit entry
+  both happen, and the unconfirmed durability is logged. A **500** is reserved
+  for a change that did not take effect at all, and leaves the running process
+  on its previous posture.
+- **A history query no longer kills the gateway when the data volume has
+  damaged the request-history store (CHAOS-149).** badger reads its tables
+  through memory mappings, so a `.sst` damaged underneath an open, healthy store
+  turned the next history query into `fatal error: fault` (SIGBUS in the table
+  index read every seek performs). That is not a panic, so no recover() and no
+  crash guard could see it: the process died with no log line. The query path is
+  `/api/logs?source=store`, whose route minimum is Viewer, so the
+  least-privileged role — looking at the logs after a storage incident, which is
+  the first thing anyone does — took down an in-line proxy carrying production
+  traffic, and nothing recovered: the open itself succeeded, so the store was
+  never quarantined, and the durable history toggle brought the node back to the
+  same state on every restart. Every access to the store now runs under memory-
+  fault containment. The first contained fault turns history off for the life of
+  the process — proxying, policy, scanning, the live feed, the request log and
+  the audit log are unaffected — and is recorded on disk, so the next start
+  quarantines the damaged store as a `.corrupt.*` copy and begins a new one.
+  Shutdown still closes a damaged store cleanly. The `request_history`
+  diagnostics row now names the impact and the restart that recovers it,
+  `culvert_logstore_available` reports 0 for a store that has stopped saving
+  history instead of 1, and `culvert_logstore_memory_faults_total` is the new
+  counter to alert on. Containment is Linux-only, and badger's own compaction
+  goroutines remain outside it.
+
+- **A damaged GeoIP database no longer kills the gateway (CHAOS-150).** Culvert
+  reads the MaxMind `.mmdb` through a memory mapping — `maxminddb` offers no
+  file-I/O mode — and a mapping whose backing file can no longer supply a page
+  raises `SIGBUS`, which Go delivers as `fatal error: fault` rather than a
+  panic. Nothing could recover from it: not `recover()`, not `crashguard`, not
+  the country tracker's own `defer recoverGoroutine("geo")`. So a volume that
+  damaged the database after a healthy open killed the HTTP, HTTPS and SOCKS5
+  proxy, the control plane and the admin UI at once, with no log line — and the
+  read is reachable from any client that names a host the country cache has not
+  seen, because one tracker goroutine runs per allowed request on every node
+  with a database loaded. The fault is now contained (`storeguard.ContainFault`,
+  built for the category store under CHAOS-74 and applied to the request-history
+  store under CHAOS-149; this is the third and last mmap-backed reader in the
+  tree). A contained fault latches the engine: the reader is never entered
+  again, so the cost is bounded at one fault per process rather than by request
+  volume. `GET /api/geoip` reports `enabled: false` with the cause in
+  `lastError`, the Security panel's GeoIP row shows it, the
+  `geoip_database_for_rules` Diagnostics row names the country rules that have
+  stopped matching and — unlike the failed-load cause — does not promise an
+  automatic retry, because there is none. New series
+  `culvert_geoip_memory_faults_total` and `culvert_geoip_degraded`; the paging
+  rule is `culvert_geoip_degraded == 1`, since the counter is latched at one and
+  a `rate()` over it goes silent. The whole `culvert_geo_*` block is now gated
+  on "loaded **or** degraded" rather than "loaded", so the series do not vanish
+  at the moment the plane goes dark. Destination-country rules already fail
+  closed (no match) when the country is unknown, so the degradation is a loud,
+  deterministic loss of country enforcement until the file is replaced and the
+  node restarted, in place of a crash loop driven by traffic. Containment is
+  Linux-only, the deployment target. Operator guidance:
+  `docs/operator/geoip-resolution-health.md`.
+
+- **A forward clock step no longer destroys session revocations (CHAOS-141).**
+  The revocation list answered two different questions with one wall-clock
+  test: *must this revocation be honoured?* and *may this revocation be
+  forgotten?* The first must read the wall clock, because that is the clock the
+  cookie verifier reads. The second must not, because a wall clock steps —
+  chrony correcting a drifted container host, a VM resumed onto a bad clock, a
+  dead RTC, an operator fixing a wrong year. A step past a revocation's expiry
+  therefore made every live entry look expired and the eviction **deleted** it:
+  from memory, then from the revocations file the next save rewrites, then from
+  the fleet, because the data-plane sync round and the Control Plane aggregator
+  replace a node's published list with the swept one. Nothing had to be done
+  for it to fire — the entry-count surfaces sweep, and they are on every
+  Prometheus scrape, the cluster API and the revocation health report, while
+  the lazy eviction sits on the proxy authentication path. When the clock was
+  then corrected, the cookie verifier accepted the cookie again while the
+  revocation that refused it was gone: **a logged-out session, or a deleted
+  account's session, authenticated again.** A delete now requires the entry to
+  be expired on the wall clock AND on a reading no clock step can move (the
+  process's monotonic clock), so a step makes entries unhonoured — correct, the
+  verifier refuses them too — but never forgettable, and a correction finds
+  them intact. Genuine expiry is unchanged: real elapsed time advances both
+  readings. A clock *rollback* was and remains safe.
+
+- **A SIGHUP reload no longer replaces header rewrite rules saved through the
+  admin UI.** Once `admin_settings.json` owns the rewrite rules
+  (`rewrite_rules_saved`, or a non-empty `rewrite_rules` written by an older
+  build), start-up restores that list over the `rewrite:` section of
+  `config.yaml`. The reload installed the `config.yaml` rules anyway: it
+  dropped the admin's rules (an HSTS header, a stripped header) on the control
+  plane, published the YAML set to every data plane, and the next unrelated
+  admin save then recorded the YAML set as the saved list, so the admin's
+  rules were lost for good. The reload now applies the same ownership rule as
+  start-up (any admin save made while rewrite rules are live records them, so
+  after one the `rewrite:` section only seeds a fresh install), read from
+  `admin_settings.json` while holding the settings lock, so a rewrite save in
+  progress is seen. It keeps the admin-owned rules and logs `Reload: rewrite N
+  rules in config.yaml NOT applied: the rewrite rules were saved through the
+  admin UI`. Its audit entry, configuration version and publish then name no
+  rewrite change. If `admin_settings.json` exists but cannot be read or
+  decoded, the reload keeps the running rules and logs why. A node whose
+  settings do not own the rewrite rules, or with no `admin_settings.json`,
+  reloads them from `config.yaml` as before.
+- **Rate-limit exemptions added while rate limiting is off now survive a
+  restart.** `admin_settings.json` always saved them, but they were restored
+  only when the saved rate limit was above 0. An exemption added with the
+  limiter off (a NAT gateway or a monitoring probe) was dropped at the next
+  start, the next save wrote the empty list over it, and a control plane
+  published that empty list, removing the exemption from every data plane.
+  They are now restored whatever the saved limit, so turning the limiter on
+  later keeps those sources unthrottled.
+- **The IP filter can now be turned off from the admin panel.** Security → IP
+  filter → "Off" sends `ipFilterMode: ""` to `POST /api/security`, which read
+  it as "not sent": it answered 200, wrote an audit entry and a configuration
+  version, and the allow or block list stayed enforced. `""` now turns the
+  filter off, as the published schema and the GET response already say, and it
+  stays off after a restart even when `config.yaml` or a flag sets a mode. The
+  entries are kept. **API clients:** a body that sends `ipFilterMode: ""`
+  meaning "leave it alone" now turns the filter off; omit the field (or send
+  `null`) instead. With no mode selected, Apply on the page now asks for one
+  rather than sending "Off".
+- **The CDR → Audit tab lists CDR events again.** The tab in the admin panel
+  asked for a route that does not exist (`GET /api/requests`) and showed the
+  failure as "No events match the filter yet", so it was empty on every
+  deployment even while files were being sanitized or blocked. It now reads the
+  sanitized, blocked and error events from the request log (`GET /api/logs`,
+  up to 200 per status), and a load that fails says so in the table.
+- **Backups no longer miss the SSL-bypass and DPI lists of a node configured
+  from `config.example.yaml` (ADR-0066).** The example named the files
+  `/data/ssl-bypass.json` and `/data/content-scan.json`, but `--backup`
+  archives only `ssl_bypass.json` and `dpi_patterns.json`, so both lists were
+  silently absent from every backup and came back empty after a restore. The
+  example now uses the archived names. A new diagnostics warning,
+  `state_file_outside_backup`, names every setting whose file no backup
+  contains, including cluster state an upgraded node still keeps in its
+  working directory. It only reports: no configuration is refused.
+  **Upgrade note:** a configuration copied from the old example keeps working,
+  but its lists stay outside the backup. To fix that, stop the process, move
+  `/data/ssl-bypass.json` to `/data/ssl_bypass.json` and
+  `/data/content-scan.json` to `/data/dpi_patterns.json`, change both settings
+  and start it. Changing the settings without moving the files starts the node
+  with an empty SSL-bypass list and no DPI patterns.
+- **A one-click bootstrapped Data Plane node now gets time to shut down.** The
+  compose file the Control Plane generates for it set no `stop_grace_period`,
+  so Docker killed the container after 10 seconds, while an open tunnel alone
+  can take 15 seconds to drain. The node's durable flushes were then skipped.
+  The file now sets 60 seconds, like the shipped compose files. Nodes that are
+  already deployed keep their old file: add `stop_grace_period: 60s` to the
+  `dp` service in `/opt/culvert-dp/docker-compose.yml` and run
+  `docker compose up -d`.
+- **The console names data-plane nodes that a cluster-CA rotation locked out.**
+  If a control plane restarts during a rotation and cannot reinstate the
+  previous CA, the nodes that had not renewed are refused at mTLS. Only a
+  startup log line said so, while the Cluster view kept showing the rotation as
+  "In Progress". The CA Rotation Progress panel now reads "Nodes locked out",
+  names the nodes and gives the recovery steps; `GET /api/cluster/rotation` adds
+  `stranded_nodes`; and the `cluster_ca` Diagnostics row fails with the count.
+  The runbook now says to revoke a stranded node before re-enrolling it, because
+  a new token is denied until then. What the control plane trusts is unchanged.
+
+- **The admin-panel IP allowlist can no longer lock out the admin who sets
+  it, and a save that failed is no longer reported as saved (F11).**
+  `POST /api/ui-allow-ips` accepted a list that left out the caller's own
+  address, so one click locked every admin on that address out of the panel,
+  and the only way back in was hand-editing `admin_settings.json`. It now
+  refuses such a list with **409**, naming the caller's IP and changing
+  nothing. The caller's IP is the one the panel's IP guard checks (behind a
+  configured trusted proxy, the `X-Forwarded-For` client, not the proxy), so
+  the check and the guard cannot disagree. A caller whose address cannot be
+  determined is refused too. An empty list (allow every IP) is always
+  accepted, and there is no override flag: include your own address. The
+  door also saved in the background and answered 200 whatever the save did,
+  so a restriction could vanish at the next restart after the panel said it
+  was saved. It now waits for the write: a failed write answers 500 and is
+  audited as `settings.ui_allow_ips.unpersisted`, like the other
+  admin-settings doors, and the list stays enforced until restart. YAML
+  `ui_allow_ips`, the `-ui-allow-ip` flag and a `trusted_proxy_cidrs` change
+  are not checked against a caller. A cleared list
+  survives a restart, like every other saved setting (see below); a
+  refused list changes nothing, now or at the next start.
+- **`POST /api/security` now applies the documented `ipList` full replace,
+  and a refused request changes nothing.** The published field
+  (`SecurityUpdate.ipList`, "full replace") was decoded and never read, so a
+  client shrinking an allowlist got `200 {"ok":true}`, an audit entry and a
+  configuration version while the revoked addresses stayed admitted. `ipList`
+  now replaces the whole entry set in one atomic update (readers never see an
+  intermediate, empty list): omitted or `null` leaves the list unchanged, `[]`
+  clears it (in `allow` mode an empty allowlist denies all traffic, as a
+  restore of an empty list already did), the mode is kept unless `ipFilterMode`
+  is in the same body, and combining it with `ipAdd` or `ipRemove` is refused
+  with 400. The audit detail records the replacement and the new entry count.
+  Separately, the handler validated fields as it applied them: `ipFilterMode`
+  went live before `ipAdd` was checked, and `rateLimitRPM`, `ipAdd` or
+  `ipRemove` before `rateLimitExemptAdd`, so a 400 left those changes enforced
+  but unaudited, unpersisted (reverting on restart) and unversioned. The whole
+  body, including every `ipList` entry, is now validated first with the
+  admission engine's own parse rule; any invalid value refuses the request
+  with 400 naming it and applies no field.
+- **An admin's off, zero or empty value now survives a restart (ADR-0066 RC3).**
+  `admin_settings.json` restored the rate limit, IP filter, connection limit,
+  forwarded-header trust, base URL, UI SANs, admin-UI IP allow-list, OTLP
+  endpoint and `/metrics` token only when the saved value was non-zero or
+  non-empty. A rate limit set to 0, an IP-filter entry removed, a filter turned
+  off by rollback, a connection limit disabled, forwarded-header trust turned
+  off, an allow-list restriction removed, OTLP export disabled or a metrics
+  token cleared came back from `config.yaml` or a flag at the next start. Each
+  of these settings now has a `*_saved` marker in `admin_settings.json`
+  (`rate_limit_saved`, `ip_filter_saved`, `conn_limit_saved`,
+  `network_settings_saved` for the base URL and forwarded-header trust,
+  `ui_sans_saved`, `ui_allow_ips_saved`, `otlp_saved`, `metrics_token_saved`). The marker is written only when that setting itself
+  is saved: by its own admin page or API call (an explicit off, 0 or empty
+  value included, even when it equals the current value), or by a
+  configuration rollback, configuration import or HA promotion that installs
+  it. Saving an unrelated setting never writes it. Once written it stays, and
+  the saved value, off included, is restored on every start in place of
+  `config.yaml` and flags; the saved IP-filter list then replaces the YAML list
+  instead of being added to it. A setting without its marker keeps the earlier
+  restore, so on a default install a later tightening in `config.yaml` (for
+  example `rate_limit_rpm: 100` or `ip_filter_mode: allow`) still takes effect
+  after a GUI change to something else. The `config_source_precedence`
+  diagnostics row names each marked setting. The syslog target is unchanged:
+  its save records only a connected collector, so an empty value cannot
+  distinguish a disable from a collector that was down. A negative rate limit
+  or an enabled connection limit without a cap in a hand-edited file is
+  ignored, keeping the start-up value.
+  - **Upgrade.** A file written by an earlier build has none of the new markers
+    and restores exactly as before; this build adds a marker only when its
+    setting is next saved. Unchanged from earlier builds: a non-zero or
+    non-empty value that any save wrote without a marker still wins over
+    `config.yaml` on restart, as it always did.
+  - **Reload.** A SIGHUP reload no longer applies `security.rate_limit_rpm`
+    or `security.ip_filter_mode` from `config.yaml` once that setting has
+    been saved through the admin UI (its marker is set, or its save is in
+    progress); the next start would restore the saved value, so the reload
+    now agrees with it. The reload logs `Reload: rate limit … NOT applied:
+    the rate limit was saved through the admin UI; edit it there or clear
+    the saved value` (and the same for the IP filter mode). A node without
+    an `admin_settings.json` path, or a setting without its marker, reloads
+    from `config.yaml` as before.
+  - **HA.** A standby records the settings it adopts from the leader (IP
+    filter, rate limit, OTLP endpoint, base URL and forwarded-header trust)
+    as pending and writes their markers only when it is promoted. An admin
+    save on a standby that is never promoted writes none of them, so after a
+    restart it follows its own `config.yaml`. The UI SANs have their own
+    marker because the leader's snapshot does not carry them: only the
+    Network & TLS page writes `ui_sans_saved`, never a promotion.
+  - **Managed data plane.** A setting the control plane owns (IP filter, rate
+    limit, base URL and forwarded-header trust, OTLP endpoint) is never
+    marked there, neither by a rollback, which leaves it as published, nor by
+    a page that resubmits it unchanged. The node's own settings, switching the
+    connection limit off included, are marked as above.
+- **A SIGHUP reload no longer overrides command-line flags.** At start-up
+  `-blocklist`, `-policy`, `-rate-limit-rpm` (and `-rate-limit`) and
+  `-ip-filter-mode` win over `config.yaml`; the reload applied the
+  `config.yaml` values anyway. With `-rate-limit-rpm 200` and the example
+  file's `rate_limit_rpm: 0`, a reload turned rate limiting off. With a
+  different `policy_file`, it replaced the running rules and saved later admin
+  edits to that file, so the next start did not load them. The reload now
+  re-reads the files the flags name, leaves the other two settings as they are
+  running, and logs each `config.yaml` value it did not apply. Settings with no
+  flag reload from `config.yaml` as before.
+- **SaaS feed configuration now has one authority and one meaning on every
+  writer.** A config-version rollback on a managed data plane no longer
+  replaces and persists the control plane's feed configuration or category
+  overrides (the settings PUT and import already refused them there).
+  Rollback and import now wake the feed scheduler like the PUT does, so
+  re-enabling the feed or shortening its interval takes effect immediately
+  instead of at the old timer (up to 24h). A refresh interval too large to
+  represent is rejected on import, in the cluster snapshot and at resolution
+  instead of wrapping to the one-hour minimum.
+- **A SaaS feed configuration this version cannot honour stays off and stays
+  intact.** A settings file written by a newer feed-store schema no longer
+  runs the feed (the scheduler, the admin view and the cluster snapshot all
+  refuse it), and the next unrelated save no longer erases its URL; an
+  explicit settings PUT, import or rollback rewrites it in this version's
+  schema. A control plane whose feed configuration does not resolve now
+  publishes the feed as disabled instead of enabling it on its data planes.
+  A node whose feed URL is a pre-F3 legacy mirror now exports a backup its
+  own import accepts, with the feed recorded as disabled (as it runs).
+  Configuration versions record such a feed as disabled too, so rolling back
+  to one no longer turns the feed on. An HA standby whose own file carried a
+  newer schema now runs the full feed configuration it adopts from its leader,
+  instead of publishing the feed as disabled to every data plane once promoted.
+
+- **An absent cluster-snapshot field no longer resets a data plane's setting
+  (CLU-010).** The snapshot carried the public base URL, forwarded-header trust
+  and the OTLP endpoint as `omitempty` scalars, so a field missing from a
+  snapshot reset the data plane's value (base URL cleared, trust turned off,
+  OTLP stopped), and the two threat-feed maps were imported as one pair, so a
+  map missing beside its partner wiped the data plane's copy. A current control
+  plane never actually omitted these values, so fleet behaviour is unchanged;
+  what changes is that a snapshot can now say "no update" for them, and the
+  data plane honours it. A control plane now stamps a `presence_explicit` capability marker and always sends those
+  three settings with their explicit value, empty and false included. Under the
+  marker a data plane keeps its last-known value of an absent field, applies a
+  present one exactly (an empty base URL clears, `false` disables
+  forwarded-header trust, an empty endpoint stops both OTLP exporters), and
+  applies each threat map on its own: `null` keeps that map, `{}` clears it. A
+  threat feed that holds nothing is sent as absent, never as a clear of the
+  fleet's threat data. Mixed versions: a snapshot without the marker (an older
+  control plane, whose omission meant disabled) is applied exactly as before,
+  so its disables still reach new data planes; an older data plane ignores the
+  marker and reads the always-present values as it did.
+
+- **Data planes now enforce the blocklist in the control plane's mode
+  (management-surface finding F13).** The configuration snapshot carried the
+  blocklist's hosts but not its mode, so a control plane in **allow** mode
+  (only the listed hosts are reachable) published its allow-list and every
+  data plane, in its default block mode, **blocked exactly those hosts and
+  allowed every other destination**. The snapshot now carries the mode as the
+  optional `blocklist_mode` field. A data plane installs the mode together
+  with the list, in one step, so no request is judged by one under the other,
+  and records it in its `.mode` sidecar so a restart keeps it. A snapshot from
+  an older control plane (no field) or with an unrecognized value leaves the
+  data plane's own mode in place; an incremental update that changes the mode
+  is applied through a full snapshot instead. `POST /api/blocklist/mode` on a
+  control plane now publishes the change to the fleet, as a SIGHUP reload that
+  changes the mode does; on a managed data plane it is refused with **409**
+  (the control plane owns the setting), and `GET` now checks the viewer role in
+  the handler.
+  **Upgrade:** an older data plane ignores the field and stays inverted until
+  it is upgraded. An upgraded data plane whose last-known-good configuration
+  was written without the mode fetches the full configuration on its first
+  poll instead of treating that version as current, so it takes the control
+  plane's mode without waiting for another change. **Behaviour change:** a
+  mode set locally on a data plane (its `.mode` file or the door) is replaced
+  by the next snapshot from a current control plane, and the door is refused
+  on an HA standby as other distributed settings are.
+
+- **A local feed can no longer remove the control plane's blocklist or threat
+  intelligence on a managed data plane (CFG-001 owner decision 2).** A local
+  blocklist feed that also listed a host the control plane blocks took that
+  host's attribution, so removing the feed with "purge entries" unblocked it.
+  Entries the control plane supplies now stay the control plane's: purging a
+  local feed removes only that feed's own entries, the "remove unattributed
+  entries" cleanup removes nothing on a managed data plane, and a control-plane
+  update keeps the node's own feed entries in block mode (in allow mode they
+  are still not enforced, as they would be grants). A local threat-feed
+  refresh no longer takes over a control-plane entry, so a later refresh
+  cannot drop it. **Behaviour change:** on a managed data plane the
+  unattributed cleanup reports 0 removed, and a host the control plane stops
+  supplying while a local feed still lists it is unblocked until that feed's
+  next sync. Standalone and HA blocklists are unchanged. The threat-feed rule
+  applies on every role; it matters only on a node that has left a cluster,
+  which already kept its control-plane entries and now keeps them also when
+  a local feed lists them.
+
+- **On a managed data plane the control plane's blocklist cannot be widened
+  locally (CFG-001 owner decision: blocklist mode, exceptions and DPI bypass
+  hosts are control-plane owned; local configuration must not neutralize
+  central policy).** Carrying the mode made a control plane's **allow** mode
+  reach its data planes, where a listed host is an allowed host, so every
+  local entry turned into a grant the control plane never made: an admin's
+  manual block was put back into the list after each update, a manual mark
+  kept a host allowed after the control plane revoked it, a local feed merged
+  new allowed hosts, and a local exception let through a host the allow-list
+  does not name. Now:
+  - the control plane's blocklist **exceptions** travel with the list and the
+    mode (new snapshot field `blocklist_always_allowed`, `[]` when there are
+    none) and are installed with them in one step. Like every other
+    distributed list, the control plane sends them once it has restored or
+    changed its blocklist (an unreadable exceptions file is never sent as a
+    clear); a snapshot without the field (an older control plane, or one that
+    restored nothing) keeps the data plane's last-known exceptions — absence
+    is not an update, and never an empty set;
+  - under the control plane's allow mode a data plane enforces no local entry:
+    `POST /api/blocklist` answers **409**, a local feed merges nothing, and a
+    manual block keeps its attribution but is enforced again only when the
+    control plane returns to block mode. In block mode a local entry is only a
+    restriction and is accepted as before;
+  - `POST /api/blocklist/exceptions` answers **409** on a managed data plane,
+    and so does `DELETE` once the control plane has sent its exceptions (until
+    then the data plane's own exceptions stay removable: a removal only
+    restricts); on a control plane both publish the change to the fleet;
+  - an exceptions file is now loaded even when there is no blocklist file
+    (a node that only ever excepted hosts lost them on its next exception
+    change);
+  - the store refuses local mode and exception writes on a managed data plane,
+    so a configuration import or rollback there no longer changes them.
+  Standalone gateways, control planes and HA pairs keep every local door.
+  **Behaviour change:** a control plane's exceptions now apply on its data
+  planes, and a data plane's own exceptions are replaced by the first snapshot
+  from a current control plane. **Upgrade:** an older data plane ignores the
+  field; an upgraded data plane whose last-known-good configuration lacks it
+  fetches the full configuration on its first poll.
+
+- **Configuration ownership is enforced the same way on every local mutation
+  path of a managed data plane (CFG-001).** The config-surface registry now
+  declares, for every setting the control plane distributes, whether the
+  control plane or the node owns it, and one ownership check drives every
+  path. Configuration import refuses (409) a file that would change a
+  control-plane setting, before anything is applied, persisted, audited or
+  versioned, preview included, and names the sections and the way out;
+  a file whose control-plane sections match what was published imports its
+  node-owned sections, so an export from a converged node stays portable.
+  Configuration rollback restores every node-owned setting and leaves the
+  control plane's exactly as published (it used to replace and persist the
+  policy, default action, SSL bypass, IP filter, rate limit, URL categories,
+  DPI patterns, PAC exclusions and more), and its preview, response and
+  rollback-scope answer now report the settings it holds. A SIGHUP reload
+  on a data plane no longer re-applies the distributed part of the config
+  file over the published values. The policy, auth-policy, default-action,
+  URL-category, category-group, SSL-bypass, node-group, bandwidth and
+  seeded-list adoption doors now answer 409; `/api/pac-config` and
+  `/api/otlp` refuse only a change to the exclusions or the endpoint; a
+  blocklist DELETE refuses removing an entry the control plane supplied
+  while the node's own manual blocks stay removable. Standalone nodes,
+  control planes and HA pairs are unchanged. **Open ownership decisions**
+  (recorded, not changed): blocklist exceptions, blocklist mode and DPI
+  bypass hosts are node-owned yet can neutralise a control-plane block;
+  local blocklist feeds and the threat-feed sync write alongside the
+  control plane's data; the `/api/mcp/*` writers follow the MCP owner's
+  own signed CP/DP snapshot contract; a list the control plane has not yet
+  published (it publishes an unproven empty list as absent) stays
+  non-editable on the data plane until it does.
+
+- **A managed data plane now refuses local edits of more settings the
+  control plane distributes.** The DPI, threat-domain-allowlist,
+  SaaS-feed and PAC doors already answered 409 on an enrolled data plane, but
+  `POST /api/security` (IP filter mode and list, rate limit, exemptions), the
+  file-block extension and profile doors, `/api/rewrite`,
+  `/api/decryption-profiles` and the IdP profile create, update, delete and
+  legacy-LDAP import doors accepted the edit. A data plane applies a snapshot only when its
+  version is newer, so the edit persisted on that node and silently diverged
+  from the fleet until the control plane next published, then vanished
+  without trace. They now refuse with the same 409 before anything changes,
+  is persisted or is audited. `POST /api/settings/network` refuses only a
+  request that changes the external base URL or forwarded-header trust: UI
+  certificate SANs and trusted proxy CIDRs are this node's own and stay
+  editable. `POST /api/connlimit` refuses only a different per-IP cap: the
+  limiter's on/off switch is node-local (CHAOS-112). The `/api/fileblock` and
+  `/api/rewrite` reads now check the viewer role in the handler too.
+  The remaining doors, import, rollback and the SIGHUP reload are covered by
+  the configuration-ownership entry above.
+
+- **On a managed data plane a local DPI bypass host can no longer exempt
+  traffic from the control plane's DPI (CFG-001 owner decision: blocklist mode,
+  exceptions and DPI bypass hosts are control-plane owned; local configuration
+  must not neutralize central policy).** The control plane distributed its DPI
+  content-scan patterns but not the bypass hosts that skip them, so a data
+  plane's own bypass list let responses from those hosts through unscanned, and
+  a host the control plane bypasses was still scanned on its data planes. Now:
+  - the bypass hosts travel with the patterns (new snapshot field
+    `dpi_bypass_hosts`, `[]` when there are none) and are installed with them
+    in one step (an invalid pattern installs neither) and persisted. Like every
+    other distributed list, the control plane sends them once its DPI file
+    restored them or an operator changed the bypass hosts (a pattern edit
+    proves nothing about them, and a missing or unreadable file is never sent
+    as a clear); a snapshot without
+    the field (an older control plane, or one whose list is unproven) keeps the
+    data plane's last-known list — absence is not an update, and never an
+    empty list;
+  - `PUT /api/dpi/bypass` (and its alias `/api/content-scan/bypass`) answers
+    **409** on a managed data plane for any added host, and for any change once
+    the control plane has sent its list (until then the data plane's own hosts
+    stay removable: a removal only narrows the bypass); on a control plane it
+    publishes the change to the fleet;
+  - the scanner refuses the same local writes, so a configuration import or
+    rollback on a managed data plane no longer adds a bypass host or changes
+    the control plane's list (an import reports a warning);
+  - a delta update that changes the list falls back to the full configuration;
+  - the DPI tab shows the bypass list read-only on a managed data plane (the
+    `GET /api/dpi/bypass` response gains `editable`, like the patterns GET).
+  Standalone gateways, control planes and HA pairs keep their local door.
+  **Behaviour change:** a control plane's bypass hosts now apply on its data
+  planes, and a data plane's own list is replaced by the first snapshot from a
+  current control plane that carries one. On disk, `content_scan.json` now
+  records whether its bypass list is known (`bypass_hosts`, `[]` included);
+  older binaries read it unchanged. **Upgrade:** an older data plane ignores
+  the field; an upgraded data plane whose last-known-good configuration lacks
+  it fetches the full configuration on its first poll.
+- **Adding a blocklist exception now says when it will not unblock anything.**
+  `POST /api/blocklist/exceptions` stored a pasted URL, a `host:port` or an
+  entry with spaces, which can never equal a destination hostname, dropped an
+  over-length entry with only a log line, and noted an exception covering a
+  whole top-level domain (`com`, `*.com`) only in the process log. The
+  Exceptions panel reported each one as "Exception added". The response now
+  carries additive `skipped`/`skipped_count` and `warnings`/`warning_count`
+  fields, with the same shape as `POST /api/blocklist`, and the panel shows a
+  warning or error toast with the reason. What is accepted, stored and matched
+  is unchanged.
+
+- **A graceful stop no longer loses the rule hit counts.** The hit-counter
+  saver made its final save in its own goroutine when shutdown began, and
+  nothing waited for it, so a fast stop could exit first and leave the previous
+  save on disk: up to one 5-minute save interval of hits lost. On a data plane
+  restarting from its last-good snapshot, the file left behind could be the
+  start-up save written before the replay, which held none of the persisted
+  history. A new `hit-counter-flush` shutdown hook, the first flush hook,
+  waits for the saver's final save and then saves once more, after the tunnel
+  drain, so hits recorded while traffic drained are kept too. It never writes
+  while the saver may still be writing. If its share of the flush budget runs
+  out first, it gives up and the abandonment is logged.
+- **An inspected WebSocket upgrade no longer strands the bytes already buffered
+  behind the handshake (CHAOS-145).** The HTTP/1.1 inspection loop parses each
+  inner request and each origin response through its own 32 KiB buffered reader.
+  When the origin answered `101 Switching Protocols` the loop fell back to
+  relaying the **raw** connections, so anything the header parse had already
+  pulled into either buffer was read by nobody — and a 101 is bodyless, so
+  closing the response body drained nothing. An origin that emits its 101 and
+  its first frames together, which is the ordinary shape for a server with
+  something to say immediately, had those frames swallowed by the response
+  parse and then dropped. Because WebSocket frames are length-prefixed the peer
+  did not merely lose them: the relay resumed at an offset that is not a frame
+  boundary, so payload was read as a frame header. Measured through the real
+  path, a client due three frames received **none of them**; with one frame
+  pipelined and one sent live it received the **live** frame where it was still
+  waiting for the first; and on the client leg the mirror case left the origin
+  blocked for a message it had already been sent, holding the session for the
+  full one-hour idle bound with two goroutines, two descriptors and the client's
+  per-IP limiter slot. There was no log line, no metric and no alert — it
+  presented as "WebSockets are flaky behind the gateway". Both legs are now
+  relayed through their buffered readers, with the connections kept as the
+  idle-deadline anchors so the existing idle bound is unchanged; this adds no
+  per-tunnel memory, because a buffered reader is copied through its own buffer
+  rather than a pooled one. The same file already solved this twice, on the
+  plain-HTTP WebSocket path and on the CONNECT bypass path, each with a comment
+  naming the bug class. Nothing that passes uninspected changed: these bytes
+  arrive after the 101, at a point this path relays raw by design, and every
+  enforcement check has already run.
+- **Enabling HA no longer writes part of the join token into the audit log
+  (SEC-HATOKEN-AUDIT-1).** The `cluster.ha-enable` entry carried the token's
+  first 8 hex characters. The audit log is readable at the viewer role and is
+  exported, and the token is the sole HASync credential. The entry now names the
+  token as `token_sha256=<16 hex>`, a prefix of the `token_sha256` in the HA
+  promise record, so an enable can still be correlated with the token in use.
+  Entries written before the upgrade keep their prefix; 32 of the token's 256
+  bits are not enough to recover it, so no rotation is required.
+- **The image's default command now persists the admin roster.** The
+  `Dockerfile` `CMD` passed no `-ui-users-file`. A container started with the
+  image's own command (`docker run`, Kubernetes, or any orchestrator that does
+  not override it) kept the setup-wizard admin in memory only. Every restart
+  then reopened the first-run bootstrap window, which grants **unauthenticated
+  RoleAdmin** to anyone who can reach the admin port. On a real binary started
+  with the CMD's flags, an unauthenticated `GET /api/policy` returned 401
+  before a restart and 200 after it. The CMD now passes
+  `-ui-users-file /data/ui_users.json`, the same path `docker-compose.yml` uses
+  and `--reset-password` already defaults to. Compose deployments were not
+  affected. An existing `docker run` deployment has no roster on disk yet, so
+  its next start shows the setup wizard once; complete it right after
+  upgrading.
 
 - **A YARA rule reload no longer loosens the in-flight cap (CHAOS-137).**
   `LoadDir` ended with a blind reset of the in-flight regex gauge. That gauge is
@@ -26,8 +1147,53 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   itself still reports the raw number, so a counter that has gone wrong is
   visible rather than laundered.
 
+### Changed
+
+- **`trusted_proxy_cidrs_saved` is now written only when the trusted-proxy
+  CIDRs are saved (ADR-0066 RC3, owner decision "per-setting, align trust").**
+  Every admin-settings save used to write it, so after any GUI change (a
+  session timeout, OTLP, the metrics token) the trusted-proxy list live at that
+  moment, usually empty, replaced `proxy.trusted_proxy_cidrs` and
+  `-trusted-proxy-cidrs` on every later start, and a change to them was
+  ignored. It is now written only by `POST /api/settings/network` (the Network
+  & TLS page), whose request always carries the list. A list saved there, an
+  empty one included, still replaces the YAML and CLI value on every start.
+  - **Upgrade.** A file that already carries `trusted_proxy_cidrs_saved: true`
+    keeps it and stays authoritative, even when an earlier build wrote it
+    during an unrelated save: such a file cannot be told apart from a
+    deliberate save, and this build never clears a persisted admin choice. To
+    return the list to `config.yaml`/CLI ownership, stop the node and remove
+    `trusted_proxy_cidrs_saved` from `admin_settings.json`.
+
 ### Added
 
+- **Diagnostics says when PAC exception governance records were lost at startup
+  (Product Experience).** A corrupt or unreadable `pac_exceptions.json` made the
+  governance store start empty, so every DIRECT bypass suddenly read
+  `ungoverned` with only a server-log line explaining why. The new
+  `pac_exceptions_load_failed` warn row on Infrastructure → Diagnostics states
+  it and points to re-entering governance from the DIRECT Bypass Inventory card.
+  Report-only; the served PAC and the store's load behavior are unchanged.
+- **Diagnostics names a scan sidecar whose window is narrower than this node's
+  (Product Experience).** When the remote scan sidecar refuses a body as larger
+  than its own `security.max_scan_mb` window (HTTP 413), the node forwards it
+  unscanned (fail-open, unchanged). That was counted only in the shared
+  `stat_scan_skipped` figure, which also counts bodies larger than the node's
+  own window, so telling a fleet misconfiguration from an accepted cost meant
+  querying the sidecar's `/health` by hand. A new `scan_sidecar_window_narrower`
+  warning shows the refusal count, how long ago the latest was, and the size
+  the sidecar must accept. It clears 24h after the last refusal. Report-only:
+  scanning, windows and posture are unchanged.
+
+- **Rules that share a priority can be fixed from the Policy panel.** When the
+  `policy_priority_ties` Diagnostics row warns, drag and move refuse the tied
+  rules, and the only remedy was a hand-written `PUT /api/policy?priority=`
+  call or an exported file edited and re-imported. Editing the first rule
+  listed at a shared priority now shows a Priority field and suggests a free
+  priority that keeps the current evaluation order; the other tied rules point
+  to it. The Edit button now opens the rule on its own row instead of the
+  first rule stored at that priority. The save uses the existing endpoint, its
+  version fence and its no-new-tie check; nothing is renumbered automatically.
 - **The health report says when `CULVERT_CA_PROVENANCE` was rejected.** A
   value other than exactly `culvert-managed` or `imported` (for example
   `culvert_managed` or `Culvert-Managed`) was logged once at boot and ignored,
@@ -421,6 +1587,13 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Admin URL categories survive a container recreate and are backed up.**
+  With no `proxy.url_categories_file`, the Layer-1 URL category store
+  defaulted to a working-directory `categories.json` (`/app` in the shipped
+  image), so every upgrade that recreated the container discarded admin
+  category edits, and `--backup` never captured them. The default is now
+  `<dataDir>/categories.json`; a missing store is copied once from a legacy
+  working-directory file, which is left in place.
 - **Category drift no longer blocks an HA promotion (POL-902, owner decision 4).**
   - Every fenced HA transition first commits the committed configuration,
     unchanged, with only its new fencing epoch.
@@ -568,6 +1741,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   `reconcile.startup` operation result and `GET /v1/status`, and the agent logs
   it. The pass/fail verdict is unchanged. Found by the real-Docker
   requalification of the resume default.
+- **An OIDC identity provider with certificate verification turned off is no
+  longer invisible.** `tlsSkipVerify` on an OIDC profile was kept in a hidden
+  field of the Identity Providers form and reported only by a log line, so an
+  operator could neither see nor clear it from the GUI. The form now shows it
+  as a "Skip TLS certificate verification (unsafe)" checkbox, the provider card
+  marks it "TLS unverified!", and Diagnostics adds an `oidc_tls_unverified`
+  warning naming each enabled provider that skips verification (the OIDC
+  counterpart of `ldap_tls_unverified`). Authentication behavior is unchanged.
 - **Restore now works on the Docker Compose deployment.** A restore commit
   swapped `/data` by renaming the directory itself, with its staging and
   backup directories beside it in `/`. In the shipped compose file `/data` is a
@@ -619,6 +1800,47 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   docs/operator/release-management-agent.md.
 
 ### Security
+
+- **A source-address sweep can no longer grow the admin-plane rate-limiter
+  tables without limit between janitor passes.** The admin API limiter is
+  charged in the security middleware, ahead of the session check, and the
+  Basic-auth failure limiter by any caller that submits credentials — so each
+  holds one entry per distinct client address an UNAUTHENTICATED caller
+  presents, and an IPv6 source makes distinct addresses free. The only bound
+  was the 5-minute cleanup pass, which also scanned the whole table under the
+  mutex every mutating admin request takes. Measured in the package at
+  1 000 000 addresses: 125 MiB of reachable heap, a 205 ms sweep holding that
+  mutex, and 53 MiB still held afterwards (a Go map never returns its
+  buckets). Each limiter is now capped at 65 536 windows: expired windows are
+  dropped as new ones start, and at the cap the oldest window is evicted
+  rather than the new address refused — a full table must not lock
+  administrators out of the mutating API, and forgetting a count early gives a
+  flooder nothing, since every one of the addresses it needed to fill the
+  table already carries its own full allowance. The same flood now retains
+  11 MiB, the sweep is 4–8 ms, and the janitor returns the table's memory once
+  the flood has drained. Rate decisions below the cap are unchanged (pinned by
+  a differential test against the previous implementation).
+- **An `https://` URL on the threat feed was still delivered on an inspected
+  host in the domain allowlist.** The exact-URL check ran only for plain HTTP,
+  never for the requests decrypted inside an inspected tunnel. The feed's
+  domain entry usually refused the connection first; on an allowlisted host it
+  does not, so the listed URL was fetched. The check now runs on every
+  decrypted request before the origin is contacted. **Behaviour change:** such
+  a URL is refused with 403 and logged as `THREAT_BLOCKED`; the rest of the
+  allowlisted host is unaffected. A feed entry still matches only its own
+  scheme. Proven by
+  `TestInspectURLThreat_ListedURLIsRefusedBeforeTheUpstreamIsContacted`.
+
+- **Adding `Upgrade: websocket` and `Connection: Upgrade` to a plain-HTTP
+  request reached a URL on the threat feed.** The two headers exempted the
+  request from the full-URL threat check, so the proxy dialled the listed
+  server and sent it the whole request, body included, before checking
+  anything. If the server declined the upgrade the client saw a block page,
+  but the request had already been delivered; if it answered `101` it was
+  given a raw two-way tunnel. The URL check now runs for upgrade requests
+  before the origin is dialled. **Behaviour change:** a WebSocket upgrade to
+  a URL on the threat feed is refused with the block page. Proven by
+  `TestWebSocketUpgradeHeaders_DoNotBypassURLThreatBlock`.
 
 - **A URL-category pattern written as a Unicode domain name, or with
   surrounding whitespace, now matches its destination.** Category patterns are
@@ -1365,6 +2587,45 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   validated at the callback exactly as before. The request itself is still
   served and the login still starts; ordinary return URLs are unchanged. The
   same flood now retains ~0.3 MiB.
+- **A raced OTLP save no longer strands a push loop that nothing can stop
+  (`CHAOS-130`).** `Configure` published the collector endpoint, released its
+  mutex, and only then re-took it to store the `cancel` of the loop it was
+  about to start — the same shape in both the metrics and the trace exporter.
+  Two concurrent callers (two admin saves, or a save racing a control-plane
+  snapshot apply) overwrote each other's handle, and the loser's push loop was
+  left with none: disabling OTLP export could not reach it, and neither could a
+  reconfigure. Measured: 8 concurrent saves left 3 live span push loops where
+  one is correct, 2 of them surviving the disable; 40 raced saves at the
+  shipped 15-second cadence left 9, of which 8 survived. Because the metrics
+  exporter POSTs a full cumulative snapshot on every tick, each stranded loop
+  added a whole push cadence — 19 and 50 requests over 10 intervals against
+  the 10 the operator configured, and turning export off and on again did not
+  clear it. The whole transition now happens under one hold of the mutex, so
+  exactly one push loop runs and disabling reclaims it; a disabled exporter
+  holds no handle to anything.
+- **OpenTelemetry export can no longer be left half on, and a control-plane
+  disable now actually disables it (`CHAOS-130`).** Metrics and traces are
+  configured together by startup, the admin API and the control-plane snapshot
+  apply, but never atomically, so an interrupted or raced transition left one
+  half running. That was permanent: the snapshot apply decided for BOTH halves
+  from the METRICS exporter's state, so a trace exporter stopped on its own
+  stayed dark through every later snapshot carrying the right endpoint
+  (measured: still off after five), and spans simply stopped being exported.
+  The same guard failed OPEN the other way — with metrics already off, a
+  snapshot that disabled export stopped neither, so a fleet-wide instruction to
+  stop shipping telemetry left the gateway still sending per-request client
+  IPs, target hosts, matched rules and enforcement decisions to the collector
+  while the control plane recorded compliance. The pair is now applied as one
+  decision, each exporter is reconciled from its own state (an exporter already
+  at the snapshot's endpoint is still left alone, so no apply discards buffered
+  spans), and the diagnostics report gains an `otlp_export_partial` warning
+  that names the half that is dark — previously a half-enabled export plane
+  produced no row, no counter and no log line, while Settings reported
+  "Exporting metrics + traces". A second warning, `otlp_export_split`, names a
+  plane whose two halves are sending to different collectors, which was equally
+  silent; neither row names an endpoint, because one may embed a token. When
+  either half needs correcting both are reconfigured from the same inputs, so
+  the two can never end up holding different collector credentials.
 - **Request spans the collector never took are no longer destroyed, and the
   counter that reports the loss can finally see it (`CHAOS-126`).** The OTLP
   span exporter drained its ring buffer as the FIRST statement of every push
@@ -2119,6 +3380,41 @@ with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
   handling is unchanged, nothing appears on a node without SOCKS5, and
   `/ready` (default and `?strict=1`) is unchanged - it is unauthenticated, so
   it carries no posture row (`TestSOCKS5LegacyPolicyPosture_*`).
+- **A stale GeoIP database is now visible to Prometheus and Diagnostics, not
+  only to someone looking at the admin panel (`CHAOS-127`).** Culvert never
+  refreshes the GeoIP country database and never re-reads a loaded one, so a file installed once at deployment simply ages — and the only
+  staleness *judgement* in the product was a line of JavaScript in the Security
+  panel (`g.dbAgeDays > 90`). Measured with a database built 1096 days ago,
+  loaded and serving: `/metrics` carried 888 lines and none about the database,
+  `/ready` reported `geoip: ok`, and `/api/diagnostics` produced no row. The
+  `culvert_geo_*` series that look like coverage measure the resolution path's
+  load, and `culvert_geo_policy_unresolved_total` counts lookups that resolved
+  to *nothing* — a missing database's failure mode — so it stays at zero while a
+  stale database resolves confidently to whoever owned the prefix years ago.
+  What degrades is a `destCountry` rule, in the fail-open direction: traffic
+  configured to be blocked is allowed, and vice versa, silently and
+  self-consistently. Now exported as
+  `culvert_geoip_database_{loaded,age_seconds,build_timestamp_seconds,stale,age_unknown}`
+  — only on nodes that actually have a database, so a fleet-wide age rule is not
+  silently satisfied by the nodes that do not — with a `geoip_database_age`
+  Diagnostics row for the stale case and for the two shapes whose age cannot be
+  measured at all (no readable build epoch, or a build date in the future),
+  neither of which is ever reported as fresh. Alerting guidance, and why reading
+  `age_seconds` without `age_unknown` is the mistake to avoid, are in
+  `docs/operator/geoip-database-freshness.md`. Report-only: no rule, matcher,
+  lookup or loader behaviour changes, and nothing fails closed or affects
+  readiness.
+
+- **Replacing the GeoIP database now tells you it needs a restart
+  (`CHAOS-127`).** The panel advised "stale, consider updating", and an operator
+  who did exactly that saw nothing change: a loaded database is never re-read,
+  so the new file sat on disk while the old one kept serving. (A live reload is
+  deliberately not added — closing the in-use reader unmaps memory an in-flight
+  lookup may still be reading, which is a crash no recovery can catch.) A new
+  `geoip_database_pending_restart` Diagnostics row appears when the file on disk
+  carries a newer build than the database in use, meaning the download is done
+  and only a restart is outstanding; the panel's own warning now says to replace
+  the file **and restart**.
 
 - **Adding to the blocklist now reports what the gateway actually stored
   (Product Experience).** The admin UI's "Added N host(s)" / "Imported N hosts"
@@ -2270,6 +3566,49 @@ with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
 
 ### Fixed
 
+- **`install.sh` on Debian/Ubuntu recovers when the Docker apt key download
+  failed on an earlier run.** `gpg --dearmor -o` creates its output file before
+  reading input, so a failed download of Docker's signing key (network blip,
+  proxy error) aborted the install and left a zero-byte
+  `/etc/apt/keyrings/docker.gpg`. Every re-run then treated the key as already
+  present, skipped the download and stopped at `apt-get update` with
+  `NO_PUBKEY` / "repository is not signed" until the file was deleted by hand.
+  The key is now dearmored into a temporary file and installed only when
+  complete, an empty leftover keyring is replaced, and a failed download ends
+  with a message naming the URL. A keyring that already holds a key is left
+  untouched.
+
+- **A stale open-attempt marker no longer destroys the healthy store that
+  replaces the one it accused, nor the real corruption evidence beside it
+  (`CHAOS-127`).** `storeguard` leaves a `.opening.<pid>-<ns>` breadcrumb
+  before handing a Badger store to `badger.Open`, so a start that dies inside
+  the open is detected by the next one, which quarantines the damaged
+  directory. `recoverBeforeOpen`'s fault branch already handled the case where
+  the accused store is simply *gone* — an operator reclaimed the space, or a
+  previous start quarantined it and died before clearing the breadcrumbs — and
+  cleared the marker, with the reason recorded in the source: keeping it "would
+  report a phantom recovery on every start". The poison branch in the same
+  `switch` had no such case. `ApplyQuarantine` reports an absent directory as a
+  SKIP, and a skip is exactly what makes the marker clearing conditional, so
+  the marker survived every open at which the directory was absent — for the
+  life of the data directory. The first open that found a directory there again
+  (Badger `MkdirAll`s a fresh one, and the admin history-store toggle re-opens
+  within seconds) then fired `TriggerPoisonMarker` against that **healthy**
+  replacement: it was renamed to `<dir>.corrupt.<T2>`, and because
+  `MaxQuarantinedCopies` is 1, `pruneQuarantines` deleted `<dir>.corrupt.<T1>`
+  — the genuine evidence from the original failure. Measured on the pre-fix
+  tree: the second open reported `quarantined=true`, the rebuilt store was
+  moved aside, and the original evidence survived = **false**. The affected
+  stores are the request-history store (`logstore`, a retained compliance
+  artifact) and the URL-category store (`catdb`, a full feed rebuild). A
+  resolved poison marker is now cleared the way the fault branch clears its
+  own, together with any fault marker recording the same resolved condition,
+  and a removal that fails is reported rather than swallowed — so the open
+  refuses to create a replacement it cannot protect, exactly as a failed
+  `clearFault` already did. Nothing changes for a marker whose store is still
+  present: that is a real incomplete open and is still quarantined before
+  Badger is allowed near it.
+
 - **A WebSocket upgrade to an origin that never answers no longer holds a
   proxy goroutine and two sockets indefinitely.** On the plain-HTTP WebSocket
   path the proxy dialled the origin, forwarded the upgrade request and waited
@@ -2315,6 +3654,21 @@ with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
   without a key are served as before. The key is still scoped by peer and by
   operation kind, and a request without a key is still never deduplicated or
   recorded. An older agent ignores the new directory.
+- **The admin console now shows what a configuration rollback will change, and
+  what it did.** The Rollback button applied the stored version immediately
+  after a generic confirmation and then reported "Rolled back successfully",
+  discarding most of what `POST /api/config/versions` answers: the pre-flight
+  verdict (a version that cannot be restored) was never shown, and a rollback
+  that was applied but could not be written to disk (`rolled_back_not_durable`)
+  was reported as "Rollback failed" beside a raw JSON body, although the running
+  configuration had changed. The confirmation now carries the server's own
+  `dry_run` preview — which captured settings differ from the running
+  configuration, and the warnings — and the outcome stays on the Config
+  Versions panel: applied, applied with warnings, applied but not saved, or
+  refused with nothing changed. The comparison behind the preview and the
+  version diff also reports a rule whose action or conditions differ under the
+  same name and priority; it used to compare names only and said nothing. No
+  rollback behaviour, API field or status code changed.
 
 - **The "retaining rule … with unrecognized action" warning is now said once per
   fact, and only where it is true.** It was written on every bulk replace of
@@ -2484,6 +3838,27 @@ with migration notes is in `docs/operator/socks5-policy.md` ("What changed").
   it, identifies a record. The journal gains three optional keys an older
   agent ignores. Operator steps:
   `docs/operator/release-management-agent.md`.
+
+- **An upstream mTLS client certificate that could not be loaded at startup is
+  now loaded automatically once it becomes loadable, without a restart.** When
+  the configured `proxy.client_cert_file` / `proxy.client_key_file` pair was
+  missing, unreadable or mismatched at boot (a secret volume not mounted yet, a
+  certificate the issuer had not written, wrong ownership), upstream
+  connections carried no client certificate for the life of the process.
+  Upstreams that require mutual TLS rejected the node, and the
+  `upstream_mtls_client_cert` Diagnostics row said to replace the files *and
+  restart*. Culvert now re-attempts the same two configured paths on the
+  deferred audit-log cadence (10 s doubling to a 2-minute cap, with jitter, no
+  attempt limit) and records a `system`-attributed
+  `upstream_mtls.client_cert.auto_load` audit entry when the pair loads. New
+  upstream connections then present the certificate as after a restart. It is
+  not a rotation: a certificate that loaded at startup is never re-read, so an
+  expired or replaced file on such a node still needs a restart, and the
+  installation refuses when a client certificate is already in place. It never
+  tries another path, and does nothing when no certificate is configured or
+  only one of the two files is (a configuration error). The TLS floor is never
+  lowered: with OCSP checking on it stays TLS 1.3 until the next restart. No
+  configuration, settings or version change.
 
 - **A GeoIP database that could not be opened at startup is now loaded
   automatically once it becomes readable, without a restart.** When the

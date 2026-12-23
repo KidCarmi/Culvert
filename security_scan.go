@@ -373,6 +373,14 @@ func secScanStatusMap() map[string]interface{} {
 		"yara_inflight_max":     yaraGetMaxInflight(),       // Tier 1.3
 		"yara_match_panics":     yaraMatchPanicsLoad(),      // CHAOS-25: a match panicked (crashed) and was contained; distinct from a timeout
 		"yara_saturation_skips": yaraSaturationSkipsLoad(),  // matches skipped at the in-flight cap; the rate-limited log no longer repeats the magnitude
+		// CHAOS-136: the third way a YARA verdict can come from the posture
+		// instead of the rule, and the only CONTENT-driven one. Until this row
+		// existed the sole timeout signal was the yara_inflight GAUGE above,
+		// which is given back as soon as the runaway match returns — so an
+		// operator reading this surface after the episode saw zero, while the
+		// DPI engine beside it had been counting its own timeouts as
+		// dpi_abandoned_workers all along.
+		"yara_timeouts": yaraTimeoutsLoad(),
 		// CHAOS-137: capacity decisions made against a NEGATIVE in-flight gauge
 		// (clamped to zero at the decision). Must stay 0 — non-zero means the
 		// gauge that is this cap's only backstop has been written by something

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -477,5 +478,112 @@ func TestHitCounterPersistence_StartupOrderPreservesCounts(t *testing.T) {
 	}
 	if counts["guard-rule"].Hits != 7 {
 		t.Fatalf("persisted guard-rule hits = %d, want 7 (startup-window save clobbered the count)", counts["guard-rule"].Hits)
+	}
+}
+
+// readPersistedHitsForTest returns the hits persisted for rule name at path.
+func readPersistedHitsForTest(t *testing.T, path, name string) int64 {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var counts map[string]persistedRuleCounter
+	if err := json.Unmarshal(data, &counts); err != nil {
+		t.Fatalf("unmarshal %s: %v\n%s", path, err, data)
+	}
+	return counts[name].Hits
+}
+
+// TestFlushHitCountersOnShutdown_WaitsForTheSaverThenSavesTheDrainHits pins
+// both halves of the shutdown flush: it does not return before the saver's
+// final save has landed (the process may exit right after the flush phase),
+// and its own save, which runs after the tunnel drain, carries a hit recorded
+// after the saver's save.
+func TestFlushHitCountersOnShutdown_WaitsForTheSaverThenSavesTheDrainHits(t *testing.T) {
+	withCleanRuleMet(t)
+	snapshotPolicyStoreForTest(t)
+	policyStore.ReplaceAll([]PolicyRule{{ID: newRuleID(), Priority: 1, Name: "flush-rule", DestFQDN: "*", Action: ActionAllow}})
+	hit := func() {
+		if m := policyStore.Evaluate("10.0.0.1", "", "unauth", "flush.example.com", nil); m == nil {
+			t.Fatal("the catch-all rule did not match")
+		}
+	}
+	path := filepath.Join(t.TempDir(), "hit_counters.json")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := startHitCounterPersistence(ctx, path)
+	t.Cleanup(func() { cancel(); <-done })
+	hit()
+	hit()
+
+	// The shutdown order: lifecycle cancel (early phase), then the flush hook.
+	cancel()
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer flushCancel()
+	if err := flushHitCountersOnShutdown(flushCtx, done, path); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("flushHitCountersOnShutdown returned before the saver goroutine finished its final save")
+	}
+	if got := readPersistedHitsForTest(t, path, "flush-rule"); got != 2 {
+		t.Fatalf("persisted hits after the shutdown flush = %d, want 2", got)
+	}
+
+	// A hit recorded while traffic drains, after the saver's save, is carried by
+	// the flush hook's own save.
+	hit()
+	if err := flushHitCountersOnShutdown(flushCtx, done, path); err != nil {
+		t.Fatalf("second flush: %v", err)
+	}
+	if got := readPersistedHitsForTest(t, path, "flush-rule"); got != 3 {
+		t.Fatalf("persisted hits after a drain-window hit = %d, want 3: the flush must save after the saver", got)
+	}
+}
+
+// TestFlushHitCountersOnShutdown_NeverWritesWhileTheSaverMayStillBe pins the
+// abandonment path: when the hook's deadline expires before the saver exits,
+// it reports the failure and does not write, so it can never race the saver's
+// own write of the same file.
+func TestFlushHitCountersOnShutdown_NeverWritesWhileTheSaverMayStillBe(t *testing.T) {
+	withCleanRuleMet(t)
+	snapshotPolicyStoreForTest(t)
+	policyStore.ReplaceAll([]PolicyRule{{ID: newRuleID(), Priority: 1, Name: "flush-rule", DestFQDN: "*", Action: ActionAllow}})
+	policyStore.Evaluate("10.0.0.1", "", "unauth", "flush.example.com", nil)
+	path := filepath.Join(t.TempDir(), "hit_counters.json")
+	const seed = `{"flush-rule":{"hits":41}}`
+	if err := os.WriteFile(path, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stuck := make(chan struct{}) // a saver that never finishes
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err := flushHitCountersOnShutdown(ctx, stuck, path)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("flush with a stuck saver returned %v, want a deadline error", err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != seed {
+		t.Fatalf("flush wrote the file while the saver had not finished:\n%s", data)
+	}
+}
+
+// TestFlushHitCountersOnShutdown_NoSaverIsANoOp: a node whose saver never
+// started (no handle recorded) has nothing to wait for and must not write.
+func TestFlushHitCountersOnShutdown_NoSaverIsANoOp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hit_counters.json")
+	if err := flushHitCountersOnShutdown(context.Background(), nil, path); err != nil {
+		t.Fatalf("nil saver: %v", err)
+	}
+	closed := make(chan struct{})
+	close(closed)
+	if err := flushHitCountersOnShutdown(context.Background(), closed, ""); err != nil {
+		t.Fatalf("empty path: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a no-op flush created %s (err=%v)", path, err)
 	}
 }

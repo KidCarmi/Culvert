@@ -503,6 +503,38 @@ func apiAuthLockouts(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// errPasswordChangeStale reports that, inside the roster transaction, the
+// current password no longer authenticated the account: it was deleted, or its
+// password was replaced, after the request's first check.
+var errPasswordChangeStale = errors.New("account changed during password change")
+
+// selfServiceRole is the role apiAuthChangePassword hands ChangeUIUserPassword
+// as its fallback: the account's roster role, or RoleAdmin for the legacy
+// single user, which has no roster entry.
+func selfServiceRole(username string) UIRole {
+	for _, u := range cfg.ListUIUsers() {
+		if u.Username == username && u.Role != "" {
+			return u.Role
+		}
+	}
+	return RoleAdmin // legacy single-user fallback
+}
+
+// refusePasswordChange answers a self-service password change that did not
+// commit, when the cause is one it owns: a stale authorization (the documented
+// 403 — at commit time the supplied current password is not this account's
+// password) or an unpersisted roster (refuseRosterChange). It reports false for
+// anything else, which the caller answers itself.
+func refusePasswordChange(w http.ResponseWriter, r *http.Request, username string, err error) bool {
+	if errors.Is(err, errPasswordChangeStale) {
+		auditEvent(r, "auth.password_change.fail", boundAuditIdentity(username),
+			"self-service password change refused: account deleted or password changed during the request")
+		http.Error(w, "current password is incorrect", http.StatusForbidden)
+		return true
+	}
+	return refuseRosterChange(w, r, "auth.password_change", username, err)
+}
+
 // POST /api/auth/change-password — self-service password change for any authenticated user.
 // Body: {"current_password": "...", "new_password": "..."}
 // Verifies the current password before accepting the change.
@@ -573,17 +605,7 @@ func apiAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Preserve existing role when changing password.
-	users := cfg.ListUIUsers()
-	var role UIRole
-	for _, u := range users {
-		if u.Username == username {
-			role = u.Role
-			break
-		}
-	}
-	if role == "" {
-		role = RoleAdmin // legacy single-user fallback
-	}
+	role := selfServiceRole(username)
 	// CHAOS-70: durable-or-refused. A password change is the documented
 	// remediation for a leaked admin credential; a 200 over a failed write
 	// leaves the OLD password authenticating after the next restart while the
@@ -591,10 +613,25 @@ func apiAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 	//
 	// Self-service: keep the account's role (and any persisted raw role) —
 	// a password change is not a role assignment (SEC-RBAC-ROLE-1).
+	//
+	// The current password is verified AGAIN inside the roster transaction.
+	// The check above ran before it, so an admin's delete or password reset
+	// of this account that committed in between used to be overwritten by a
+	// request authorized against the roster as it stood before: a deleted
+	// account came back, a reset password was replaced. Every roster mutation
+	// commits under this transaction, so here the proof and the write are one
+	// decision. Only a change that is about to succeed pays the second
+	// bcrypt; the early check still refuses a wrong password without taking
+	// the roster lock. It stays in this function because
+	// TestSECBASIC1_VerifyUIUserHasNoOtherRequestPathCaller names it as the
+	// only re-authentication caller of cfg.VerifyUIUser.
 	if err := cfg.mutateRosterDurably(func() error {
+		if _, ok := cfg.VerifyUIUser(username, body.CurrentPass); !ok {
+			return errPasswordChangeStale
+		}
 		return cfg.ChangeUIUserPassword(username, body.NewPass, role)
 	}); !rosterChangeCommitted(err) {
-		if refuseRosterChange(w, r, "auth.password_change", username, err) {
+		if refusePasswordChange(w, r, username, err) {
 			return
 		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -755,6 +792,11 @@ func apiSetupComplete(w http.ResponseWriter, r *http.Request) {
 
 // ── Generic IdP Framework API ────────────────────────────────────────────────
 
+// idpProfilesManagedSubject names the CP-owned IdP state in the managed-DP
+// refusal: ConfigSnapshot carries idp_profiles and every DP apply replaces
+// the whole registry (syncSnapshotIdPProfiles → idpRegistry.ReplaceAll).
+const idpProfilesManagedSubject = "the identity-provider profile registry"
+
 // GET /api/idp          — list all profiles
 // POST /api/idp         — create a new profile
 func apiIdPList(w http.ResponseWriter, r *http.Request) {
@@ -771,6 +813,9 @@ func apiIdPList(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		if !requireRole(w, r, RoleAdmin) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, idpProfilesManagedSubject) {
 			return
 		}
 		var p IdPProfile
@@ -833,6 +878,9 @@ func apiIdPItem(w http.ResponseWriter, r *http.Request, id string) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
+		if refuseManagedDataPlaneWrite(w, idpProfilesManagedSubject) {
+			return
+		}
 		before := idpRegistry.Get(id)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -872,24 +920,34 @@ func apiIdPItem(w http.ResponseWriter, r *http.Request, id string) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
-		p := idpRegistry.Get(id)
-		if err := idpRegistry.Delete(id); err != nil {
-			// A persist failure is NOT "not found": the profile still exists
-			// and its live provider is still authoritative (P1-3).
-			status := http.StatusNotFound
-			if errors.Is(err, errIdPPersistFailed) {
-				status = http.StatusInternalServerError
-			}
-			http.Error(w, err.Error(), status)
-			return
-		}
-		_ = publishCurrentConfigSnapshot()
-		auditEventDiff(r, "idp.delete", id, "", auditIdPProfile(p), nil)
-		logger.Printf("UI: IdP profile deleted id=%q", sanitizeLog(id))
-		w.WriteHeader(http.StatusNoContent)
+		apiIdPDelete(w, r, id)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// apiIdPDelete is the DELETE branch of apiIdPItem (the caller has already
+// enforced the admin role): the managed-DP refusal, then the delete,
+// published and audited.
+func apiIdPDelete(w http.ResponseWriter, r *http.Request, id string) {
+	if refuseManagedDataPlaneWrite(w, idpProfilesManagedSubject) {
+		return
+	}
+	p := idpRegistry.Get(id)
+	if err := idpRegistry.Delete(id); err != nil {
+		// A persist failure is NOT "not found": the profile still exists
+		// and its live provider is still authoritative (P1-3).
+		status := http.StatusNotFound
+		if errors.Is(err, errIdPPersistFailed) {
+			status = http.StatusInternalServerError
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	_ = publishCurrentConfigSnapshot()
+	auditEventDiff(r, "idp.delete", id, "", auditIdPProfile(p), nil)
+	logger.Printf("UI: IdP profile deleted id=%q", sanitizeLog(id))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // writeOnlyIdPFieldPresence records which write-only secret fields the update

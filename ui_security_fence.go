@@ -125,6 +125,15 @@ func dpiBypassRevision() string {
 func yaraSettingsSnapshot() yaraSettingsTarget {
 	adminSettingsMu.Lock()
 	defer adminSettingsMu.Unlock()
+	return yaraSettingsLive()
+}
+
+// yaraSettingsLive reads the six live YARA engine values. ONLY safe where the
+// caller already holds adminSettingsMu (the settings PUT precondition) —
+// everywhere else use yaraSettingsSnapshot (2E-A-2 §1: the six values are
+// installed together under adminSettingsMu, so a lock-free multi-read can
+// observe a torn mix).
+func yaraSettingsLive() yaraSettingsTarget {
 	return yaraSettingsTarget{
 		Enabled:       yaraGetEnabled(),
 		TimeoutSecs:   yaraGetTimeoutSecs(),
@@ -166,14 +175,7 @@ func yaraSettingsMapOf(s yaraSettingsTarget) map[string]any {
 // settings PUT precondition) — everywhere else use yaraSettingsSnapshot +
 // yaraSettingsRevisionOf so the read is serialized with the writer domain.
 func yaraSettingsRevision() string {
-	return yaraSettingsRevisionOf(yaraSettingsTarget{
-		Enabled:       yaraGetEnabled(),
-		TimeoutSecs:   yaraGetTimeoutSecs(),
-		MaxInflight:   yaraGetMaxInflight(),
-		OnTimeout:     yaraGetOnTimeout(),
-		OnSaturation:  yaraGetOnSaturation(),
-		AlertDegraded: yaraGetAlertDegraded(),
-	})
+	return yaraSettingsRevisionOf(yaraSettingsLive())
 }
 
 // yaraRuleRevision derives a rule FILE's revision from its raw source. The

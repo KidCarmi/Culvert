@@ -104,7 +104,7 @@ class Rig:
         return sh(["curl", "-s", "-o", "/dev/null", "-m", "3", "-w", "%{http_code}", READY]).stdout
 
     def backups(self):
-        out = sh([DOCKER, "run", "--rm", "-v", f"{PROJECT}_culvert-backups:/backup", "alpine:3.24",
+        out = sh([DOCKER, "run", "--rm", "-v", f"{PROJECT}_culvert-backups:/backup", "alpine:3.25",
                   "sh", "-c", "cd /backup && ls -1A"]).stdout
         return sorted(x for x in out.splitlines() if x)
 

@@ -115,6 +115,7 @@ func TestIMDSv2Token_Failure(t *testing.T) {
 
 func TestCollectSANs_BaselineAndExtras(t *testing.T) {
 	t.Setenv("CULVERT_PUBLIC_IP", "") // keep the env path inert
+	stubCloudPublicIPs(t)             // hermetic: no metadata or IP-reflection probes
 	ips, dns := collectSANs([]string{"192.0.2.10", "admin.example.com", ""})
 
 	hasIP := func(want string) bool {
@@ -146,6 +147,7 @@ func TestCollectSANs_BaselineAndExtras(t *testing.T) {
 
 func TestSelfSigned_CertParsesAndCoversLoopback(t *testing.T) {
 	t.Setenv("CULVERT_PUBLIC_IP", "")
+	stubCloudPublicIPs(t) // hermetic: no metadata or IP-reflection probes
 	cfg, err := SelfSigned([]string{"selftest.example.com"})
 	if err != nil {
 		t.Fatalf("SelfSigned: %v", err)

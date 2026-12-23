@@ -112,6 +112,14 @@ func goldenSettings() Settings {
 		PolicyLearningSaved:                   true,
 		PolicyLearningEnabled:                 true,
 		PolicyLearningRecommendableCategories: []string{"news", "sports"},
+		RateLimitSaved:                        true,
+		IPFilterSaved:                         true,
+		ConnLimitSaved:                        true,
+		OTLPSaved:                             true,
+		MetricsTokenSaved:                     true,
+		NetworkSettingsSaved:                  true,
+		UISANsSaved:                           true,
+		UIAllowIPsSaved:                       true,
 	}
 }
 

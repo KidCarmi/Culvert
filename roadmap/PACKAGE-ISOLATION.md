@@ -1638,10 +1638,11 @@ An extraction made by an engineering-lead decision for ADR-0066 (MGT-001,
   route assembly and cross-domain apply stay in main, as that row requires.
 - **Evidence.**
   - A golden fixture with every serialized field set was generated on main
-    from the unmoved type (commit `5e74b78bd`; its test passes unchanged
-    against the moved type) and moved beside the owner. A reflection check
-    fails on any zero field.
-  - A differential test runs over 525 inputs. Every top-level name is removed
+    from the unmoved type (commit `5e74b78bd`) and moved beside the owner. It
+    was regenerated when main added eight saved-setting fields; main's unmoved
+    type at `6f9f7dcd2` decodes it with unknown fields refused and re-marshals
+    the same bytes (80 fields). A reflection check fails on any zero field.
+  - A differential test runs over 581 inputs. Every top-level name is removed
     or retyped, plus legacy, non-canonical, unknown, case-folded, duplicate,
     null and malformed shapes. It compares a frozen copy of the pre-move
     decode with `Decode`. Accepted inputs re-encode identically. Refused
@@ -1669,15 +1670,18 @@ because it adds two exported methods to `internal/admission`.
   list restore or changing the window in `applyAdminSecurity` left a row
   built on it green.
 - **Owner.** `internal/admission` owns the restore decision:
-  - `(*IPFilter).ApplySaved(SavedIPFilter{Mode, Entries})`. An empty mode
-    restores nothing. A non-empty mode is installed verbatim, and the entries
-    are APPENDED to the start-up entries in one lock and one view publish.
-  - `(*RateLimiter).ApplySaved(SavedRateLimit{RPM, Exemptions})`. An RPM of 0
-    or less restores nothing. A positive RPM configures RPM per minute and
-    APPENDS the exemptions.
+  - `(*IPFilter).ApplySaved(SavedIPFilter{Saved, Mode, Entries})`. A saved
+    mode and list (RC3, `ip_filter_saved`) REPLACE the start-up ones, off and
+    empty included. In a file without the marker, an empty mode restores
+    nothing, and a non-empty mode is installed verbatim with the entries
+    APPENDED to the start-up entries. Each is one lock and one view publish.
+  - `(*RateLimiter).ApplySaved(SavedRateLimit{Saved, RPM, Exemptions})`. A
+    positive RPM configures RPM per minute, and a saved 0
+    (`rate_limit_saved`) turns the limiter off. Any other value keeps the
+    start-up limit. The exemptions are APPENDED whatever the limit.
+    `SavedRateLimit.Refused` names the saved negative value main logs.
 
-  Both return the skipped invalid entries. The parameters are structs, so a
-  per-setting saved marker (RC3, #2309) can be added as a field.
+  Both return the skipped invalid entries.
 - **Stays main.** Decoding (`internal/adminsettings`), the call order in
   `applyAdminSecurity`, persistence, and every other admission writer:
   - the admin API (`apiSecurity`);
@@ -1687,10 +1691,11 @@ because it adds two exported methods to `internal/admission`.
   - start-up seeding.
 - **Behaviour.** The final filter and limiter state is unchanged.
   `TestApplySaved_DifferentialAgainstInline` compares a frozen copy of the
-  inline restore over 4,800 combinations of start-up state, mode, list, RPM
-  and exempt list (0 differences), and its negative control detects four wrong
-  decisions. One internal difference: the inline restore published two IP
-  filter views (`SetMode`, then `AddAll`) and the method publishes one, so the
+  inline restore (main `cc6c4daff`, after RC3) over 19,200 combinations of
+  start-up state, saved markers, mode, list, RPM and exempt list (0
+  differences), and its negative control detects seven wrong decisions. One
+  internal difference: for a file without the marker, the inline restore
+  published two IP filter views (`SetMode`, then `AddAll`) and the method publishes one, so the
   boot-time view "new mode, old list" no longer exists. No log line,
   audit text or wire form changed.
 - **Evidence.**
@@ -1703,13 +1708,14 @@ because it adds two exported methods to `internal/admission`.
     - drop `SetMode`;
     - drop `Configure`;
     - change the window to one second.
-  - After the move, the same mutations of `ApplySaved` fail them. Twelve
-    mutations of the moved decision and its call site are each caught by a
-    row phase, an admission unit test or a root restore test.
+  - After the move, the same mutations of `ApplySaved` fail them.
+  - Both rows declare `Traffic` (design §16.6). The probes send CONNECTs
+    through the real proxy handler from chosen loopback client addresses and
+    read the mode or the limit off the answers. With the proxy's IP-filter
+    and rate-limit checks compiled out, both rows fail.
 - **Not done.**
   - `ip_list` and `rate_limit_exempt` stay in the baseline. The audit entry
     of `POST /api/security` does not name the entry an `ipAdd` or
     `rateLimitExemptAdd` added.
-  - The restore quirks are characterised, not changed: a list saved with the
-    mode empty is not restored, and an exempt list saved with the RPM at 0 is
-    not restored. RC3 (#2309) owns the saved-authoritative semantics.
+  - The restore semantics are moved, not changed. RC3 (#2309) decided the
+    saved-authoritative ones.

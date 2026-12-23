@@ -30,6 +30,10 @@ type RunInput struct {
 	Frontend io.Reader
 	// Bindings is the binding table; nil when not checked.
 	Bindings *BindingsInput
+	// Harness is the behavioural harness's source (design §16.6): its
+	// effective-state accessors and assertion fingerprint; nil when not
+	// checked.
+	Harness *HarnessInput
 	// Approved lists approval digests whose signatures the trusted workflow
 	// verified against the BASE allowed signers.
 	Approved []string
@@ -45,6 +49,9 @@ type RunInput struct {
 	// extract with no rows is a problem, not a note, because the trusted
 	// workflow always supplies them (ADR-0066 W-PR2: fail closed).
 	RequireInputs bool
+	// Expansions is the inventory-expansion file at the head and the base
+	// (expansions.go); nil when not read.
+	Expansions *ExpansionsInput
 	// Policies are the BASE revision's standing policies; nil when not
 	// supplied (no base). Never read from the head.
 	Policies     *PolicyInput
@@ -60,13 +67,31 @@ type Report struct {
 	Debt           int
 	BaselineClaims int
 	BaseCompared   bool
+	// Expansions lists each valid inventory expansion: a declaration the
+	// inventory sees that no capability classifies yet, counted apart from
+	// the debt and the unclassified baseline (design §16.7).
+	Expansions []string
 	// PolicyScopes is each valid base policy's exact authorized set and the
 	// discovered declarations in it; PolicyUses lists every standing-policy
 	// use (design §16.2 rule 3).
 	PolicyScopes []string
 	PolicyUses   []string
-	Notes        []string
-	Problems     []string
+	// Legacy is the legacy GUI channel's counts line ("" when it did not
+	// run) and LegacyFindings its findings (legacy.go); an expanded finding
+	// is also listed in Expansions.
+	Legacy         string
+	LegacyFindings []Decl
+	// Variants is the build-variant coverage of this run, and OffDefault
+	// each declaration the first (default) variant of its product does not
+	// declare (variants.go).
+	Variants   string
+	OffDefault []string
+	// Coverage is what the per-run channels read in this run (the installer
+	// targets and exclusions); the supported channel list itself is printed
+	// on every report (channels.go).
+	Coverage []string
+	Notes    []string
+	Problems []string
 }
 
 // Sound reports whether the contract holds.
@@ -116,16 +141,25 @@ func Evaluate(in RunInput, inv *Inventory) *Report {
 
 func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	r.Declarations = inv.Decls
+	r.variantCoverage(inv)
+	r.Coverage = inv.Channels
 	for _, i := range inv.Issues {
 		r.Problems = append(r.Problems, "discovery incomplete: "+i)
 	}
+	r.Notes = append(r.Notes, JSONStoreNotes(inv)...)
 	r.summarize(head)
 	fe, err := r.frontend(in, head)
 	if err != nil {
 		r.Problems = append(r.Problems, err.Error())
 	}
-	ci := CheckInput{Head: head, Base: base, Decls: inv.Decls, Tree: os.DirFS(in.Repo),
-		Approved: set(in.Approved), Today: in.Today, Frontend: fe, Bindings: in.Bindings, PolicyUses: &r.PolicyUses}
+	gui := in.GUIComponent
+	if gui == "" {
+		gui = DefaultGUIComponent
+	}
+	decls := r.legacy(in, fe, inv, gui)
+	ci := CheckInput{Head: head, Base: base, Decls: decls, Tree: os.DirFS(in.Repo),
+		Approved: set(in.Approved), Today: in.Today, Frontend: fe, Bindings: in.Bindings, PolicyUses: &r.PolicyUses,
+		Expansions: in.Expansions, ExpansionUses: &r.Expansions}
 	if base != nil && in.Policies != nil {
 		// An unusable BASE policy is a NOTE, never a PROBLEM: it must not
 		// block unrelated pull requests (design §16.2 defaults).
@@ -141,19 +175,33 @@ func (r *Report) evaluate(in RunInput, head, base *Manifest, inv *Inventory) {
 	r.Problems = append(r.Problems, Check(ci)...)
 	r.PolicyUses = uniqSorted(r.PolicyUses)
 	if fe != nil {
-		gui := in.GUIComponent
-		if gui == "" {
-			gui = DefaultGUIComponent
-		}
 		r.Problems = append(r.Problems, CheckFrontend(fe, head, inv.Decls, gui)...)
 	}
 	r.bindings(in, head, base)
+	r.harness(in, head, base)
 	r.openAPI(in, head)
 	if base != nil && in.Governance != nil {
 		r.Problems = append(r.Problems, checkGovernance(in.Repo, in.Governance, base, head, set(in.Approved))...)
 	}
 	r.Problems = uniqSorted(r.Problems)
 	sort.Strings(r.Notes)
+}
+
+// legacy runs the legacy GUI channel and returns the declarations Check
+// reads: the discovered ones and the channel's findings.
+func (r *Report) legacy(in RunInput, fe *Frontend, inv *Inventory, gui string) []Decl {
+	lin := LegacyInput{Repo: in.Repo, Component: gui, Decls: inv.Decls, Bodies: inv.RouteBodies}
+	if in.Governance != nil && in.Governance.Base != nil {
+		_, lin.BaseHasPage = in.Governance.Base.Entry(LegacyGUIPath)
+	}
+	lr := CheckLegacy(fe, lin)
+	r.Problems = append(r.Problems, lr.Problems...)
+	r.Notes = append(r.Notes, lr.Notes...)
+	r.Legacy, r.LegacyFindings = lr.Summary, lr.Findings
+	if len(lr.Findings) == 0 {
+		return inv.Decls
+	}
+	return append(append(make([]Decl, 0, len(inv.Decls)+len(lr.Findings)), inv.Decls...), lr.Findings...)
 }
 
 func (r *Report) manifests(in RunInput) (head, base *Manifest, ok bool) {
@@ -233,12 +281,60 @@ func (r *Report) bindings(in RunInput, head, base *Manifest) {
 	}
 }
 
+// harness applies the behavioural evidence protection of design §16.6: the
+// owner_accessor rule on every bound engine, the absolute harness rules, and
+// the fingerprint comparison with the base.
+func (r *Report) harness(in RunInput, head, base *Manifest) {
+	h := in.Harness
+	if h == nil {
+		r.missing(in, "no harness sources supplied: the effective-state accessors (owner_accessor) and the harness assertion fingerprint were not checked")
+		return
+	}
+	r.Problems = append(r.Problems, h.Problems...)
+	var bindings []byte
+	if in.Bindings != nil {
+		bindings = in.Bindings.Head
+	}
+	r.Problems = append(r.Problems, CheckAccessors(head, bindings, h)...)
+	r.Problems = append(r.Problems, CheckHarness(h)...)
+	switch {
+	case base == nil:
+	case len(h.Base) == 0:
+		r.Notes = append(r.Notes, "the base revision has no behavioural harness ("+HarnessGlob+"): its assertion fingerprint was not compared")
+	default:
+		r.Problems = append(r.Problems, CompareHarness(h, set(in.Approved))...)
+	}
+}
+
 func (r *Report) openAPI(in RunInput, head *Manifest) {
 	if in.OpenAPI == nil {
 		r.missing(in, "no OpenAPI spec supplied: capability annotations were not checked")
 		return
 	}
 	r.Problems = append(r.Problems, CheckOpenAPI(in.OpenAPI, head)...)
+}
+
+// writeLegacy writes the legacy GUI channel's counts line and findings.
+func (r *Report) writeLegacy(b *strings.Builder) {
+	if r.Legacy != "" {
+		fmt.Fprintf(b, "%s\n", EscapeText(r.Legacy))
+	}
+	for i := range r.LegacyFindings {
+		d := &r.LegacyFindings[i]
+		fmt.Fprintf(b, "legacy GUI finding: %s at %s: %s\n", EscapeText(d.ID()), EscapeText(d.Pos), EscapeText(d.Detail))
+	}
+}
+
+// writeChannels writes the supported channel list (design §16.7: on every
+// run, so silence cannot be read as coverage) and this run's coverage.
+func (r *Report) writeChannels(b *strings.Builder) {
+	for _, c := range SupportedChannels() {
+		fmt.Fprintf(b, "channel: %s\n", c)
+	}
+	for _, c := range r.Coverage {
+		fmt.Fprintf(b, "channel coverage: %s\n", EscapeText(c))
+	}
+	fmt.Fprintf(b, "channel: %s\n", unsupportedChannels)
 }
 
 // Write renders the report deterministically.
@@ -259,6 +355,15 @@ func (r *Report) Write(w io.Writer, enforcing bool) error {
 	fmt.Fprintf(&b, "declarations: %d (%s)\n", len(r.Declarations), EscapeText(r.kindCounts()))
 	fmt.Fprintf(&b, "capabilities: %d (%s)\n", r.Capabilities, EscapeText(countList(r.ByClass)))
 	fmt.Fprintf(&b, "debt entries: %d; unclassified baseline claims: %d\n", r.Debt, r.BaselineClaims)
+	r.writeLegacy(&b)
+	r.writeVariants(&b)
+	r.writeChannels(&b)
+	if len(r.Expansions) > 0 {
+		fmt.Fprintf(&b, "inventory expansions (not debt): %d\n", len(r.Expansions))
+	}
+	for _, x := range r.Expansions {
+		fmt.Fprintf(&b, "inventory expansion (not debt): %s\n", EscapeText(x))
+	}
 	for _, n := range r.Notes {
 		fmt.Fprintf(&b, "NOTE %s\n", EscapeText(n))
 	}
@@ -362,7 +467,8 @@ func components(m *Manifest) []string {
 
 func (r *Report) kindCounts() string {
 	m := map[string]int{}
-	for _, d := range r.Declarations {
+	for i := range r.Declarations {
+		d := &r.Declarations[i]
 		m[d.Kind]++
 	}
 	return countList(m)
@@ -379,9 +485,10 @@ func countList(m map[string]int) string {
 // WriteDeclarations renders the inventory as TSV, sorted by id.
 func WriteDeclarations(w io.Writer, decls []Decl) error {
 	var b strings.Builder
-	b.WriteString("id\tkind\tcomponent\tkey\tdynamic\tpos\tdetail\n")
-	for _, d := range decls {
-		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%t\t%s\t%s\n", d.ID(), d.Kind, d.Component, d.Key, d.Dynamic, d.Pos, d.Detail)
+	b.WriteString("id\tkind\tcomponent\tkey\tdynamic\tpos\tdetail\tvariants\n")
+	for i := range decls {
+		d := &decls[i]
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%t\t%s\t%s\t%s\n", d.ID(), d.Kind, d.Component, d.Key, d.Dynamic, d.Pos, d.Detail, d.Variants)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err

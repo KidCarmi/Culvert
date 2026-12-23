@@ -187,7 +187,8 @@ to this checkout, not to an unmerged branch.
   Transport origin is not trust; preserve signed identity, offline restore,
   sudo/image-boundary and untrusted-host-input constraints.
 - CI `.github/workflows`/`.github/scripts`, toolchain, coverage and publication:
-  [CI redesign](../../roadmap/CI-REDESIGN.md),
+  [CI operations](../engineering/CI-OPERATIONS.md) (current),
+  [CI redesign](../../roadmap/CI-REDESIGN.md) (closed program, evidence),
   [Fast gate](../../.github/workflows/pr-fast-gate.yml),
   [Deep gate](../../.github/workflows/pr-deep-gate.yml),
   [coverage-floor implementation](../../.github/scripts/coverage-floor.sh),

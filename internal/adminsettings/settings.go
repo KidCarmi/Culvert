@@ -23,6 +23,22 @@ type Settings struct {
 	ConnLimitMaxPerIP   int      `json:"conn_limit_max_per_ip"`
 	ConnLimitEnabled    bool     `json:"conn_limit_enabled"`
 
+	// Saved-sentinels for the security limiters (ADR-0066 RC3, the
+	// TrustedProxyCIDRsSaved pattern). Each is stamped only once THAT setting
+	// was saved by its own admin door (or installed whole by a rollback,
+	// import or HA adoption that carries it), never by an unrelated save, and
+	// stays stamped from then on (admin_settings_saved_claims.go). Once set,
+	// the persisted value is AUTHORITATIVE on load — INCLUDING an off, zero or
+	// empty value, which replaces whatever config.yaml or a flag seeded.
+	// Without them a rate limit the admin set to 0, an IP-filter entry the
+	// admin removed, a filter turned off by rollback, or a connection limit
+	// the admin disabled came back from the YAML seed at the next restart. A
+	// sentinel that is false (a setting never saved by its door, or a file
+	// written before these existed) keeps the historical truthy-only restore.
+	RateLimitSaved bool `json:"rate_limit_saved"` // rate_limit_rpm (0 = off)
+	IPFilterSaved  bool `json:"ip_filter_saved"`  // ip_filter_mode ("" = off) + ip_filter_list, replaced as a whole
+	ConnLimitSaved bool `json:"conn_limit_saved"` // conn_limit_enabled + conn_limit_max_per_ip
+
 	// Rewrite. RewriteRulesSaved is a sentinel (mirroring UpstreamProxiesSaved /
 	// BlocklistFeedsSaved): when true the persisted list is authoritative —
 	// INCLUDING an explicit empty list, so an admin who deleted the last rewrite
@@ -66,6 +82,16 @@ type Settings struct {
 	OTLPHeaders  map[string]string `json:"otlp_headers,omitempty"`
 	MetricsToken string            `json:"metrics_token,omitempty"`
 	LogLevel     string            `json:"log_level,omitempty"`
+
+	// Saved-sentinels for OTLP export and the /metrics token (ADR-0066 RC3,
+	// stamped per setting as RateLimitSaved): once set, an empty endpoint
+	// (export off) or an empty token (the admin cleared it) is restored
+	// instead of the YAML/flag value.
+	// The syslog target has none: the save records only a CONNECTED target
+	// (snapshotAdminEndpoints), so an empty address cannot tell an admin's
+	// disable from a collector that was down at save time.
+	OTLPSaved         bool `json:"otlp_saved"`          // otlp_endpoint + otlp_headers
+	MetricsTokenSaved bool `json:"metrics_token_saved"` // metrics_token ("" = /metrics open)
 
 	// TrafficPseudonymKey is the node-local 32-byte HMAC key for the PR3 Option B
 	// destination-privacy posture (traffic_redaction.go). Sensitive + AdminDurable-only
@@ -139,6 +165,29 @@ type Settings struct {
 	// Without it, clearing the trust set in the GUI would silently be undone by
 	// the YAML seed on restart (a security control failing toward MORE trust).
 	TrustedProxyCIDRsSaved bool `json:"trusted_proxy_cidrs_saved"`
+	//
+	// It is stamped only when the trusted-proxy CIDRs are saved (POST
+	// /api/settings/network, whose full-replace body always carries them),
+	// not by every save (ADR-0066 RC3, owner decision "align trust"): before,
+	// an unrelated save made the list live at that moment authoritative and a
+	// later config.yaml change to trusted_proxy_cidrs was ignored. A file that
+	// already carries it (possibly from an unrelated save by an earlier build,
+	// which cannot be told apart from a deliberate one) keeps it.
+	//
+	// NetworkSettingsSaved, UISANsSaved and UIAllowIPsSaved generalise that
+	// sentinel to the rest of the network surface (ADR-0066 RC3, stamped per
+	// setting the same way): base_url and trust_forwarded_headers, and
+	// separately ui_sans (all three saved by POST /api/settings/network), and
+	// the admin-UI IP allow-list (POST /api/ui-allow-ips). Once set, an empty
+	// URL, forwarded-header trust OFF, an empty SAN list and an empty
+	// allow-list are restored instead of the YAML/flag seed — a GUI "off" or
+	// "remove restriction" no longer comes back at the next restart.
+	// ui_sans has its own sentinel because an HA promotion adopts the
+	// leader's base URL and trust (NetworkSettingsSaved) but not its SANs,
+	// which are node-local and stay this node's own.
+	NetworkSettingsSaved bool `json:"network_settings_saved"`
+	UISANsSaved          bool `json:"ui_sans_saved"`
+	UIAllowIPsSaved      bool `json:"ui_allow_ips_saved"`
 
 	// Blocklist feeds (multi-feed). BlocklistFeedsSaved is a sentinel
 	// (mirroring YARASettingsSaved): when true the persisted feed list is

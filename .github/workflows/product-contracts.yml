@@ -157,6 +157,20 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/msc-ts/node_modules
           NODE_OPTIONS: ""
         run: node internal/contracts/surface/frontend/extract.js pr/frontend > "$RUNNER_TEMP/msc-frontend.tsv"
+      # The legacy GUI channel (design §16.7): the base extractor reads the
+      # pull request's static/index.html at its own fixed path and only
+      # parses it (TypeScript in JavaScript mode, the same base-pinned
+      # compiler, noResolve), appending its legacy-* rows to the same extract.
+      # The checker binds those rows to the head's page by its SHA-256 and
+      # fails when they are missing, so a failure here cannot pass silently.
+      - name: Extract the pull request's legacy GUI calls (surface contract, data only)
+        id: legacy
+        if: steps.tsc.outcome == 'success'
+        continue-on-error: ${{ env.MSC_ENFORCE != 'true' }}
+        env:
+          NODE_PATH: ${{ runner.temp }}/msc-ts/node_modules
+          NODE_OPTIONS: ""
+        run: node internal/contracts/surface/frontend/legacy.js pr >> "$RUNNER_TEMP/msc-frontend.tsv"
 
       # An approval is an OpenSSH signature over a digest, by a key in the
       # BASE contracts/approvals/allowed_signers (empty until the owner adds
@@ -218,6 +232,14 @@ jobs:
           GOINSECURE: ""
           GOMODCACHE: ${{ runner.temp }}/msc-gomodcache
           GOCACHE: ${{ runner.temp }}/msc-gocache
+          # Read by no command: the checker reads the inventory-expansion file
+          # at its own fixed path (surface.ExpansionsPath). Naming it here puts
+          # it on the governance surface every checker derives from this
+          # workflow's base and head copies (a path in a step's env), so a
+          # change to it needs a base-key approval even under a checker that
+          # predates the file, including the one that runs on the pull request
+          # introducing it.
+          MSC_EXPANSIONS_FILE: contracts/management-surface-expansions.yaml
         run: |
           set -euo pipefail
           toolchain=$(go -C "$GITHUB_WORKSPACE" env GOTOOLCHAIN)

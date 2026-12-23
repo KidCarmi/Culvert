@@ -8,31 +8,53 @@ import (
 	"time"
 )
 
-// legacyInlineRestore is applyAdminSecurity's IP-filter and rate-limit restore
-// as it was inline in package main before the decision moved here (main
-// 6a2b9bf4c, admin_settings.go), frozen verbatim apart from the receivers.
-// It is the oracle of TestApplySaved_DifferentialAgainstInline: do not
-// "fix" it.
-func legacyInlineRestore(f *IPFilter, r *RateLimiter, mode string, list []string, rpm int, exemptions []string) (badIPs, badExempt []InvalidIPEntry) {
-	if mode != "" {
-		f.SetMode(mode)
-		badIPs = f.AddAll(list)
+// savedInput is what one admin_settings.json holds for both owners.
+type savedInput struct {
+	ipSaved    bool
+	mode       string
+	list       []string
+	rlSaved    bool
+	rpm        int
+	exemptions []string
+}
+
+func (in *savedInput) ipFilter() SavedIPFilter {
+	return SavedIPFilter{Saved: in.ipSaved, Mode: in.mode, Entries: in.list}
+}
+
+func (in *savedInput) rateLimit() SavedRateLimit {
+	return SavedRateLimit{Saved: in.rlSaved, RPM: in.rpm, Exemptions: in.exemptions}
+}
+
+// inlineRestore is applyAdminIPFilter and applyAdminRateLimit as they were
+// inline in package main before the decision moved here (main cc6c4daff,
+// admin_settings.go), frozen verbatim apart from the receivers, the returned
+// invalid entries and the log line. It is the oracle of
+// TestApplySaved_DifferentialAgainstInline: do not "fix" it.
+func inlineRestore(f *IPFilter, r *RateLimiter, in *savedInput) (badIPs, badExempt []InvalidIPEntry) {
+	if in.ipSaved {
+		badIPs = f.Replace(in.mode, in.list)
+	} else if in.mode != "" {
+		f.SetMode(in.mode)
+		badIPs = f.AddAll(in.list)
 	}
-	if rpm > 0 {
-		r.Configure(rpm, time.Minute)
-		badExempt = r.AddExemptions(exemptions)
+	switch {
+	case in.rlSaved && in.rpm < 0:
+	case in.rlSaved && in.rpm == 0:
+		r.Configure(0, time.Minute)
+	case in.rpm > 0:
+		r.Configure(in.rpm, time.Minute)
 	}
+	badExempt = r.AddExemptions(in.exemptions)
 	return badIPs, badExempt
 }
 
 // ownerRestore is the moved decision, as applyAdminSecurity now calls it.
-func ownerRestore(f *IPFilter, r *RateLimiter, mode string, list []string, rpm int, exemptions []string) (badIPs, badExempt []InvalidIPEntry) {
-	badIPs = f.ApplySaved(SavedIPFilter{Mode: mode, Entries: list})
-	badExempt = r.ApplySaved(SavedRateLimit{RPM: rpm, Exemptions: exemptions})
-	return badIPs, badExempt
+func ownerRestore(f *IPFilter, r *RateLimiter, in *savedInput) (badIPs, badExempt []InvalidIPEntry) {
+	return f.ApplySaved(in.ipFilter()), r.ApplySaved(in.rateLimit())
 }
 
-type restoreFunc func(f *IPFilter, r *RateLimiter, mode string, list []string, rpm int, exemptions []string) (badIPs, badExempt []InvalidIPEntry)
+type restoreFunc func(f *IPFilter, r *RateLimiter, in *savedInput) (badIPs, badExempt []InvalidIPEntry)
 
 // applySavedPreState is the start-up state a restore lands on: what
 // config.yaml, flags or an earlier step installed before admin_settings.json
@@ -112,25 +134,39 @@ func restoreOutcome(f *IPFilter, r *RateLimiter, badIPs, badExempt []InvalidIPEn
 	return b.String()
 }
 
+// applySavedInputs is every combination of saved markers, stored mode, list,
+// limit and exempt list above.
+func applySavedInputs() []savedInput {
+	var out []savedInput
+	for _, mode := range applySavedModes {
+		for _, list := range applySavedLists {
+			for _, rpm := range applySavedRPMs {
+				for _, ex := range applySavedExemptions {
+					for _, saved := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}} {
+						out = append(out, savedInput{ipSaved: saved[0], mode: mode, list: list, rlSaved: saved[1], rpm: rpm, exemptions: ex})
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
 // applySavedDifferences runs got and want over the generated input set and
 // returns every input whose outcome differs, and how many inputs ran.
 func applySavedDifferences(got, want restoreFunc) (diffs []string, total int) {
+	inputs := applySavedInputs()
 	for _, pre := range applySavedPreStates {
-		for _, mode := range applySavedModes {
-			for _, list := range applySavedLists {
-				for _, rpm := range applySavedRPMs {
-					for _, ex := range applySavedExemptions {
-						total++
-						gf, gr := pre.build()
-						gIP, gEx := got(gf, gr, mode, list, rpm, ex)
-						wf, wr := pre.build()
-						wIP, wEx := want(wf, wr, mode, list, rpm, ex)
-						g, w := restoreOutcome(gf, gr, gIP, gEx), restoreOutcome(wf, wr, wIP, wEx)
-						if g != w {
-							diffs = append(diffs, fmt.Sprintf("pre=%s mode=%q list=%q rpm=%d exempt=%q:\n  got  %s\n  want %s", pre.name, mode, list, rpm, ex, g, w))
-						}
-					}
-				}
+		for i := range inputs {
+			in := &inputs[i]
+			total++
+			gf, gr := pre.build()
+			gIP, gEx := got(gf, gr, in)
+			wf, wr := pre.build()
+			wIP, wEx := want(wf, wr, in)
+			g, w := restoreOutcome(gf, gr, gIP, gEx), restoreOutcome(wf, wr, wIP, wEx)
+			if g != w {
+				diffs = append(diffs, fmt.Sprintf("pre=%s input=%+v:\n  got  %s\n  want %s", pre.name, *in, g, w))
 			}
 		}
 	}
@@ -138,13 +174,13 @@ func applySavedDifferences(got, want restoreFunc) (diffs []string, total int) {
 }
 
 // TestApplySaved_DifferentialAgainstInline proves the move changed no
-// outcome: over every combination of start-up state, stored mode, list,
-// limit and exempt list above, the owner methods leave the filter and the
+// outcome: over every combination of start-up state, saved markers, stored
+// mode, list, limit and exempt list above, the owner methods leave the filter and the
 // limiter exactly as the frozen inline restore did, with the same invalid
 // entries reported.
 func TestApplySaved_DifferentialAgainstInline(t *testing.T) {
-	diffs, total := applySavedDifferences(ownerRestore, legacyInlineRestore)
-	if total < 4000 {
+	diffs, total := applySavedDifferences(ownerRestore, inlineRestore)
+	if total < 19000 {
 		t.Fatalf("the generated input set shrank to %d combinations", total)
 	}
 	for i, d := range diffs {
@@ -158,40 +194,62 @@ func TestApplySaved_DifferentialAgainstInline(t *testing.T) {
 }
 
 // TestApplySaved_DifferentialDetectsADifferentDecision is the comparator's
-// negative control: plausible wrong decisions (the RC3 saved-authoritative
-// Replace applied to a legacy file, a restore that ignores the mode gate, a
-// limit restored per second) must each produce differences, so a clean run
-// above cannot come from a comparator that sees nothing.
+// negative control: plausible wrong decisions must each produce differences,
+// so a clean run above cannot come from a comparator that sees nothing.
 func TestApplySaved_DifferentialDetectsADifferentDecision(t *testing.T) {
+	ipOnly := func(fn func(f *IPFilter, in *savedInput) []InvalidIPEntry) restoreFunc {
+		return func(f *IPFilter, r *RateLimiter, in *savedInput) (badIPs, badExempt []InvalidIPEntry) {
+			return fn(f, in), r.ApplySaved(in.rateLimit())
+		}
+	}
+	rateOnly := func(fn func(r *RateLimiter, in *savedInput) []InvalidIPEntry) restoreFunc {
+		return func(f *IPFilter, r *RateLimiter, in *savedInput) (badIPs, badExempt []InvalidIPEntry) {
+			return f.ApplySaved(in.ipFilter()), fn(r, in)
+		}
+	}
 	wrong := map[string]restoreFunc{
-		"replace instead of append": func(f *IPFilter, r *RateLimiter, mode string, list []string, rpm int, ex []string) ([]InvalidIPEntry, []InvalidIPEntry) {
-			var bad []InvalidIPEntry
-			if mode != "" {
-				bad = f.Replace(mode, list)
+		"legacy list replaces the seed": ipOnly(func(f *IPFilter, in *savedInput) []InvalidIPEntry {
+			if in.ipSaved || in.mode != "" {
+				return f.Replace(in.mode, in.list)
 			}
-			return bad, r.ApplySaved(SavedRateLimit{RPM: rpm, Exemptions: ex})
-		},
-		"no mode gate": func(f *IPFilter, r *RateLimiter, mode string, list []string, rpm int, ex []string) ([]InvalidIPEntry, []InvalidIPEntry) {
-			f.SetMode(mode)
-			return f.AddAll(list), r.ApplySaved(SavedRateLimit{RPM: rpm, Exemptions: ex})
-		},
-		"per-second window": func(f *IPFilter, r *RateLimiter, mode string, list []string, rpm int, ex []string) ([]InvalidIPEntry, []InvalidIPEntry) {
-			var bad []InvalidIPEntry
-			if rpm > 0 {
-				r.Configure(rpm, time.Second)
-				bad = r.AddExemptions(ex)
+			return nil
+		}),
+		"no legacy mode gate": ipOnly(func(f *IPFilter, in *savedInput) []InvalidIPEntry {
+			if in.ipSaved {
+				return f.Replace(in.mode, in.list)
 			}
-			return f.ApplySaved(SavedIPFilter{Mode: mode, Entries: list}), bad
-		},
-		"exemptions without a limit": func(f *IPFilter, r *RateLimiter, mode string, list []string, rpm int, ex []string) ([]InvalidIPEntry, []InvalidIPEntry) {
-			if rpm > 0 {
-				r.Configure(rpm, time.Minute)
+			f.SetMode(in.mode)
+			return f.AddAll(in.list)
+		}),
+		"IP filter saved marker ignored": ipOnly(func(f *IPFilter, in *savedInput) []InvalidIPEntry {
+			return f.ApplySaved(SavedIPFilter{Mode: in.mode, Entries: in.list})
+		}),
+		"rate limit saved marker ignored": rateOnly(func(r *RateLimiter, in *savedInput) []InvalidIPEntry {
+			return r.ApplySaved(SavedRateLimit{RPM: in.rpm, Exemptions: in.exemptions})
+		}),
+		"saved negative limit disables the limiter": rateOnly(func(r *RateLimiter, in *savedInput) []InvalidIPEntry {
+			if in.rlSaved || in.rpm > 0 {
+				r.Configure(max(in.rpm, 0), time.Minute)
 			}
-			return f.ApplySaved(SavedIPFilter{Mode: mode, Entries: list}), r.AddExemptions(ex)
-		},
+			return r.AddExemptions(in.exemptions)
+		}),
+		"per-second window": rateOnly(func(r *RateLimiter, in *savedInput) []InvalidIPEntry {
+			bad := r.ApplySaved(in.rateLimit())
+			if in.rpm > 0 {
+				r.Configure(in.rpm, time.Second)
+			}
+			return bad
+		}),
+		"exemptions gated on a limit": rateOnly(func(r *RateLimiter, in *savedInput) []InvalidIPEntry {
+			s := in.rateLimit()
+			if in.rpm <= 0 {
+				s.Exemptions = nil
+			}
+			return r.ApplySaved(s)
+		}),
 	}
 	for name, fn := range wrong {
-		if diffs, _ := applySavedDifferences(fn, legacyInlineRestore); len(diffs) == 0 {
+		if diffs, _ := applySavedDifferences(fn, inlineRestore); len(diffs) == 0 {
 			t.Errorf("%s: the differential found no difference: it cannot tell decisions apart", name)
 		}
 	}
@@ -199,7 +257,30 @@ func TestApplySaved_DifferentialDetectsADifferentDecision(t *testing.T) {
 
 // TestApplySaved_IPFilterSemantics pins the restore decision case by case.
 func TestApplySaved_IPFilterSemantics(t *testing.T) {
-	t.Run("empty mode restores nothing, entries included", func(t *testing.T) {
+	t.Run("saved off and empty list replace the seed", func(t *testing.T) {
+		f := NewIPFilter()
+		f.SetMode("allow")
+		_ = f.AddAll([]string{"203.0.113.7"})
+		if bad := f.ApplySaved(SavedIPFilter{Saved: true}); bad != nil {
+			t.Fatalf("invalid entries = %v, want none", bad)
+		}
+		if f.Mode() != "" || len(f.List()) != 0 || !f.Allowed("192.0.2.99") {
+			t.Fatalf("a filter the admin turned off came back: mode %q list %q", f.Mode(), f.List())
+		}
+	})
+	t.Run("saved list replaces the seed", func(t *testing.T) {
+		f := NewIPFilter()
+		f.SetMode("allow")
+		_ = f.AddAll([]string{"203.0.113.7"})
+		bad := f.ApplySaved(SavedIPFilter{Saved: true, Mode: "allow", Entries: []string{"192.0.2.10", "not-an-ip"}})
+		if len(bad) != 1 || bad[0].Entry != "not-an-ip" {
+			t.Fatalf("invalid entries = %v, want exactly not-an-ip", bad)
+		}
+		if !f.Allowed("192.0.2.10") || f.Allowed("203.0.113.7") {
+			t.Fatal("an address the admin removed from the saved allowlist is admitted again by the seed")
+		}
+	})
+	t.Run("legacy empty mode restores nothing, entries included", func(t *testing.T) {
 		f := NewIPFilter()
 		f.SetMode("block")
 		_ = f.AddAll([]string{"203.0.113.7"})
@@ -244,16 +325,37 @@ func TestApplySaved_IPFilterSemantics(t *testing.T) {
 
 // TestApplySaved_RateLimitSemantics pins the limiter's restore decision.
 func TestApplySaved_RateLimitSemantics(t *testing.T) {
-	for _, rpm := range []int{0, -1} {
-		r := NewRateLimiter()
-		r.Configure(30, time.Second)
-		_ = r.AddExemptions([]string{"10.0.0.0/8"})
-		if bad := r.ApplySaved(SavedRateLimit{RPM: rpm, Exemptions: []string{"192.0.2.10", "bogus"}}); bad != nil {
-			t.Fatalf("rpm %d: ignored exemptions reported invalid entries: %v", rpm, bad)
-		}
-		if r.Limit() != 30 || r.Window() != time.Second || r.IsExempt("192.0.2.10") || !r.IsExempt("10.1.2.3") {
-			t.Fatalf("rpm %d changed the limiter: limit %d window %s", rpm, r.Limit(), r.Window())
-		}
+	for _, tc := range []struct {
+		name       string
+		saved      bool
+		rpm        int
+		wantLimit  int
+		wantWindow time.Duration
+	}{
+		{"legacy 0 keeps the start-up limit", false, 0, 30, time.Second},
+		{"legacy negative keeps the start-up limit", false, -1, 30, time.Second},
+		{"saved 0 turns the limiter off", true, 0, 0, time.Minute},
+		{"saved negative is refused", true, -1, 30, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewRateLimiter()
+			r.Configure(30, time.Second)
+			_ = r.AddExemptions([]string{"10.0.0.0/8"})
+			s := SavedRateLimit{Saved: tc.saved, RPM: tc.rpm, Exemptions: []string{"192.0.2.10", "bogus"}}
+			if got, want := s.Refused(), tc.saved && tc.rpm < 0; got != want {
+				t.Errorf("Refused() = %t, want %t", got, want)
+			}
+			if bad := r.ApplySaved(s); len(bad) != 1 || bad[0].Entry != "bogus" {
+				t.Errorf("invalid exemptions = %v, want exactly bogus", bad)
+			}
+			if r.Limit() != tc.wantLimit || r.Window() != tc.wantWindow || r.Enabled() != (tc.wantLimit > 0) {
+				t.Errorf("limit %d window %s enabled %t, want %d per %s", r.Limit(), r.Window(), r.Enabled(), tc.wantLimit, tc.wantWindow)
+			}
+			// Restored whatever the limit (CLU-010).
+			if !r.IsExempt("192.0.2.10") || !r.IsExempt("10.1.2.3") {
+				t.Error("the exemptions were not restored next to the start-up ones")
+			}
+		})
 	}
 	r := NewRateLimiter()
 	r.Configure(2, time.Minute)

@@ -229,6 +229,16 @@ const (
 	// run under a reserve no drain can spend. CHAOS-56.
 	shutdownFlushBoundary = 105
 
+	// shutdownOrderHitCounterFlush makes the rule hit counters' final save
+	// durable. The saver goroutine (startHitCounterPersistence) saves when the
+	// early app-lifecycle-cancel hook cancels its ctx, but nothing waited for
+	// that save, so a fast shutdown could exit first and leave the previous
+	// save on disk — up to one 5-minute interval of hits lost, and on a data
+	// plane the pre-replay start-up save. It is the first flush hook: after
+	// the tunnel drain, so the save it makes once the saver is done also
+	// carries the hits recorded while traffic drained.
+	shutdownOrderHitCounterFlush = 107
+
 	shutdownOrderSyslogClose      = 110
 	shutdownOrderCommunityDBClose = 120
 	shutdownOrderLogStoreClose    = 125
@@ -533,6 +543,9 @@ func registerLateShutdownHooks(reg *shutdownRegistry, s *startupState, proxySrv 
 	// finish. 15s drain budget is independent of the parent ctx, matching
 	// the original behaviour exactly.
 	reg.Register("tunnel-drain", shutdownOrderTunnelDrain, drainActiveTunnels)
+	reg.Register("hit-counter-flush", shutdownOrderHitCounterFlush, func(ctx context.Context) error {
+		return flushHitCountersOnShutdown(ctx, s.hitCounterSaverDone, s.hitCountersPath)
+	})
 	reg.Register("syslog-close", shutdownOrderSyslogClose, func(context.Context) error {
 		if sw := syslogHandle(); sw != nil {
 			_ = sw.Close() // best-effort flush

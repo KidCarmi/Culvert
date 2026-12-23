@@ -446,6 +446,16 @@ func readTarballLimited(path, backupPassphrase string, lim tarballLimits) (files
 		if strings.Contains(hdr.Name, "..") {
 			return nil, nil, fmt.Errorf("restore: tarball entry has path traversal: %q", hdr.Name)
 		}
+		// Canonical-name guard: every restore decision keys on the exact
+		// tar path (validateTier1Artifacts, fromTarball, the analyzeCommit
+		// guards), while stageArtifacts writes through filepath.Join, which
+		// cleans it. An alias such as "data/./ui_users.json" or
+		// "data//ca.bundle" would skip every validator and guard yet still
+		// be staged over the canonical file. runBackup emits only clean
+		// names, so a non-canonical one is a hand-crafted archive.
+		if filepath.ToSlash(filepath.Clean(filepath.FromSlash(hdr.Name))) != hdr.Name {
+			return nil, nil, fmt.Errorf("restore: tarball entry has non-canonical path: %q", hdr.Name)
+		}
 		// Duplicate-entry guard: tar format allows multiple headers with
 		// the same name; a map-based reader would silently overwrite the
 		// earlier entry. Fail closed instead.
@@ -685,6 +695,13 @@ func validateCABundle(data []byte, passphrase string) error {
 	}
 	cm := ca.New()
 	if err := cm.ImportBundle(plaintext); err != nil {
+		return fmt.Errorf("import: %w", err)
+	}
+	// ImportBundle does not compare the key with the certificate. Committing a
+	// pair that does not match would replace this node's CA with one that
+	// cannot sign a leaf. Only this cause is refused: the validity window is
+	// read against the restoring host's clock and is not restore's to judge.
+	if err := cm.Usable(); errors.Is(err, ca.ErrCAKeyMismatch) {
 		return fmt.Errorf("import: %w", err)
 	}
 	return nil

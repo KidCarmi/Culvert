@@ -83,8 +83,9 @@ services:
       # ── HA Standby (set these on Server B only) ────────────────
       # Get these values from the GUI "Enable HA" deploy command.
       - HA_JOIN=${HA_JOIN:-}         # e.g. server-a.internal:50051
-      - HA_TOKEN=${HA_TOKEN:-}       # e.g. a3f8c1d2... (startup script's guard reads this)
-      # The same value, under the name culvert itself reads (haTokenEnv). It is
+      # The join token: set HA_TOKEN on the host (e.g. a3f8c1d2...); it reaches
+      # the container only as CULVERT_HA_TOKEN, the name culvert itself reads
+      # (haTokenEnv) and the one the startup script's guard checks. It is
       # passed by ENVIRONMENT and never as a flag: see the standby arm below.
       - CULVERT_HA_TOKEN=${HA_TOKEN:-}
       # ── Enterprise TLS (optional) ─────────────────────────────
@@ -139,6 +140,7 @@ services:
           -threat-feed-db /data/threatfeeds.json
           -cat-feed-db /data/catfeeddb
           -ui-users-file /data/ui_users.json
+          -revocations-file /data/revocations.json
           -fileprofiles-file /data/fileprofiles.json
           -idp-profiles-file /data/idp_profiles.json
           -cluster-db /data/cluster.json"
@@ -150,23 +152,24 @@ services:
           ARGS="$$ARGS -cp-grpc-ca $$CP_CA"
         fi
         if [ -n "$$HA_JOIN" ]; then
-          # A well-formed but EMPTY --ha-token is not just cosmetically
-          # wrong: clusterStartupConfig.haJoinMode() (cluster_startup_config.go)
-          # requires BOTH --ha-join and --ha-token to be non-empty to treat
-          # this boot as a standby join. This same ARGS string also sets
-          # -cp-grpc-addr :50051, so an empty --ha-token=  makes loadCluster
+          # An EMPTY join token is not just cosmetically wrong:
+          # clusterStartupConfig.haJoinMode() (cluster_startup_config.go)
+          # requires BOTH the join address and the token (-ha-token or
+          # CULVERT_HA_TOKEN) to be non-empty to treat this boot as a standby
+          # join. This same ARGS string also sets -cp-grpc-addr :50051, so an
+          # empty token makes loadCluster
           # fall through to cpMode() instead — the container comes up
           # HEALTHY as an independent, ACTIVE Control Plane that never joins
           # or replicates from Server A (a silent split-brain, worse than
           # the crash it replaces). Refuse to start rather than let that
           # happen silently (Codex review, PR #1337).
-          if [ -z "$$HA_TOKEN" ]; then
-            echo "ERROR: HA_JOIN is set but HA_TOKEN is empty — refusing to start (would silently come up as an independent Control Plane instead of joining as a standby). Set HA_TOKEN from Server A's 'Enable HA' deploy command." >&2
+          if [ -z "$$CULVERT_HA_TOKEN" ]; then
+            echo "ERROR: HA_JOIN is set but CULVERT_HA_TOKEN (set from HA_TOKEN) is empty — refusing to start (would silently come up as an independent Control Plane instead of joining as a standby). Set HA_TOKEN from Server A's 'Enable HA' deploy command." >&2
             exit 1
           fi
           # The token is NOT put on the command line. It reaches culvert
           # through CULVERT_HA_TOKEN (haTokenEnv in main.go), which this
-          # service exports below, for the reason the CA and log passphrases
+          # service exports in its environment block above, for the reason the CA and log passphrases
           # do the same: argv is world-readable inside the PID namespace via
           # /proc/<pid>/cmdline, while /proc/<pid>/environ is restricted to
           # the process owner, and this token is the key-wrapping passphrase

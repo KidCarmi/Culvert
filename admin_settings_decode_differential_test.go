@@ -17,8 +17,9 @@ import (
 // The differential proof that moving AdminSettings into internal/adminsettings
 // changed nothing LoadAdminSettings decodes. preMoveDecode is a frozen copy
 // of the decode as it stood on main before the move: the struct's field list
-// copied verbatim from admin_settings.go at 5e74b78bd (the golden-fixture
-// commit, whose test passed on the unmoved code), with the three moved
+// copied verbatim from admin_settings.go at 6f9f7dcd2 (the last main
+// before the move, where a decode of the golden fixture into the unmoved type
+// re-marshals to the same bytes), with the three moved
 // builtin-only types frozen beside it. The types are declared inside the
 // function under their original names, so encoding/json reports them as
 // main.AdminSettings, main.trafficRotationReceipt and so on, exactly as main
@@ -54,6 +55,9 @@ func preMoveDecode(data []byte) ([]byte, error) {
 		RateLimitExemptions                   []string                 `json:"rate_limit_exemptions,omitempty"`
 		ConnLimitMaxPerIP                     int                      `json:"conn_limit_max_per_ip"`
 		ConnLimitEnabled                      bool                     `json:"conn_limit_enabled"`
+		RateLimitSaved                        bool                     `json:"rate_limit_saved"`
+		IPFilterSaved                         bool                     `json:"ip_filter_saved"`
+		ConnLimitSaved                        bool                     `json:"conn_limit_saved"`
 		RewriteRules                          []RewriteRule            `json:"rewrite_rules"`
 		RewriteRulesSaved                     bool                     `json:"rewrite_rules_saved"`
 		RewriteSeedIdentities                 []RewriteRule            `json:"rewrite_seed_identities,omitempty"`
@@ -64,6 +68,8 @@ func preMoveDecode(data []byte) ([]byte, error) {
 		OTLPHeaders                           map[string]string        `json:"otlp_headers,omitempty"`
 		MetricsToken                          string                   `json:"metrics_token,omitempty"`
 		LogLevel                              string                   `json:"log_level,omitempty"`
+		OTLPSaved                             bool                     `json:"otlp_saved"`
+		MetricsTokenSaved                     bool                     `json:"metrics_token_saved"`
 		TrafficPseudonymKey                   []byte                   `json:"traffic_pseudonym_key,omitempty"`
 		TrafficPseudonymKeyID                 string                   `json:"traffic_pseudonym_key_id,omitempty"`
 		TrafficKeyRotationSeq                 int64                    `json:"traffic_key_rotation_seq,omitempty"`
@@ -82,6 +88,9 @@ func preMoveDecode(data []byte) ([]byte, error) {
 		TrustForwardedHeaders                 bool                     `json:"trust_forwarded_headers"`
 		TrustedProxyCIDRs                     []string                 `json:"trusted_proxy_cidrs,omitempty"`
 		TrustedProxyCIDRsSaved                bool                     `json:"trusted_proxy_cidrs_saved"`
+		NetworkSettingsSaved                  bool                     `json:"network_settings_saved"`
+		UISANsSaved                           bool                     `json:"ui_sans_saved"`
+		UIAllowIPsSaved                       bool                     `json:"ui_allow_ips_saved"`
 		BlocklistFeedsSaved                   bool                     `json:"blocklist_feeds_saved"`
 		BlocklistFeeds                        []BlocklistFeedSetting   `json:"blocklist_feeds,omitempty"`
 		BlocklistFeedURL                      string                   `json:"blocklist_feed_url,omitempty"`

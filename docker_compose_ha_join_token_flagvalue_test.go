@@ -117,9 +117,14 @@ func runHAProxyCommandScript(t *testing.T, env ...string) (argv []string, stderr
 // active Control Plane (see the package doc comment above). The script must
 // exit non-zero, print an explanatory message naming HA_TOKEN on stderr,
 // and never reach the point of building/execing an argv at all.
+//
+// The environment is the CONTAINER's: the compose exports the operator's
+// host-side HA_TOKEN only as CULVERT_HA_TOKEN, so that is what the guard must
+// test. A stray non-empty HA_TOKEN is set here on purpose: it does not reach
+// culvert, so it must not satisfy the guard either.
 func TestDockerComposeHA_JoinWithoutTokenFailsFast(t *testing.T) {
 	argv, stderr, runErr := runHAProxyCommandScript(t,
-		"HA_JOIN=server-a.internal:50051", "HA_TOKEN=",
+		"HA_JOIN=server-a.internal:50051", "HA_TOKEN=a3f8c1d2", "CULVERT_HA_TOKEN=",
 		"CP_CERT=", "CP_KEY=", "CP_CA=")
 
 	if runErr == nil {
@@ -137,13 +142,14 @@ func TestDockerComposeHA_JoinWithoutTokenFailsFast(t *testing.T) {
 }
 
 // TestDockerComposeHA_JoinWithTokenYieldsValidArgv is the control for the
-// fail-fast test above: with BOTH HA_JOIN and a real HA_TOKEN set (the
-// documented, correct step-4 usage), the script must still run to
-// completion and produce a well-formed argv containing the join flags —
-// the fail-fast guard must not false-positive on the working case.
+// fail-fast test above: with BOTH HA_JOIN and a real token set (the
+// documented, correct step-4 usage, which the compose delivers to the
+// container as CULVERT_HA_TOKEN), the script must still run to completion
+// and produce a well-formed argv containing the join flags — the fail-fast
+// guard must not false-positive on the working case.
 func TestDockerComposeHA_JoinWithTokenYieldsValidArgv(t *testing.T) {
 	argv, stderr, runErr := runHAProxyCommandScript(t,
-		"HA_JOIN=server-a.internal:50051", "HA_TOKEN=a3f8c1d2",
+		"HA_JOIN=server-a.internal:50051", "HA_TOKEN=", "CULVERT_HA_TOKEN=a3f8c1d2",
 		"CP_CERT=", "CP_KEY=", "CP_CA=")
 
 	if runErr != nil {

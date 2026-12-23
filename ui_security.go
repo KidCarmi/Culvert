@@ -17,6 +17,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/fileblock"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/geoip"
+	"github.com/KidCarmi/Culvert/internal/scanner"
 	"github.com/KidCarmi/Culvert/internal/secscan"
 )
 
@@ -233,6 +234,24 @@ func apiAlertsDeliveryHist(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// apiSecurityRoute serves /api/security. On a managed data plane the POST is
+// refused (409) before apiSecurity runs: every field it writes (ip_filter_mode,
+// ip_list, rate_limit_rpm, rate_limit_exempt) is carried by the control-plane
+// snapshot, so a local edit would only diverge from the fleet until the next
+// publish. The admin role is checked first, as apiSecurity does, so a lower
+// role still gets 403. The guard sits here rather than in apiSecurity, which
+// is already above the configured cognitive-complexity limit.
+func apiSecurityRoute(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && isManagedDataPlane() {
+		if !requireRole(w, r, RoleAdmin) {
+			return
+		}
+		refuseManagedDataPlaneWrite(w, "the IP filter and rate-limit configuration")
+		return
+	}
+	apiSecurity(w, r)
+}
+
 func apiSecurity(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -251,88 +270,168 @@ func apiSecurity(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
-		var body struct {
-			IPFilterMode string `json:"ipFilterMode"` // "allow"|"block"|""
-			IPAdd        string `json:"ipAdd"`
-			IPRemove     string `json:"ipRemove"`
-			// A POINTER so an OMITTED field is distinguishable from an explicit
-			// 0 (SEC-SECPARTIAL-1). As a plain int it decoded to 0 when absent
-			// and `>= 0` was tautologically true, so every partial update
-			// DISABLED the rate limiter — see the guard below.
-			RateLimitRPM       *int     `json:"rateLimitRPM"`       // nil = unchanged, 0 = disable
-			IPList             []string `json:"ipList"`             // full replace
-			RateLimitExemptAdd string   `json:"rateLimitExemptAdd"` // IP or CIDR to exempt
-			RateLimitExemptDel string   `json:"rateLimitExemptDel"` // IP or CIDR to un-exempt
-		}
-		if err := decodeJSON(r, &body); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		// Refused BEFORE any field is applied, so a rejected request leaves the
-		// whole security configuration untouched. The pre-fix `>= 0` guard
-		// silently IGNORED a negative value instead of refusing it.
-		if body.RateLimitRPM != nil && *body.RateLimitRPM < 0 {
-			http.Error(w, "rateLimitRPM must be >= 0 (0 disables the rate limiter)", http.StatusBadRequest)
-			return
-		}
-		if body.IPFilterMode != "" {
-			if body.IPFilterMode != "allow" && body.IPFilterMode != "block" {
-				http.Error(w, `ipFilterMode must be "allow" or "block"`, http.StatusBadRequest)
-				return
-			}
-			ipf.SetMode(body.IPFilterMode)
-		}
-		if body.IPAdd != "" {
-			if err := ipf.Add(body.IPAdd); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-		}
-		if body.IPRemove != "" {
-			ipf.Remove(body.IPRemove)
-		}
-		// SEC-SECPARTIAL-1: only reconfigure when the caller actually SENT a
-		// limit. The pre-fix condition was `body.RateLimitRPM >= 0` on a plain
-		// int, which is true for every absent field — so this endpoint, whose
-		// own published contract declares it a "Partial update — supply only
-		// the fields to change" (api/openapi: SecurityUpdate, rateLimitRPM
-		// optional), set the limiter to 0 = DISABLED on any body that omitted
-		// it. Three of the shipped admin UI's own buttons send exactly such
-		// bodies ({ipAdd}, {ipRemove}, {ipFilterMode}), and adminSettingsSave +
-		// saveConfigVersion below then made the disablement durable. An
-		// explicit 0 still disables, which is what the panel's "disable" button
-		// sends.
-		if body.RateLimitRPM != nil {
-			rl.Configure(*body.RateLimitRPM, time.Minute)
-		}
-		if body.RateLimitExemptAdd != "" {
-			if err := rl.AddExemption(body.RateLimitExemptAdd); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-		}
-		if body.RateLimitExemptDel != "" {
-			rl.RemoveExemption(body.RateLimitExemptDel)
-		}
-		finishSecurityUpdate(w, r)
+		apiSecurityUpdate(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
+// securityUpdate is the POST /api/security body: a partial update, every
+// field optional (api/openapi: SecurityUpdate).
+type securityUpdate struct {
+	// A POINTER so "Off" is expressible (ADR-0066 RC4): nil (omitted or null)
+	// leaves the mode unchanged, "" disables the filter (IPFilter.SetMode's
+	// disabled mode, what GET reports for it and what the legacy "Off" radio
+	// posts). As a plain string an explicit "" was indistinguishable from an
+	// omitted field, so "Off" returned 200, audited and versioned, and changed
+	// nothing.
+	IPFilterMode *string `json:"ipFilterMode"` // nil|""|"allow"|"block"
+	IPAdd        string  `json:"ipAdd"`
+	IPRemove     string  `json:"ipRemove"`
+	// A POINTER so an OMITTED field is distinguishable from an explicit 0
+	// (SEC-SECPARTIAL-1). As a plain int it decoded to 0 when absent and
+	// `>= 0` was tautologically true, so every partial update DISABLED the
+	// rate limiter: three of the shipped admin UI's own buttons send exactly
+	// such bodies ({ipAdd}, {ipRemove}, {ipFilterMode}), and the save and
+	// version that followed made the disablement durable. An explicit 0 still
+	// disables, which is what the panel's "disable" button sends.
+	RateLimitRPM *int `json:"rateLimitRPM"` // nil = unchanged, 0 = disable
+	// IPList is the published full replacement of the entry set. nil (omitted
+	// or JSON null) leaves the list unchanged; [] clears it, exactly as a
+	// restore or rollback of an empty ip_list does. It was decoded and never
+	// read, so a client shrinking an allowlist got 200 with the revoked
+	// addresses still admitted (security review 2026-10-17 R3).
+	IPList             []string `json:"ipList"`
+	RateLimitExemptAdd string   `json:"rateLimitExemptAdd"` // IP or CIDR to exempt
+	RateLimitExemptDel string   `json:"rateLimitExemptDel"` // IP or CIDR to un-exempt
+}
+
+// apiSecurityUpdate validates the WHOLE body before applying any field, so a
+// refused request leaves the security configuration untouched. It used to
+// apply ipFilterMode before validating ipAdd and rateLimitRPM before
+// validating rateLimitExemptAdd; the 400 then skipped finishSecurityUpdate,
+// leaving those changes live but unaudited, unpersisted (reverted on restart)
+// and unversioned.
+func apiSecurityUpdate(w http.ResponseWriter, r *http.Request) {
+	var body securityUpdate
+	if err := decodeJSON(r, &body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if msg := body.invalid(); msg != "" {
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
+	body.apply()
+	// ADR-0066 RC3: only the settings this body submitted become
+	// saved-authoritative (an exemption-only edit claims neither).
+	claimAdminSettings(body.claims())
+	finishSecurityUpdate(w, r, body.IPList != nil)
+}
+
+// invalid returns why the body must be refused, or "" when every field can be
+// applied.
+func (b *securityUpdate) invalid() string {
+	// The pre-fix `>= 0` guard silently IGNORED a negative value.
+	if b.RateLimitRPM != nil && *b.RateLimitRPM < 0 {
+		return "rateLimitRPM must be >= 0 (0 disables the rate limiter)"
+	}
+	// The same set the YAML/flag path accepts (config.go).
+	if b.IPFilterMode != nil && !validIPFilterMode(*b.IPFilterMode) {
+		return `ipFilterMode must be "allow", "block" or "" (off)`
+	}
+	return b.invalidEntry()
+}
+
+// invalidEntry checks every address the body would store, with the parse rule
+// the admission mutators themselves use.
+func (b *securityUpdate) invalidEntry() string {
+	if b.IPList != nil && (b.IPAdd != "" || b.IPRemove != "") {
+		return "ipList (full replace) cannot be combined with ipAdd or ipRemove"
+	}
+	for i, e := range b.IPList {
+		if err := validateIPEntry(e); err != nil {
+			return fmt.Sprintf("ipList[%d]: %v", i, err)
+		}
+	}
+	for _, e := range []string{b.IPAdd, b.RateLimitExemptAdd} {
+		if e == "" {
+			continue
+		}
+		if err := validateIPEntry(e); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
+// apply installs a body invalid() accepted. A replacement is one owner call
+// (one lock, one publish), so a reader never sees an intermediate list; with
+// a mode in the same body it is Replace, otherwise ReplaceEntries keeps the
+// live mode without a read-then-write race against a concurrent SetMode.
+func (b *securityUpdate) apply() {
+	switch {
+	case b.IPList != nil && b.IPFilterMode != nil:
+		logRejectedIPEntries("ipList", ipf.Replace(*b.IPFilterMode, b.IPList))
+	case b.IPList != nil:
+		logRejectedIPEntries("ipList", ipf.ReplaceEntries(b.IPList))
+	default:
+		if b.IPFilterMode != nil {
+			ipf.SetMode(*b.IPFilterMode)
+		}
+		if b.IPAdd != "" {
+			logRejectedIPEntry("ipAdd", b.IPAdd, ipf.Add(b.IPAdd))
+		}
+		if b.IPRemove != "" {
+			ipf.Remove(b.IPRemove)
+		}
+	}
+	if b.RateLimitRPM != nil {
+		rl.Configure(*b.RateLimitRPM, time.Minute)
+	}
+	if b.RateLimitExemptAdd != "" {
+		logRejectedIPEntry("rateLimitExemptAdd", b.RateLimitExemptAdd, rl.AddExemption(b.RateLimitExemptAdd))
+	}
+	if b.RateLimitExemptDel != "" {
+		rl.RemoveExemption(b.RateLimitExemptDel)
+	}
+}
+
+// logRejectedIPEntry reports a mutator refusing an entry invalid() accepted.
+// Unreachable while both use the one admission parse rule; logged rather than
+// refused, because earlier fields are already applied and must still be
+// persisted, audited and versioned by finishSecurityUpdate.
+func logRejectedIPEntry(field, entry string, err error) {
+	if err != nil {
+		logger.Printf("UI: security update: %s entry %q rejected after validation: %q",
+			field, sanitizeLog(entry), sanitizeLog(err.Error()))
+	}
+}
+
+func logRejectedIPEntries(field string, bad []InvalidIPEntry) {
+	for i := range bad {
+		logRejectedIPEntry(field, bad[i].Entry, bad[i].Err)
+	}
+}
+
 // finishSecurityUpdate persists, audits and versions a security update
 // apiSecurity has already applied. A failed admin_settings.json write takes
 // the 2E-A response: the change stays live, 500, no normal audit, no version.
-func finishSecurityUpdate(w http.ResponseWriter, r *http.Request) {
+// listReplaced adds the replacement and the new entry count to the audit
+// detail (addresses are not secrets, but the count is what a reviewer needs).
+func finishSecurityUpdate(w http.ResponseWriter, r *http.Request, listReplaced bool) {
 	logMode := strings.ReplaceAll(strings.ReplaceAll(ipf.Mode(), "\n", "_"), "\r", "_")
 	logRPM := strings.ReplaceAll(fmt.Sprintf("%d", rl.Limit()), "\n", "_")
-	logger.Printf("UI: security config updated (ipMode=%q rateRPM=%s)", logMode, logRPM)
+	logger.Printf("UI: security config updated (ipMode=%q rateRPM=%s ipListReplaced=%t)", logMode, logRPM, listReplaced)
 	if !saveAdminSettingsForDoor(w, r, "security.update", "ip_filter+rate_limit", "security configuration") {
 		return
 	}
-	auditEvent(r, "security.update", "ip_filter+rate_limit",
-		fmt.Sprintf("mode=%s rpm=%d", ipf.Mode(), rl.Limit()))
+	detail := fmt.Sprintf("mode=%s rpm=%d", ipf.Mode(), rl.Limit())
+	if listReplaced {
+		detail += fmt.Sprintf(" ipList=replaced entries=%d", len(ipf.List()))
+	}
+	auditEvent(r, "security.update", "ip_filter+rate_limit", detail)
 	saveConfigVersion(sessionAdmin(r), "security.update")
 	pubErr := publishClusterSettingChange("security.update")
 	writeClusterSettingResult(w, map[string]any{"ok": true}, pubErr)
@@ -611,16 +710,31 @@ func apiContentScan(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// fileBlockManagedSubject / fileProfilesManagedSubject name the CP-owned
+// state of the file-block doors in the managed-DP refusal: ConfigSnapshot
+// carries file_block_extensions and file_profiles and the DP apply replaces
+// both (applySnapshotExtendedState, applySnapshotTrafficExceptBlocklist).
+const (
+	fileBlockManagedSubject    = "the file-block extension list"
+	fileProfilesManagedSubject = "the file-extension profile set"
+)
+
 // GET/POST/DELETE /api/fileblock — manage the file-extension block profile
 func apiFileblock(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if !requireRole(w, r, RoleViewer) {
+			return
+		}
 		exts := fileBlocker.List()
 		sort.Strings(exts)
 		jsonOK(w, map[string]any{"extensions": exts, "count": len(exts)})
 
 	case http.MethodPost:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, fileBlockManagedSubject) {
 			return
 		}
 		var body struct {
@@ -657,25 +771,35 @@ func apiFileblock(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
-		ext := strings.TrimSpace(r.URL.Query().Get("ext"))
-		if ext == "" {
-			http.Error(w, "missing ext param", http.StatusBadRequest)
-			return
-		}
-		perr := fileBlocker.RemoveErr(ext)
-		logger.Printf("UI: file block extension removed %q", sanitizeLog(ext))
-		if perr != nil {
-			respondUnpersisted(w, r, "fileblock.remove", ext, "file block extension removal", perr)
-			return
-		}
-		auditEvent(r, "fileblock.remove", ext, "")
-		saveConfigVersion(sessionAdmin(r), "fileblock.remove")
-		pubErr := publishClusterSettingChange("fileblock.remove")
-		writeClusterSettingNoContent(w, map[string]any{"removed": ext}, pubErr)
+		apiFileblockRemove(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// apiFileblockRemove is the DELETE branch of apiFileblock (the caller has
+// already enforced the operator role): the managed-DP refusal, then the
+// removal, persisted, audited, versioned and published.
+func apiFileblockRemove(w http.ResponseWriter, r *http.Request) {
+	if refuseManagedDataPlaneWrite(w, fileBlockManagedSubject) {
+		return
+	}
+	ext := strings.TrimSpace(r.URL.Query().Get("ext"))
+	if ext == "" {
+		http.Error(w, "missing ext param", http.StatusBadRequest)
+		return
+	}
+	perr := fileBlocker.RemoveErr(ext)
+	logger.Printf("UI: file block extension removed %q", sanitizeLog(ext))
+	if perr != nil {
+		respondUnpersisted(w, r, "fileblock.remove", ext, "file block extension removal", perr)
+		return
+	}
+	auditEvent(r, "fileblock.remove", ext, "")
+	saveConfigVersion(sessionAdmin(r), "fileblock.remove")
+	pubErr := publishClusterSettingChange("fileblock.remove")
+	writeClusterSettingNoContent(w, map[string]any{"removed": ext}, pubErr)
 }
 
 // ── File Extension Profiles API ───────────────────────────────────────────────
@@ -742,6 +866,9 @@ func apiFileblockProfiles(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
+		if refuseManagedDataPlaneWrite(w, fileProfilesManagedSubject) {
+			return
+		}
 		var body struct {
 			Name       string   `json:"name"`
 			Extensions []string `json:"extensions"`
@@ -763,10 +890,16 @@ func apiFileblockProfiles(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleOperator) {
 			return
 		}
+		if refuseManagedDataPlaneWrite(w, fileProfilesManagedSubject) {
+			return
+		}
 		apiFileblockProfileUpdate(w, r)
 
 	case http.MethodDelete:
 		if !requireRole(w, r, RoleOperator) {
+			return
+		}
+		if refuseManagedDataPlaneWrite(w, fileProfilesManagedSubject) {
 			return
 		}
 		apiFileblockProfileDelete(w, r)
@@ -1060,49 +1193,111 @@ func apiSecYARAReload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// apiSecYARARules handles list + CRUD for YARA rule files:
-//
-//	GET    /api/security-scan/yara/rules           — list rule files + contained rule names
-//	GET    /api/security-scan/yara/rules/{name}    — read one rule file source (name = file stem)
-//	POST   /api/security-scan/yara/rules           — create rule file (JSON body)
-//	PUT    /api/security-scan/yara/rules/{name}    — update rule file (JSON body)
-//	DELETE /api/security-scan/yara/rules/{name}    — remove rule file
-//
-// yaraSettingsMap returns the current YARA engine runtime config as a map
-// suitable for JSON serialisation.
-// yaraSettingsMap renders the live values. ONLY safe where the caller already
-// holds adminSettingsMu (the settings PUT precondition) — response and audit
-// sites use a coherent yaraSettingsTarget snapshot via yaraSettingsMapOf
-// instead (2E-A-2 §1: the six values are installed together under
-// adminSettingsMu, so a lock-free multi-read can observe a torn mix).
-func yaraSettingsMap() map[string]any {
-	return map[string]any{
-		"enabled":        yaraGetEnabled(),
-		"timeout_secs":   yaraGetTimeoutSecs(),
-		"max_inflight":   yaraGetMaxInflight(),
-		"on_timeout":     yaraGetOnTimeout(),
-		"on_saturation":  yaraGetOnSaturation(),
-		"alert_degraded": yaraGetAlertDegraded(),
+// Accepted ranges for the YARA engine settings. ONE definition shared by the
+// admin PUT (validateYARASettings) and the restart/restore load path
+// (applyAdminYARA), so a persisted value the API would refuse is refused on
+// load too.
+const (
+	yaraTimeoutSecsMin = 1
+	yaraTimeoutSecsMax = 60
+	yaraMaxInflightMin = 1
+	yaraMaxInflightMax = 500
+)
+
+// validateYARATimeoutSecs checks the per-regex match timeout bound.
+func validateYARATimeoutSecs(n int64) error {
+	if n < yaraTimeoutSecsMin || n > yaraTimeoutSecsMax {
+		return fmt.Errorf("timeout_secs must be between %d and %d", yaraTimeoutSecsMin, yaraTimeoutSecsMax)
 	}
+	return nil
+}
+
+// validateYARAMaxInflight checks the in-flight regex-goroutine cap bound.
+func validateYARAMaxInflight(n int64) error {
+	if n < yaraMaxInflightMin || n > yaraMaxInflightMax {
+		return fmt.Errorf("max_inflight must be between %d and %d", yaraMaxInflightMin, yaraMaxInflightMax)
+	}
+	return nil
+}
+
+// validateYARAPosture checks that v is one of the two posture constants; the
+// engine treats any other string as fail_closed while GET would echo it.
+func validateYARAPosture(field, v string) error {
+	if v != yaraFailClosed && v != yaraFailOpenWithAlert {
+		return fmt.Errorf("%s must be %q or %q", field, yaraFailClosed, yaraFailOpenWithAlert)
+	}
+	return nil
 }
 
 // validateYARASettings returns an error if any setting value is out of range.
 func validateYARASettings(timeoutSecs, maxInflight int64, onTimeout, onSaturation string) error {
-	if timeoutSecs < 1 || timeoutSecs > 60 {
-		return fmt.Errorf("timeout_secs must be between 1 and 60")
+	if err := validateYARATimeoutSecs(timeoutSecs); err != nil {
+		return err
 	}
-	if maxInflight < 1 || maxInflight > 500 {
-		return fmt.Errorf("max_inflight must be between 1 and 500")
+	if err := validateYARAMaxInflight(maxInflight); err != nil {
+		return err
 	}
-	valid := map[string]bool{yaraFailClosed: true, yaraFailOpenWithAlert: true}
-	if !valid[onTimeout] {
-		return fmt.Errorf("on_timeout must be %q or %q", yaraFailClosed, yaraFailOpenWithAlert)
+	if err := validateYARAPosture("on_timeout", onTimeout); err != nil {
+		return err
 	}
-	if !valid[onSaturation] {
-		return fmt.Errorf("on_saturation must be %q or %q", yaraFailClosed, yaraFailOpenWithAlert)
-	}
-	return nil
+	return validateYARAPosture("on_saturation", onSaturation)
 }
+
+// yaraSettingsPatch is the PUT body. Every setting is a pointer because the
+// published SetYARASettings schema requires none of them: an OMITTED field
+// keeps its current value (a body that only tunes the timeout must not turn
+// the engine off by decoding the absent booleans as false). An explicit JSON
+// null is indistinguishable from omission and is treated the same way.
+type yaraSettingsPatch struct {
+	Enabled       *bool   `json:"enabled"`
+	TimeoutSecs   *int64  `json:"timeout_secs"`
+	MaxInflight   *int64  `json:"max_inflight"`
+	OnTimeout     *string `json:"on_timeout"`
+	OnSaturation  *string `json:"on_saturation"`
+	AlertDegraded *bool   `json:"alert_degraded"`
+	IfRevision    string  `json:"ifRevision"`
+}
+
+// mergeOnto returns cur with every supplied field replaced.
+func (p *yaraSettingsPatch) mergeOnto(cur yaraSettingsTarget) yaraSettingsTarget {
+	if p.Enabled != nil {
+		cur.Enabled = *p.Enabled
+	}
+	if p.TimeoutSecs != nil {
+		cur.TimeoutSecs = *p.TimeoutSecs
+	}
+	if p.MaxInflight != nil {
+		cur.MaxInflight = *p.MaxInflight
+	}
+	if p.OnTimeout != nil {
+		cur.OnTimeout = *p.OnTimeout
+	}
+	if p.OnSaturation != nil {
+		cur.OnSaturation = *p.OnSaturation
+	}
+	if p.AlertDegraded != nil {
+		cur.AlertDegraded = *p.AlertDegraded
+	}
+	return cur
+}
+
+// validateSupplied validates only the fields the request carries, before the
+// writer lock is taken (so a malformed body is a 400 ahead of any 409 fence
+// answer, as before). Merging onto an in-range baseline lets the one shared
+// validator judge exactly the supplied fields.
+func (p *yaraSettingsPatch) validateSupplied() error {
+	probe := p.mergeOnto(yaraSettingsTarget{
+		TimeoutSecs: yaraTimeoutSecsMin, MaxInflight: yaraMaxInflightMin,
+		OnTimeout: yaraFailClosed, OnSaturation: yaraFailClosed,
+	})
+	return validateYARASettings(probe.TimeoutSecs, probe.MaxInflight, probe.OnTimeout, probe.OnSaturation)
+}
+
+// errYARASettingsInvalid carries a validation failure of the MERGED target
+// out of the save precondition so the handler can answer 400.
+type errYARASettingsInvalid struct{ err error }
+
+func (e errYARASettingsInvalid) Error() string { return e.err.Error() }
 
 // yaraSettingsTarget is the TARGET engine posture a persist-before-apply
 // settings PUT hands to saveAdminSettingsWithOverrides (2E-A).
@@ -1142,78 +1337,97 @@ func apiSecYARASettings(w http.ResponseWriter, r *http.Request) {
 		if !requireRole(w, r, RoleAdmin) {
 			return
 		}
-		var body struct {
-			Enabled       bool   `json:"enabled"`
-			TimeoutSecs   int64  `json:"timeout_secs"`
-			MaxInflight   int64  `json:"max_inflight"`
-			OnTimeout     string `json:"on_timeout"`
-			OnSaturation  string `json:"on_saturation"`
-			AlertDegraded bool   `json:"alert_degraded"`
-			IfRevision    string `json:"ifRevision"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
-		if err := validateYARASettings(body.TimeoutSecs, body.MaxInflight, body.OnTimeout, body.OnSaturation); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		target := yaraSettingsTarget{
-			Enabled: body.Enabled, TimeoutSecs: body.TimeoutSecs, MaxInflight: body.MaxInflight,
-			OnTimeout: body.OnTimeout, OnSaturation: body.OnSaturation, AlertDegraded: body.AlertDegraded,
-		}
-		var prev map[string]any
-		err := saveAdminSettingsWithOverrides(adminSaveOverrides{
-			yaraSettings: &target,
-			precondition: func() error {
-				if body.IfRevision != "" {
-					if cur := yaraSettingsRevision(); cur != body.IfRevision {
-						return errContentSecRevisionConflict{current: cur, asserted: body.IfRevision}
-					}
-				}
-				prev = yaraSettingsMap()
-				return nil
-			},
-			applyOnSuccess: func() {
-				yaraSetEnabled(target.Enabled)
-				yaraSetTimeoutSecs(target.TimeoutSecs)
-				yaraSetMaxInflight(target.MaxInflight)
-				yaraSetOnTimeout(target.OnTimeout)
-				yaraSetOnSaturation(target.OnSaturation)
-				yaraSetAlertDegraded(target.AlertDegraded)
-			},
-		})
-		var conflict errContentSecRevisionConflict
-		if errors.As(err, &conflict) {
-			writeContentSecRevisionConflict(w, "YARA engine settings", conflict.current, conflict.asserted)
-			return
-		}
-		if err != nil {
-			logger.Printf("YARA: settings persist error: %v", err)
-			http.Error(w, "YARA settings could not be persisted; the live engine posture is unchanged", http.StatusInternalServerError)
-			return
-		}
-		auditEventDiff(r, "security.yara_settings", "yara_engine", "", prev, yaraSettingsMapOf(target))
-		// Intentionally NOT calling saveConfigVersion: YARA engine
-		// settings are out of the rollback surface by design (D-sec,
-		// CONFIG-VERSIONING-TRIAGE.md §4.2). Rolling back could
-		// un-harden yara_on_timeout / yara_on_saturation / yara_enabled
-		// — silently relaxing a scanner posture the operator chose to
-		// tighten.
-		//
-		// The response is the posture THIS PUT installed (coherent by
-		// construction — never a re-read that could interleave with a
-		// concurrent writer, 2E-A-2 §1).
-		m := yaraSettingsMapOf(target)
-		m["revision"] = yaraSettingsRevisionOf(target)
-		jsonOK(w, m)
+		putYARASettings(w, r)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
+// putYARASettings is the admin PUT half of apiSecYARASettings (split out so
+// the dispatcher stays small). The caller has already enforced RoleAdmin.
+//
+// Omitted fields keep their current value: the merge runs INSIDE the writer
+// critical section (adminSettingsMu, via the save precondition) against the
+// live posture, and the MERGED target is validated before anything is
+// persisted or applied.
+func putYARASettings(w http.ResponseWriter, r *http.Request) {
+	var body yaraSettingsPatch
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if err := body.validateSupplied(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var target yaraSettingsTarget
+	var prev map[string]any
+	err := saveAdminSettingsWithOverrides(adminSaveOverrides{
+		yaraSettings: &target,
+		precondition: func() error {
+			if body.IfRevision != "" {
+				if cur := yaraSettingsRevision(); cur != body.IfRevision {
+					return errContentSecRevisionConflict{current: cur, asserted: body.IfRevision}
+				}
+			}
+			cur := yaraSettingsLive()
+			target = body.mergeOnto(cur)
+			if err := validateYARASettings(target.TimeoutSecs, target.MaxInflight, target.OnTimeout, target.OnSaturation); err != nil {
+				return errYARASettingsInvalid{err: err}
+			}
+			prev = yaraSettingsMapOf(cur)
+			return nil
+		},
+		applyOnSuccess: func() {
+			yaraSetEnabled(target.Enabled)
+			yaraSetTimeoutSecs(target.TimeoutSecs)
+			yaraSetMaxInflight(target.MaxInflight)
+			yaraSetOnTimeout(target.OnTimeout)
+			yaraSetOnSaturation(target.OnSaturation)
+			yaraSetAlertDegraded(target.AlertDegraded)
+			yaraRefusedPersisted.Store(nil) // the admin's saved posture is now the live one
+		},
+	})
+	var conflict errContentSecRevisionConflict
+	if errors.As(err, &conflict) {
+		writeContentSecRevisionConflict(w, "YARA engine settings", conflict.current, conflict.asserted)
+		return
+	}
+	var invalid errYARASettingsInvalid
+	if errors.As(err, &invalid) {
+		http.Error(w, invalid.Error(), http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		logger.Printf("YARA: settings persist error: %v", err)
+		http.Error(w, "YARA settings could not be persisted; the live engine posture is unchanged", http.StatusInternalServerError)
+		return
+	}
+	auditEventDiff(r, "security.yara_settings", "yara_engine", "", prev, yaraSettingsMapOf(target))
+	// Intentionally NOT calling saveConfigVersion: YARA engine
+	// settings are out of the rollback surface by design (D-sec,
+	// CONFIG-VERSIONING-TRIAGE.md §4.2). Rolling back could
+	// un-harden yara_on_timeout / yara_on_saturation / yara_enabled
+	// — silently relaxing a scanner posture the operator chose to
+	// tighten.
+	//
+	// The response is the posture THIS PUT installed (coherent by
+	// construction — never a re-read that could interleave with a
+	// concurrent writer, 2E-A-2 §1).
+	m := yaraSettingsMapOf(target)
+	m["revision"] = yaraSettingsRevisionOf(target)
+	jsonOK(w, m)
+}
+
+// apiSecYARARules handles list + CRUD for YARA rule files:
+//
+//	GET    /api/security-scan/yara/rules           — list rule files + contained rule names
+//	GET    /api/security-scan/yara/rules/{name}    — read one rule file source (name = file stem)
+//	POST   /api/security-scan/yara/rules           — create rule file (JSON body)
+//	PUT    /api/security-scan/yara/rules/{name}    — update rule file (JSON body)
+//	DELETE /api/security-scan/yara/rules/{name}    — remove rule file
+//
 // "name" in the path / body always refers to the *file stem* (no extension).
 // Rule files may bundle many YARA rules; the `file_rules` field in the GET
 // response maps each file to its contained rule identifiers for display.
@@ -1498,7 +1712,9 @@ func apiSecScanExclusions(w http.ResponseWriter, r *http.Request) {
 //	GET/PUT /api/dpi/bypass             — canonical path (terminology governance T-10)
 //	GET/PUT /api/content-scan/bypass    — deprecated alias, retained for compat
 //
-// Tier 3.4.
+// Tier 3.4. Cluster-synced (dpi_bypass_hosts): a control plane publishes a
+// change, and on a managed data plane the list is the control plane's
+// (refuseManagedDPIBypass).
 func apiContentScanBypass(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -1508,50 +1724,89 @@ func apiContentScanBypass(w http.ResponseWriter, r *http.Request) {
 		hosts := dpiScanner.BypassHosts()
 		contentSecGETPause("dpi-bypass")
 		// Revision derived from the SAME snapshot returned (2E-A-2 §1).
-		jsonOK(w, map[string]any{"hosts": hosts, "revision": dpiBypassRevisionOf(hosts)})
+		jsonOK(w, map[string]any{
+			"hosts":    hosts,
+			"revision": dpiBypassRevisionOf(hosts),
+			// The ownership signal the patterns GET carries: on a managed data
+			// plane the control plane owns the list (dpi_bypass_hosts), so the
+			// GUI shows it read-only. The store still accepts a removal until
+			// the control plane has sent its list; that narrowing stays on
+			// the API, not behind an editor that would mostly answer 409.
+			"editable": !isManagedDataPlane(),
+		})
 	case http.MethodPut:
-		if !requireRole(w, r, RoleAdmin) {
+		if !requireRole(w, r, RoleAdmin) || refuseManagedDPIBypass(w) {
 			return
 		}
-		var req struct {
-			Hosts      []string `json:"hosts"`
-			IfRevision string   `json:"ifRevision"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
-			http.Error(w, "bad JSON body: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		// 2E-A stale-writer fence (ui_security_fence.go).
-		contentSecMu.Lock()
-		defer contentSecMu.Unlock()
-		if req.IfRevision != "" {
-			if cur := dpiBypassRevision(); cur != req.IfRevision {
-				writeContentSecRevisionConflict(w, "DPI bypass hosts", cur, req.IfRevision)
-				return
-			}
-		}
-		dpiScanner.SetBypassHosts(req.Hosts)
-		if err := dpiScanner.Save(); err != nil {
-			// 2E-A durability truth: applied in memory (a bypass host SKIPS
-			// DPI, so the transient trust-elevation must stay attributable),
-			// never a 200 over a change that reverts on restart.
-			logger.Printf("DPI: bypass persist error: %v", err)
-			auditEvent(r, "security.dpi_bypass.update_unpersisted",
-				fmt.Sprintf("%d host(s) applied in memory; persist failed", len(req.Hosts)), "")
-			http.Error(w, "DPI bypass hosts applied in memory but failed to persist", http.StatusInternalServerError)
-			return
-		}
-		auditEvent(r, "security.dpi_bypass", "update", fmt.Sprintf("%d host(s)", len(req.Hosts)))
-		// Bypass hosts are in the rollback surface as of
-		// roadmap/SCANNER-ROLLBACK-EXTENSION-SPEC.md (configBackup
-		// .ContentScanBypassHosts); snapshot so rollback restores them.
-		saveConfigVersion(sessionAdmin(r), "security.dpi_bypass")
-		// Revision from the SAME committed snapshot returned (2E-A-2 §1).
-		storedHosts := dpiScanner.BypassHosts()
-		jsonOK(w, map[string]any{"hosts": storedHosts, "revision": dpiBypassRevisionOf(storedHosts)})
+		putContentScanBypass(w, r)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// errDPIExemptHostsManagedText answers a local bypass write the control plane
+// owns (named without "pass": gosec G101 reads such a constant as a credential).
+const errDPIExemptHostsManagedText = "DPI bypass hosts are control-plane managed on this data-plane node: a local bypass host would exempt traffic from the control plane's DPI; change the list on the control plane"
+
+// refuseManagedDPIBypass answers 409 on a managed data plane once its control
+// plane has carried its bypass list (CFG-001 owner decision of 2026-12-19:
+// control-plane owned, so a local bypass host cannot exempt a host from the
+// patterns the control plane distributes). Refused before any change. Before
+// that (an older control plane, or one whose list is unproven) the list is
+// still the node's own and a write that only removes hosts is accepted; the
+// store refuses any addition (scanner.ErrControlPlaneGoverned), which the
+// PUT answers with the same 409.
+func refuseManagedDPIBypass(w http.ResponseWriter) bool {
+	if !isManagedDataPlane() || !dpiScanner.BypassHostsAsserted() {
+		return false
+	}
+	http.Error(w, errDPIExemptHostsManagedText, http.StatusConflict)
+	return true
+}
+
+// putContentScanBypass is PUT /api/dpi/bypass.
+func putContentScanBypass(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Hosts      []string `json:"hosts"`
+		IfRevision string   `json:"ifRevision"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&req); err != nil {
+		http.Error(w, "bad JSON body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	// 2E-A stale-writer fence (ui_security_fence.go).
+	contentSecMu.Lock()
+	defer contentSecMu.Unlock()
+	if req.IfRevision != "" {
+		if cur := dpiBypassRevision(); cur != req.IfRevision {
+			writeContentSecRevisionConflict(w, "DPI bypass hosts", cur, req.IfRevision)
+			return
+		}
+	}
+	if err := dpiScanner.SetBypassHostsErr(req.Hosts); errors.Is(err, scanner.ErrControlPlaneGoverned) {
+		http.Error(w, errDPIExemptHostsManagedText, http.StatusConflict) // refused before any change
+		return
+	}
+	if err := dpiScanner.Save(); err != nil {
+		// 2E-A durability truth: applied in memory (a bypass host SKIPS
+		// DPI, so the transient trust-elevation must stay attributable),
+		// never a 200 over a change that reverts on restart.
+		logger.Printf("DPI: bypass persist error: %v", err)
+		auditEvent(r, "security.dpi_bypass.update_unpersisted",
+			fmt.Sprintf("%d host(s) applied in memory; persist failed", len(req.Hosts)), "")
+		http.Error(w, "DPI bypass hosts applied in memory but failed to persist", http.StatusInternalServerError)
+		return
+	}
+	auditEvent(r, "security.dpi_bypass", "update", fmt.Sprintf("%d host(s)", len(req.Hosts)))
+	// Bypass hosts are in the rollback surface as of
+	// roadmap/SCANNER-ROLLBACK-EXTENSION-SPEC.md (configBackup
+	// .ContentScanBypassHosts); snapshot so rollback restores them.
+	saveConfigVersion(sessionAdmin(r), "security.dpi_bypass")
+	// Cluster-synced (dpi_bypass_hosts): a control plane publishes now.
+	pubErr := publishClusterSettingChange("security.dpi_bypass")
+	// Revision from the SAME committed snapshot returned (2E-A-2 §1).
+	storedHosts := dpiScanner.BypassHosts()
+	writeClusterSettingResult(w, map[string]any{"hosts": storedHosts, "revision": dpiBypassRevisionOf(storedHosts)}, pubErr)
 }
 
 // GET /api/security-scan/svc — returns scan microservice configuration.
@@ -2031,7 +2286,7 @@ func apiGeoIPConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if built, ok := geoip.BuildTime(); ok && !built.IsZero() {
 		resp["dbBuildDate"] = built.Format(time.RFC3339)
-		resp["dbAgeDays"] = int(time.Since(built).Hours() / 24)
+		resp["dbAgeDays"] = geoipDBAgeDays(time.Since(built))
 	}
 	// Surface a failed database load (bad path, corrupt/expired .mmdb) so an
 	// admin can tell "disabled — never configured" apart from "disabled — the
@@ -2055,7 +2310,7 @@ func apiGeoIPConfig(w http.ResponseWriter, r *http.Request) {
 // by uiAuthMiddleware; per-handler RBAC is the handler's responsibility.
 func registerSecurityRoutes(mux *http.ServeMux) {
 	// ── Core security knobs + TLS inspect ─────────────────────────────────
-	mux.HandleFunc("/api/security", apiSecurity)
+	mux.HandleFunc("/api/security", apiSecurityRoute)
 	mux.HandleFunc("/api/ca-cert", apiCACert)
 	mux.HandleFunc("/api/certs/upload", apiCertsUpload)
 	mux.HandleFunc("/api/ssl-bypass", apiSSLBypass)

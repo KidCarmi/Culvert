@@ -1,0 +1,485 @@
+# External suppliers: every party whose software, data or service the product
+# conveys to a customer or contacts on the customer's behalf.
+#
+# Vocabulary (internal/compliance/registry.go):
+#   use_mode        customer-download | embedded | culvert-mirror | customer-pull
+#                   | build-only | optional-integration
+#   commercial_use, redistribution
+#                   permitted | permitted-with-conditions | requires-license
+#                   | prohibited | unverified | not-applicable
+#   conditions_met  whether the SHIPPED product meets the conditions today
+#   approval        approved  rights established, evidence and terms listed
+#                   baseline  a tracked historical item; NOT an authorization
+#                   pending   under review
+#
+# A record states what was read, where and when. It is not legal advice.
+# Terms were read on the `reviewed` date; upstream terms change, so a strict
+# release re-reads any record past its `expires`.
+version: 1
+suppliers:
+  - id: SUP-CULVERT
+    name: Culvert project infrastructure (release catalog, signed category feed, release assets)
+    kind: service
+    source: https://github.com/KidCarmi/Culvert
+    license: MIT
+    terms_url: https://github.com/KidCarmi/Culvert/blob/main/LICENSE
+    use_mode: customer-download
+    default_enabled: true
+    commercial_use: permitted
+    redistribution: not-applicable
+    images: [culvert/proxy, culvert]
+    channels: [binary, container, ova]
+    evidence:
+      - LICENSE
+      - release_wiring.go (catalog.culvertlabs.com; CULVERT_RELEASE_CATALOG_URL=off disables it)
+      - saas_feed_config.go (feeds.culvertlabs.com; first-party curated list, off until enabled)
+    reviewed: "2026-12-23"
+    owner: product owner
+    approval: approved
+    note: >-
+      First party. The signed feed and catalog carry Culvert's own data
+      (internal/urlcat/default_categories.json, the release index), not
+      third-party datasets. Culvert's own outbound licence is finding F-021.
+
+  - id: SUP-GO-DEPENDENCIES
+    name: Go modules and the Go runtime linked into the culvert and culvert-maint binaries
+    kind: software
+    source: compliance/go-modules.yaml
+    license: Apache-2.0 AND MIT AND BSD-3-Clause AND BSD-2-Clause AND ISC
+    terms_url: compliance/go-modules.yaml
+    use_mode: embedded
+    default_enabled: true
+    commercial_use: permitted
+    redistribution: permitted-with-conditions
+    conditions_met: false
+    obligations:
+      - Reproduce each copyright notice and license text with the binary (MIT, BSD, ISC, Apache-2.0 section 4a).
+      - Reproduce the NOTICE file of each Apache-2.0 module that ships one (section 4d).
+      - State that github.com/crewjam/saml is modified (Apache/BSD modification notice; third_party/saml/PATCHES.md).
+    channels: [binary, container, ova]
+    evidence:
+      - "compliancecheck binary: 96 modules linked into culvert, 2 into culvert-maint, all declared (2026-12-23, 5f3ca95f)"
+      - "compliancecheck licenses: 142 module versions match their declared license text"
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+    note: >-
+      The container image carries the notices in /app/licenses, generated from
+      the binaries inside it and checked by the Deep PR Gate
+      (.github/scripts/image-compliance.sh). conditions_met stays false
+      because the release BINARIES are still published without them (finding
+      F-001); set it true when the release assets carry the notices too.
+
+  - id: SUP-FRONTEND-DEPENDENCIES
+    name: JavaScript bundled into the admin UI (React, React Router, TanStack Query, Chart.js)
+    kind: software
+    source: frontend/package-lock.json
+    license: MIT
+    terms_url: frontend/package-lock.json
+    use_mode: embedded
+    default_enabled: true
+    commercial_use: permitted
+    redistribution: permitted-with-conditions
+    conditions_met: false
+    obligations:
+      - Reproduce the MIT copyright and permission notice of each bundled package.
+    channels: [binary, container, ova]
+    evidence:
+      - frontend/scripts/check-licenses.sh (allowlist gate over both npm trees)
+      - static/chart.umd.js keeps its MIT banner; frontend/dist/assets/index-*.js carries no license text
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+    note: The minified React bundle strips the license comments (finding F-002).
+
+  - id: SUP-ALPINE
+    name: Alpine Linux base image of the proxy container (musl, BusyBox, apk-tools, ca-certificates, tzdata)
+    kind: os
+    source: docker.io/library/alpine:3.25
+    license: MIT AND GPL-2.0-only AND MPL-2.0
+    terms_url: https://alpinelinux.org/
+    use_mode: embedded
+    default_enabled: true
+    commercial_use: permitted
+    redistribution: permitted-with-conditions
+    conditions_met: false
+    source_obligation: >-
+      GPL-2.0 section 3 for BusyBox and apk-tools conveyed in binary form:
+      accompany the image with the corresponding source or a written offer.
+    obligations:
+      - Keep the per-package license files Alpine installs.
+      - Provide a GPL-2.0 source offer for BusyBox and apk-tools at the exact package versions shipped.
+    channels: [container, ova]
+    evidence:
+      - Dockerfile (FROM alpine:3.25 AS runtime; tag, not digest)
+      - "compliance/packages/container.txt: 18 packages read from a built image on 2026-12-23, unchanged on Alpine 3.25; 8 are GPL-2.0-only (busybox, apk-tools, libapk, scanelf, ssl_client, alpine-baselayout)"
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+    note: >-
+      The package set is now declared and checked against the built image.
+      Alpine installs no per-package licence texts, and no source offer ships
+      (finding F-006).
+
+  - id: SUP-DBIP
+    name: DB-IP IP to Country Lite database
+    kind: dataset
+    source: https://download.db-ip.com/free/
+    license: CC-BY-4.0
+    terms_url: https://db-ip.com/db/download/ip-to-country-lite
+    use_mode: embedded
+    default_enabled: true
+    commercial_use: permitted-with-conditions
+    redistribution: permitted-with-conditions
+    conditions_met: false
+    attribution: "IP Geolocation by DB-IP (https://db-ip.com)"
+    obligations:
+      - Give attribution to DB-IP.com for the data.
+      - "Web application: link back to DB-IP.com on pages that display or use results from the database."
+      - Indicate the licence (CC BY 4.0) with the redistributed copy.
+    channels: [container, ova]
+    evidence:
+      - Dockerfile (geoip stage downloads dbip-country-lite and the runtime stage copies it to /app/GeoLite2-Country.mmdb)
+      - "terms page read 2026-12-23: 'provided you give attribution to DB-IP.com for the data'"
+      - compliance/notices/DATA-ATTRIBUTION.txt ships in the image at /app/licenses (attribution and licence with the redistributed copy)
+    reviewed: "2026-12-23"
+    expires: "2027-12-23"
+    owner: engineering
+    approval: baseline
+    note: >-
+      The attribution now travels with the image. conditions_met stays false:
+      DB-IP also asks a web application to link back where results are shown,
+      and the admin UI and flag help still call the data MaxMind GeoLite2
+      (findings F-003, F-004).
+
+  - id: SUP-OPENPHISH
+    name: OpenPhish Community Feed
+    kind: dataset
+    source: https://openphish.com/feed.txt
+    license: LicenseRef-OpenPhish-Terms-of-Use
+    terms_url: https://openphish.com/terms.html
+    use_mode: customer-download
+    default_enabled: true
+    commercial_use: requires-license
+    redistribution: prohibited
+    channels: [binary, container, ova]
+    evidence:
+      - internal/threatfeed/threatfeed.go (hard-coded URL, fetched by every node with a threat-feed database)
+      - "terms read 2026-12-23: 'solely for your personal use ... not to use any part of the Services for any commercial purposes, including ... detection ... product development ... customer protection ... without the prior written consent of OpenPhish'"
+    reviewed: "2026-12-23"
+    expires: "2027-06-23"
+    owner: product owner
+    approval: baseline
+    note: Finding F-008. Needs written consent or a commercial feed; no engineering exception can substitute.
+
+  - id: SUP-ABUSECH-URLHAUS
+    name: abuse.ch URLhaus malware URL export
+    kind: dataset
+    source: https://urlhaus.abuse.ch/downloads/text/
+    license: LicenseRef-abuse.ch-Terms-of-Use
+    terms_url: https://abuse.ch/terms-of-use/
+    use_mode: customer-download
+    default_enabled: true
+    commercial_use: requires-license
+    redistribution: prohibited
+    channels: [binary, container, ova]
+    evidence:
+      - internal/threatfeed/threatfeed.go (hard-coded URL, no credential support)
+      - "GET https://urlhaus.abuse.ch/downloads/text/ on 2026-12-23: HTTP 410, 'Since 21 October 2026, abuse.ch file exports need an Auth-Key'"
+      - "terms read 2026-12-23, section 4.1: use 'by companies, networks, or individuals with commercial or for-profit needs may require a paid subscription, which will be managed by Spamhaus'"
+    reviewed: "2026-12-23"
+    expires: "2027-06-23"
+    owner: product owner
+    approval: baseline
+    note: >-
+      Findings F-007 (the default export no longer answers) and F-009
+      (commercial eligibility). An operator-supplied Auth-Key is the
+      engineering path; whether a customer's use needs a subscription is
+      between the customer and abuse.ch/Spamhaus.
+
+  - id: SUP-UT1
+    name: Universite Toulouse Capitole (UT1) URL blacklists
+    kind: dataset
+    source: https://dsi.ut-capitole.fr/blacklists/
+    license: CC-BY-SA-4.0
+    terms_url: https://dsi.ut-capitole.fr/blacklists/index_en.php
+    use_mode: customer-download
+    default_enabled: true
+    commercial_use: permitted-with-conditions
+    redistribution: not-applicable
+    conditions_met: false
+    attribution: "URL categories from the UT1 blacklists by Fabrice Prigent, Universite Toulouse Capitole, licensed CC BY-SA 4.0"
+    obligations:
+      - Attribute the source and name the licence wherever the categories are presented.
+      - A redistributed or adapted copy stays under CC BY-SA 4.0 (not done today; each node downloads its own copy).
+    channels: [container, ova]
+    evidence:
+      - internal/feedsync/feedsync.go (customer-side download; on in docker-compose.yml through -cat-feed-db)
+      - "terms page read 2026-12-23: 'can be used with many commercial or free software'; licence link by-sa/4.0"
+    reviewed: "2026-12-23"
+    expires: "2027-12-23"
+    owner: engineering
+    approval: baseline
+    note: Finding F-005 (no attribution shown).
+
+  - id: SUP-NETHSERVER-MIRROR
+    name: NethServer toulouse-bl-mirror (GitHub mirror the UT1 download uses)
+    kind: service
+    source: https://github.com/NethServer/toulouse-bl-mirror
+    license: LicenseRef-none-stated
+    terms_url: https://github.com/NethServer/toulouse-bl-mirror
+    use_mode: customer-download
+    default_enabled: true
+    commercial_use: unverified
+    redistribution: not-applicable
+    channels: [container, ova]
+    evidence:
+      - internal/feedsync/feedsync.go:76 (default URL on raw.githubusercontent.com)
+      - "repository read 2026-12-23: no licence or usage statement; unaffiliated with UT1"
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+    note: >-
+      Finding F-010. A third party's mirror is the default supply path for a
+      security dataset, with no stated terms and no integrity check beyond TLS.
+
+  - id: SUP-CLAMAV
+    name: ClamAV engine (official container image run as a sidecar)
+    kind: image
+    source: docker.io/clamav/clamav
+    license: GPL-2.0-only
+    terms_url: https://github.com/Cisco-Talos/clamav/blob/main/COPYING.txt
+    use_mode: customer-pull
+    default_enabled: true
+    commercial_use: permitted
+    redistribution: not-applicable
+    images: [clamav/clamav]
+    channels: [container]
+    evidence:
+      - docker-compose.yml, docker-compose.ha.yml (image clamav/clamav, pulled by the customer from Docker Hub)
+      - Culvert talks to clamd over its network protocol; no ClamAV code is linked (compliance/go-modules.yaml)
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+    note: >-
+      On main Culvert conveys no ClamAV binary. The appliance branch bakes a
+      Culvert-built derivative image, which Culvert WOULD convey: that needs
+      its own record with a GPL-2.0 source offer before it ships (F-014).
+
+  - id: SUP-CLAMAV-SIGNATURES
+    name: ClamAV signature databases (freshclam, database.clamav.net)
+    kind: dataset
+    source: https://database.clamav.net/
+    license: LicenseRef-unverified
+    terms_url: https://docs.clamav.net/faq/faq-freshclam.html
+    use_mode: customer-download
+    default_enabled: true
+    commercial_use: unverified
+    redistribution: unverified
+    channels: [container]
+    evidence:
+      - docker-compose.yml (freshclam runs inside the customer's ClamAV sidecar; Culvert never fetches signatures)
+      - "docs read 2026-12-23: freshclam and cvdupdate are 'the two supported methods'; no licence statement found for the databases"
+    reviewed: "2026-12-23"
+    owner: product owner
+    approval: baseline
+    note: >-
+      Finding F-011. The customer's own ClamAV uses the documented updater, so
+      the practical exposure is low, but no licence for the databases was
+      found and none is asserted here. Preloading them into an appliance image
+      is redistribution and needs confirmation from Cisco Talos.
+
+  - id: SUP-PUBLIC-IP-AWS
+    name: Amazon checkip.amazonaws.com (public IP reflection)
+    kind: service
+    source: https://checkip.amazonaws.com
+    license: LicenseRef-none-stated
+    terms_url: https://checkip.amazonaws.com
+    use_mode: customer-download
+    default_enabled: true
+    commercial_use: unverified
+    redistribution: not-applicable
+    channels: [binary, container, ova]
+    evidence:
+      - internal/uitls/uitls.go (publicIPEndpoints; called when the self-signed UI certificate is minted in a container and cloud metadata did not answer)
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+    note: Finding F-012. No opt-out and not in the customer egress tables.
+
+  - id: SUP-PUBLIC-IP-ICANHAZIP
+    name: icanhazip.com (public IP reflection, operated by Cloudflare)
+    kind: service
+    source: https://ipv4.icanhazip.com
+    license: LicenseRef-none-stated
+    terms_url: https://major.io/p/a-new-future-for-icanhazip/
+    use_mode: customer-download
+    default_enabled: true
+    commercial_use: unverified
+    redistribution: not-applicable
+    channels: [binary, container, ova]
+    evidence:
+      - internal/uitls/uitls.go (publicIPEndpoints)
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+    note: Finding F-012.
+
+  - id: SUP-MOZILLA-DETECTPORTAL
+    name: Mozilla detectportal.firefox.com (upstream-proxy health probe target)
+    kind: service
+    source: http://detectportal.firefox.com/success.txt
+    license: LicenseRef-none-stated
+    terms_url: https://www.mozilla.org/about/legal/terms/mozilla/
+    use_mode: customer-download
+    default_enabled: false
+    commercial_use: unverified
+    redistribution: not-applicable
+    channels: [binary, container, ova]
+    evidence:
+      - internal/upstream/upstream.go (healthCheckURL; probed only when an upstream proxy is configured)
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+    note: Finding F-013. A hard-coded third-party probe target with no operator override.
+
+  - id: SUP-DOCKER
+    name: Docker Engine, CLI, containerd and the Compose plugin (installed on the customer host by the installer)
+    kind: software
+    source: https://download.docker.com
+    license: Apache-2.0
+    terms_url: https://github.com/moby/moby/blob/master/LICENSE
+    use_mode: customer-download
+    default_enabled: true
+    commercial_use: permitted
+    redistribution: not-applicable
+    channels: [container]
+    evidence:
+      - scripts/install.sh (installs docker-ce from Docker's own package repository; nothing is re-hosted)
+      - internal/bootstrap/bootstrap.go (the data-plane bootstrap script does the same)
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+    note: >-
+      Docker Engine (Apache-2.0), not Docker Desktop. The appliance branch
+      preinstalls these packages in the guest, which is conveyance (F-014).
+
+  - id: SUP-GITHUB
+    name: GitHub (release assets, container registry, raw content, Actions OIDC issuer)
+    kind: service
+    source: https://github.com
+    license: LicenseRef-GitHub-Terms-of-Service
+    terms_url: https://docs.github.com/en/site-policy/github-terms/github-terms-of-service
+    use_mode: customer-download
+    default_enabled: true
+    commercial_use: permitted
+    redistribution: not-applicable
+    channels: [binary, container, ova]
+    evidence:
+      - scripts/install.sh (release assets from github.com, images from ghcr.io)
+      - internal/urlcatfeed/identity.go (token.actions.githubusercontent.com is the pinned Sigstore certificate issuer, compared, never dialed)
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+
+  - id: SUP-SIGSTORE
+    name: Sigstore cosign (verifier image the installer runs; verification library linked into the proxy)
+    kind: image
+    source: ghcr.io/sigstore/cosign/cosign
+    license: Apache-2.0
+    terms_url: https://github.com/sigstore/cosign/blob/main/LICENSE
+    use_mode: customer-pull
+    default_enabled: true
+    commercial_use: permitted
+    redistribution: not-applicable
+    channels: [container]
+    evidence:
+      - scripts/install.sh (CULVERT_MAINT_COSIGN_IMAGE, digest-verified pull)
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+
+  - id: SUP-ETCD
+    name: etcd (optional HA coordination store)
+    kind: image
+    source: quay.io/coreos/etcd
+    license: Apache-2.0
+    terms_url: https://github.com/etcd-io/etcd/blob/main/LICENSE
+    use_mode: customer-pull
+    default_enabled: false
+    commercial_use: permitted
+    redistribution: not-applicable
+    images: [quay.io/coreos/etcd]
+    channels: [container]
+    evidence:
+      - docker-compose.yml (optional service, pulled by the customer from quay.io)
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+
+  - id: SUP-PROMETHEUS
+    name: Prometheus (optional monitoring stack)
+    kind: image
+    source: docker.io/prom/prometheus
+    license: Apache-2.0
+    terms_url: https://github.com/prometheus/prometheus/blob/main/LICENSE
+    use_mode: customer-pull
+    default_enabled: false
+    commercial_use: permitted
+    redistribution: not-applicable
+    images: [prom/prometheus]
+    channels: [container]
+    evidence:
+      - docker-compose.monitoring.yml
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+
+  - id: SUP-GRAFANA
+    name: Grafana (optional monitoring stack)
+    kind: image
+    source: docker.io/grafana/grafana
+    license: AGPL-3.0-only
+    terms_url: https://github.com/grafana/grafana/blob/main/LICENSE
+    use_mode: customer-pull
+    default_enabled: false
+    commercial_use: permitted
+    redistribution: not-applicable
+    images: [grafana/grafana]
+    channels: [container]
+    evidence:
+      - docker-compose.monitoring.yml (unmodified upstream image, pulled by the customer; Culvert ships only dashboard JSON it authored)
+    reviewed: "2026-12-23"
+    owner: engineering
+    approval: baseline
+    note: >-
+      AGPL-3.0 binds whoever conveys or modifies Grafana. Culvert does neither
+      on main. Bundling the image into an offline tarball or an appliance
+      would be conveyance and needs a new record first.
+
+  - id: SUP-CANONICAL-UBUNTU
+    name: Ubuntu 24.04 guest operating system of the virtual appliance
+    kind: os
+    source: https://cloud-images.ubuntu.com/
+    license: LicenseRef-Ubuntu-various
+    terms_url: https://ubuntu.com/legal/intellectual-property-policy
+    use_mode: embedded
+    default_enabled: true
+    commercial_use: permitted
+    redistribution: requires-license
+    source_obligation: >-
+      GPL/LGPL corresponding source or written offer for the kernel, GRUB,
+      coreutils, systemd and the other copyleft packages in the guest, at the
+      exact versions shipped.
+    channels: [ova]
+    evidence:
+      - "PR 1528 head 4524311b, appliance/ova/build-ova.sh (modified Ubuntu cloud image: kernel swap, snapd purged, Docker added; Ubuntu name kept in GRUB, OVF and file name)"
+      - "Canonical IPR policy read 2026-12-23: redistribution of modified versions 'must be approved, certified or provided by Canonical if you are going to associate it with the Trademarks. Otherwise you must remove and replace the Trademarks and will need to recompile the source code to create your own binaries'"
+    reviewed: "2026-12-23"
+    expires: "2027-06-23"
+    owner: product owner
+    approval: baseline
+    note: >-
+      Finding F-014. The appliance is not on main and no CI builds it. The
+      policy quote came through a summarising fetch: re-read the page before
+      relying on the wording.
