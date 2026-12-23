@@ -2,7 +2,7 @@
 
 ## 0. Current status (authoritative)
 
-**2026-12-23: the program is closing, PENDING the final audit (§34.5).** See the
+**2026-12-23: the program is COMPLETE and in maintenance.** See the
 [closeout](#34-program-closeout-2026-12-23) and
 [CI-OPERATIONS](../docs/engineering/CI-OPERATIONS.md). Where this section or a
 later one disagrees with the closeout, the closeout wins. The rest of this
@@ -5629,7 +5629,7 @@ known.
 
 ## 34. Program closeout (2026-12-23)
 
-**Status: PENDING the final audit (§34.5).** After it, the program is in maintenance. Operating rules, baselines,
+**Status: COMPLETE.** The program is in maintenance. Operating rules, baselines,
 thresholds and reopening conditions are in
 [CI-OPERATIONS](../docs/engineering/CI-OPERATIONS.md). This section is the
 summary; each row links to the section that holds its evidence.
@@ -5708,7 +5708,12 @@ has occurred since. The closest is the seven-PR burst in §31.4.
 
 ### 34.5 Equivalence, race detection, determinism, contracts
 
-* **Final audit, on main `b94abb49c`: run 51269452222, in progress.**
+* **Final audit, on main `b94abb49c`: green**
+  ([51269452222](https://github.com/KidCarmi/Culvert/actions/runs/51269452222),
+  dispatched for this closeout). Same commit, sharded against unsharded: 9,488
+  root entries on both sides, 8,227 subtests with 0 missing and 0 extra, 32
+  skips on both, and 57,371 of 69,645 blocks covered (84.5 %) with **0 blocks
+  lost and 0 gained**.
 * **Earlier audits of Variant 2:** 50652797147 and 50911160105, both green.
 * **The scheduled audit has passed once in 13 runs:** 2026-12-20 (50591653099),
   on the 4-shard partition. The 12 before it failed, from causes since fixed

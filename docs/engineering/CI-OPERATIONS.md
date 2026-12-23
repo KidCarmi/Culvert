@@ -1,6 +1,6 @@
 # CI operations and maintenance
 
-The CI Redesign program is closing ([closeout](../../roadmap/CI-REDESIGN.md#34-program-closeout-2026-12-23)).
+The CI Redesign program is closed ([closeout](../../roadmap/CI-REDESIGN.md#34-program-closeout-2026-12-23)).
 This is the maintenance guide. The history and the evidence stay in
 [CI-REDESIGN](../../roadmap/CI-REDESIGN.md); workflows and their tests win over
 this page if they disagree.
