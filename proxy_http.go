@@ -223,7 +223,7 @@ func handleHTTP(w http.ResponseWriter, r *http.Request, id ProxyIdentity) {
 		// carrying the target; name the host explicitly so the line keeps its
 		// context. Host only, never the full URL — query strings routinely carry
 		// tokens and PII (same rule as policyLogURI).
-		logger.Printf("upstream request error for %q: %v", sanitizeLog(r.Host), err)
+		logger.Printf("upstream request error for %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 		if isDNSError(err) {
 			fireDNSFailureAlert(r.Host, err)
 		}
@@ -262,7 +262,7 @@ func handleHTTP(w http.ResponseWriter, r *http.Request, id ProxyIdentity) {
 	tracked := &readErrTracker{r: resp.Body}
 	respBytes, err := io.Copy(w, tracked)
 	if err != nil {
-		logger.Printf("HTTP response copy error for %q: %v", sanitizeLog(r.Host), err)
+		logger.Printf("HTTP response copy error for %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 	}
 	// CHAOS-11 (Codex P1): success is recorded only now — a parent that
 	// returns headers then drops/truncates the body is charged, so it can be
@@ -283,7 +283,7 @@ func serveHTTPFileBlock(w http.ResponseWriter, r *http.Request, ext, source stri
 	atomic.AddInt64(&statFileBlocked, 1)
 	atomic.AddInt64(&statBlocked, 1)
 	recordRequestAuthURI(cip, r.Method, r.Host, "FILE_BLOCKED", ext, "", id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
-	logger.Printf("FILE_BLOCKED (%s) %s -> %q%q (ext=%q)", source, cip, sanitizeLog(r.Host), sanitizeLog(boundRetainedPath(r.URL.Path)), sanitizeLog(ext))
+	logger.Printf("FILE_BLOCKED (%s) %s -> %q%q (ext=%q)", source, cip, logDestHost(r.Host), sanitizeLog(logDestText(boundRetainedPath(r.URL.Path), r.Host)), sanitizeLog(ext))
 	serveBlockPage(w, r.Host+r.URL.Path, "File Block", ext)
 }
 
@@ -349,7 +349,7 @@ func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Res
 		// Fail closed (CHAOS-17): before this fix the error path returned
 		// false, silently forwarding the response unscanned AND truncated
 		// (the consumed prefix was never reassembled).
-		logger.Printf("HTTP scan: body read error for %q: %v — failing closed", sanitizeLog(r.Host), readErr)
+		logger.Printf("HTTP scan: body read error for %q: %v — failing closed", logDestHost(r.Host), logDestErr(readErr, r.Host))
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return true, readErr
 	}
@@ -362,7 +362,7 @@ func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Res
 		cip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		atomic.AddInt64(&statBlocked, 1)
 		recordRequestAuthURI(cip, r.Method, r.Host, "SCAN_BLOCKED", scanDecompressSource, scanDecompressReason, id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
-		logger.Printf("SCAN_BLOCKED %s -> %q (%q: %q)", cip, sanitizeLog(r.Host), scanDecompressSource, scanDecompressReason)
+		logger.Printf("SCAN_BLOCKED %s -> %q (%q: %q)", cip, logDestHost(r.Host), scanDecompressSource, scanDecompressReason)
 		scanBlock(w, r.Host, scanDecompressReason, scanDecompressSource)
 		return true, nil
 	}
@@ -374,7 +374,7 @@ func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Res
 		atomic.AddInt64(&statFileBlocked, 1)
 		atomic.AddInt64(&statBlocked, 1)
 		recordRequestAuthURI(cip, r.Method, r.Host, "FILE_BLOCKED", "magic:"+archType, "", id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
-		logger.Printf("FILE_BLOCKED (magic) %s -> %q (type=%s)", cip, sanitizeLog(r.Host), archType)
+		logger.Printf("FILE_BLOCKED (magic) %s -> %q (type=%s)", cip, logDestHost(r.Host), archType)
 		serveBlockPage(w, r.Host+r.URL.Path, "File Block", "magic:"+archType)
 		return true, nil
 	}
@@ -385,7 +385,7 @@ func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Res
 		atomic.AddInt64(&statFileBlocked, 1)
 		atomic.AddInt64(&statBlocked, 1)
 		recordRequestAuthURI(cip, r.Method, r.Host, "POLYGLOT_BLOCKED", reason, "", id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
-		logger.Printf("POLYGLOT_BLOCKED %s -> %q (%s)", cip, sanitizeLog(r.Host), sanitizeLog(reason))
+		logger.Printf("POLYGLOT_BLOCKED %s -> %q (%s)", cip, logDestHost(r.Host), sanitizeLog(reason))
 		serveBlockPage(w, r.Host+r.URL.Path, "Polyglot Detection", reason)
 		return true, nil
 	}
@@ -398,7 +398,7 @@ func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Res
 			fireScanTimeoutAlert(cip, r.Host, scanResult.Reason)
 		}
 		recordRequestAuthURI(cip, r.Method, r.Host, "SCAN_BLOCKED", scanResult.Source, scanResult.Reason, id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
-		logger.Printf("SCAN_BLOCKED %s -> %q (%q: %q)", cip, sanitizeLog(r.Host), sanitizeLog(scanResult.Source), sanitizeLog(scanResult.Reason))
+		logger.Printf("SCAN_BLOCKED %s -> %q (%q: %q)", cip, logDestHost(r.Host), sanitizeLog(scanResult.Source), sanitizeLog(scanResult.Reason))
 		scanBlock(w, r.Host, scanResult.Reason, scanResult.Source)
 		return true, nil
 	}

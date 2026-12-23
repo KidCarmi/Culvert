@@ -8,7 +8,12 @@
 //  1. Trigger. The runtime health observer hands every sample it kept to
 //     noteRuntimeSample, which only counts: RuntimeRecoveryStreak consecutive
 //     `not_ready` samples of one container and image wake the worker. The
-//     observer itself never acts (AGT-007).
+//     observer itself never acts (AGT-007). A sample whose every failing
+//     critical row is outside the image carries the reason
+//     `not_ready_environment` instead, and so breaks the streak like any other
+//     reason: putting back an image cannot cure a daemon in another container,
+//     and before CHAOS-132 a clamd outage lasting three intervals did exactly
+//     that.
 //  2. Pre-admission, read-only and without the lock: everything below is
 //     checked once so a refusal costs no operation and no audit entry.
 //  3. The operation. runtime.recover takes the maintenance lock (operators get
@@ -143,6 +148,10 @@ func (s *Server) runtimeRecoveryEnabled() bool {
 // noteRuntimeSample counts a sample the observer kept. It only counts and, at
 // the threshold, wakes the worker without waiting; it never reads or changes
 // anything else, so the observer stays an observer.
+//
+// The reason is checked, not just the state: an unhealthy sample that does not
+// implicate the image (obsReasonNotReadyEnv, CHAOS-132) resets the streak, and
+// so does every other non-not_ready reason.
 func (s *Server) noteRuntimeSample(smp *runtimehealth.Sample) {
 	if !s.runtimeRecoveryEnabled() {
 		return

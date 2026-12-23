@@ -277,7 +277,7 @@ func cdrGateOversize(body []byte, cfg CDRConfig, profileCap int64, host string) 
 	}
 	atomic.AddInt64(&statCDROversizeSkipped, 1)
 	noteCDROversizeSkip()
-	logger.Printf("CDR: skip oversize %d > %d (host=%q)", len(body), effective, sanitizeLog(host))
+	logger.Printf("CDR: skip oversize %d > %d (host=%q)", len(body), effective, logDestHost(host))
 	return cdrPassSkipped("SKIPPED_OVERSIZE")
 }
 
@@ -471,7 +471,7 @@ func runCDRStage(r *http.Request, req *http.Request, body, scanBody []byte, ct, 
 		atomic.AddInt64(&statCDRBytesOut, int64(len(res.Body)))
 		recordRequest(clientIP, "CONNECT", hostOnly, "CDR_SANITIZED", res.ProfileName, cdrSummariseThreats(res.Threats), id.Identity, "inspect")
 		logger.Printf("CDR_SANITIZED %s -> %q profile=%q mode=%q threats=%q duration_ms=%d",
-			clientIP, sanitizeLog(hostOnly), sanitizeLog(res.ProfileName),
+			clientIP, logDestHost(hostOnly), sanitizeLog(res.ProfileName),
 			sanitizeLog(res.Mode), sanitizeLog(cdrSummariseThreats(res.Threats)),
 			res.DurationMs)
 		return cdrStageDecision{body: newBody, scanBody: newScan}
@@ -479,7 +479,7 @@ func runCDRStage(r *http.Request, req *http.Request, body, scanBody []byte, ct, 
 		if res.Status == "ERROR" {
 			recordRequest(clientIP, "CONNECT", hostOnly, "CDR_ERROR", res.ProfileName, res.BlockReason, id.Identity, "inspect")
 			logger.Printf("CDR_ERROR %s -> %q (fail-open) reason=%q",
-				clientIP, sanitizeLog(hostOnly), sanitizeLog(res.BlockReason))
+				clientIP, logDestHost(hostOnly), sanitizeLog(res.BlockReason))
 		}
 		return cdrStageDecision{body: body, scanBody: scanBody}
 	}
@@ -498,7 +498,7 @@ func cdrEmitStageBlock(res *cdrRunResult, br blockResponder, hostOnly, clientIP 
 	atomic.AddInt64(&statBlocked, 1)
 	recordRequest(clientIP, "CONNECT", hostOnly, "CDR_BLOCKED", res.ProfileName, res.BlockReason, id.Identity, "inspect")
 	logger.Printf("CDR_BLOCKED %s -> %q reason=%q profile=%q mode=%q threats=%q",
-		clientIP, sanitizeLog(hostOnly),
+		clientIP, logDestHost(hostOnly),
 		sanitizeLog(res.BlockReason), sanitizeLog(res.ProfileName),
 		sanitizeLog(res.Mode), sanitizeLog(cdrSummariseThreats(res.Threats)))
 	scanBlockConn(br, hostOnly, res.BlockReason, "cdr")

@@ -34,15 +34,29 @@
 //	    inventory (one package name per line) differs from the declared one.
 //
 //	compliancecheck release -profile <id> [-json out] [-artifact file=sha256]...
-//	    Release level: refuse a distribution profile while a supplier it
-//	    conveys has no established commercial right, and refuse an artifact
-//	    whose digest is not the one being released.
+//	    Preliminary eligibility: refuse a distribution profile while a
+//	    supplier it conveys has no established commercial right. It reads
+//	    the registry only and authorizes no artifact.
+//
+//	compliancecheck approve -profile <id> -artifact <file> -expected-digest <sha256>
+//	        -notices <file> -source-revision <commit> -o <verdict.json> [-require-approval]
+//	    Final, artifact-bound verdict for one Go binary: its digest against
+//	    the build evidence, its linked modules, its notices, its source
+//	    obligations and the profile's supplier approvals, bound to the
+//	    registry content and the commit. Fails when the file is not
+//	    verified; with -require-approval also when distribution under the
+//	    profile is not approved.
+//
+//	compliancecheck verify-verdict -verdict <file> -artifact <file> -profile <id> [-require-approval]
+//	    Refuse a verdict issued for another file, another profile or an
+//	    earlier registry.
 //
 // Run from the repository root. Exit 1 on a finding, 2 on a usage error. See
 // compliance/README.md.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -61,7 +75,7 @@ const registryDir = "compliance"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: compliancecheck verify | egress | licenses | propose | binary | notices | verify-notices | packages | release | dashboard")
+		fmt.Fprintln(os.Stderr, "usage: compliancecheck verify | egress | licenses | propose | binary | notices | verify-notices | packages | release | approve | verify-verdict | dashboard")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2:], os.Stdout); err != nil {
@@ -94,6 +108,10 @@ func run(cmd string, args []string, out io.Writer) error {
 		return runPackages(args, out)
 	case "release":
 		return runRelease(reg, args, out)
+	case "approve":
+		return runApprove(reg, args, out)
+	case "verify-verdict":
+		return runVerifyVerdict(reg, args, out)
 	case "dashboard":
 		return runDashboard(reg, args, out)
 	}
@@ -368,6 +386,127 @@ func runRelease(reg *compliance.Registry, args []string, out io.Writer) error {
 		return report("profile "+*profile+" is NOT eligible for release", res.Blockers)
 	}
 	say(out, "profile %s: every covered supplier use is decided\n", *profile)
+	return nil
+}
+
+// runApprove issues the final, artifact-bound verdict for one Go binary. It
+// fails when the file is not verified. With -require-approval it also fails
+// when the profile's supplier uses are not all approved; without it the
+// verdict is still written and records that distribution is not approved.
+func runApprove(reg *compliance.Registry, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
+	profile := fs.String("profile", "", "distribution profile from compliance/policy.yaml")
+	artifact := fs.String("artifact", "", "the Go binary being released")
+	name := fs.String("name", "", "artifact name recorded in the verdict (default: the file name)")
+	expected := fs.String("expected-digest", "", "the artifact's sha256 from the build's own evidence")
+	notices := fs.String("notices", "", "the third-party notices file shipped with the artifact")
+	revision := fs.String("source-revision", "", "full commit id the artifact was built from")
+	output := fs.String("o", "", "write the verdict as JSON to this file")
+	require := fs.Bool("require-approval", false, "fail unless distribution under the profile is approved")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	for flagName, v := range map[string]string{"-profile": *profile, "-artifact": *artifact, "-expected-digest": *expected,
+		"-notices": *notices, "-source-revision": *revision, "-o": *output} {
+		if v == "" {
+			return fmt.Errorf("approve: %s is required", flagName)
+		}
+	}
+	in, err := verdictInput(*artifact, *notices)
+	if err != nil {
+		return err
+	}
+	in.Name, in.ExpectedDigest, in.Profile, in.SourceRevision = *name, *expected, *profile, *revision
+	if in.Name == "" {
+		in.Name = filepath.Base(*artifact)
+	}
+	v, err := compliance.Evaluate(reg, in)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*output, append(data, '\n'), 0o644); err != nil { // #nosec G306 -- a public report
+		return err
+	}
+	var failed []string
+	for i := range v.Checks {
+		c := &v.Checks[i]
+		if c.OK || (c.ID == compliance.CheckSupplierRight && !*require) {
+			continue
+		}
+		for _, p := range c.Problems {
+			failed = append(failed, c.ID+": "+p)
+		}
+	}
+	if len(failed) > 0 {
+		return report(in.Name+" is NOT approved", failed)
+	}
+	say(out, "%s sha256:%s: artifact verified; distribution under %s approved: %t\n", in.Name, v.Artifact.SHA256, v.Profile, v.DistributionApproved)
+	return nil
+}
+
+// verdictInput reads everything a verdict takes from the files themselves:
+// the artifact's digest and linked modules, the notices, and the registry's
+// revision.
+func verdictInput(artifact, notices string) (*compliance.VerdictInput, error) {
+	in := &compliance.VerdictInput{Now: time.Now()}
+	var err error
+	if in.ActualDigest, err = compliance.FileDigest(artifact); err != nil {
+		return nil, err
+	}
+	if in.Binary, err = compliance.ReadBinary(artifact); err != nil {
+		return nil, err
+	}
+	text, err := os.ReadFile(notices) // #nosec G304 -- a notices path the operator names on the command line
+	if err != nil {
+		return nil, err
+	}
+	in.Notices = string(text)
+	if in.PolicyRevision, err = compliance.RegistryDigest(os.DirFS(registryDir)); err != nil {
+		return nil, err
+	}
+	return in, nil
+}
+
+// runVerifyVerdict checks that a stored verdict authorizes the file in hand
+// under the registry in hand.
+func runVerifyVerdict(reg *compliance.Registry, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("verify-verdict", flag.ContinueOnError)
+	verdict := fs.String("verdict", "", "verdict JSON written by approve")
+	artifact := fs.String("artifact", "", "the artifact about to be distributed")
+	profile := fs.String("profile", "", "the profile it is being distributed under")
+	require := fs.Bool("require-approval", false, "fail unless distribution under the profile is approved")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *verdict == "" || *artifact == "" || *profile == "" {
+		return fmt.Errorf("verify-verdict: -verdict, -artifact and -profile are required")
+	}
+	data, err := os.ReadFile(*verdict) // #nosec G304 -- a verdict path the operator names on the command line
+	if err != nil {
+		return err
+	}
+	var v compliance.Verdict
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		return fmt.Errorf("parse %s: %w", *verdict, err)
+	}
+	digest, err := compliance.FileDigest(*artifact)
+	if err != nil {
+		return err
+	}
+	rev, err := compliance.RegistryDigest(os.DirFS(registryDir))
+	if err != nil {
+		return err
+	}
+	if err := report("verdict "+*verdict, compliance.VerifyVerdict(reg, time.Now(), &v, digest, rev, *profile, *require)); err != nil {
+		return err
+	}
+	say(out, "%s: the verdict is for this artifact and this registry; distribution approved: %t\n", *artifact, v.DistributionApproved)
 	return nil
 }
 

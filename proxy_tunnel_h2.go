@@ -182,7 +182,7 @@ func handleInspectNativeALPN(w http.ResponseWriter, r *http.Request, rawUpstream
 		// still learns the host so the NEXT session self-heals via the cache.
 		learned, _ := maybeFailOpenOrigin(hostOnly, match, id, err)
 		recordDecryptFailureEntry(withLearn(originInspectFailureOutcome(err, hostOnly, dec, match), learned, dec.ScopeID), id, hostOnly, match, decRedactHosts()) // ADR-0011 failure taxonomy + feed row (learner fields when this session fed the cache)
-		logger.Printf("SSL_INSPECT(native) upstream TLS handshake %q: %v", sanitizeLog(targetHost), err)
+		logger.Printf("SSL_INSPECT(native) upstream TLS handshake %q: %v", logDestHost(targetHost), logDestErr(err, targetHost))
 		return
 	}
 
@@ -198,7 +198,7 @@ func handleInspectNativeALPN(w http.ResponseWriter, r *http.Request, rawUpstream
 		upstreamTLS.Close()                                                                                                                                       //nolint:errcheck // best-effort cleanup
 		learned := maybeFailOpenClient(hostOnly, match, id, err)                                                                                                  // learn a pinning rejection (learn-only)
 		recordDecryptFailureEntry(withLearn(clientInspectFailureOutcome(err, hostOnly, dec, match), learned, dec.ScopeID), id, hostOnly, match, decRedactHosts()) // ADR-0011 failure taxonomy + feed row (learner fields when this session fed the cache)
-		logger.Printf("SSL_INSPECT(native) client TLS handshake %q: %v", sanitizeLog(hostOnly), err)
+		logger.Printf("SSL_INSPECT(native) client TLS handshake %q: %v", logDestHost(hostOnly), logDestErr(err, hostOnly))
 		return
 	}
 
@@ -211,7 +211,7 @@ func handleInspectNativeALPN(w http.ResponseWriter, r *http.Request, rawUpstream
 
 	down := clientTLS.ConnectionState().NegotiatedProtocol
 	recordInspectUpstreamALPN(up)
-	logger.Printf("SSLInspect(native): tunnel %q up=%q down=%q", sanitizeLog(targetHost), sanitizeLog(up), sanitizeLog(down))
+	logger.Printf("SSLInspect(native): tunnel %q up=%q down=%q", logDestHost(targetHost), sanitizeLog(up), sanitizeLog(down))
 	// CHAOS-57: counted before, but held by no registry — a native tunnel that
 	// negotiated http/1.1 (dispatchNativeInspect → runH1InspectLoop) had no deadline
 	// backstop at all. A tunnel that negotiates h2 ALSO registers its client leg in
@@ -420,7 +420,7 @@ func handleInspectH2(outer *http.Request, clientTLS, upstreamTLS *tls.Conn, host
 	// racing this check (shutdown fires after it) is still caught by the drain's
 	// per-tick GOAWAY re-fire and the deadline backstop.
 	if h2InspectShuttingDown.Load() {
-		logger.Printf("SSL_INSPECT(h2) refusing new tunnel %q during shutdown drain", sanitizeLog(hostOnly))
+		logger.Printf("SSL_INSPECT(h2) refusing new tunnel %q during shutdown drain", logDestHost(hostOnly))
 		return
 	}
 
@@ -439,7 +439,7 @@ func handleInspectH2(outer *http.Request, clientTLS, upstreamTLS *tls.Conn, host
 	//lint:ignore SA1019 temporary compatibility bridge: x/net v0.59 deprecated this x/net/http2 API; kept until the inspected-H2 path migrates to Go's stdlib HTTP/2 APIs.
 	upstreamCC, err := tr.NewClientConn(upstreamTLS)
 	if err != nil {
-		logger.Printf("SSL_INSPECT(h2) upstream client-conn %q: %v", sanitizeLog(hostOnly), err)
+		logger.Printf("SSL_INSPECT(h2) upstream client-conn %q: %v", logDestHost(hostOnly), logDestErr(err, hostOnly))
 		return
 	}
 	// Explicitly close the upstream client conn on teardown so the origin gets a
@@ -574,7 +574,7 @@ func handleH2StreamOutcome(w http.ResponseWriter, out exchangeOutcome, req *http
 		if out.resp != nil {
 			out.resp.Body.Close() //nolint:errcheck // best-effort; avoid an fd leak on this near-impossible path
 		}
-		logger.Printf("SSL_INSPECT(h2) unexpected 101 upgrade for %q — failing stream", sanitizeLog(hostOnly))
+		logger.Printf("SSL_INSPECT(h2) unexpected 101 upgrade for %q — failing stream", logDestHost(hostOnly))
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 	case exDeliverError:
 		// Delivery failed AFTER the response headers were committed (upstream body

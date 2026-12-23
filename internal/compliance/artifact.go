@@ -111,6 +111,11 @@ type BinaryInfo struct {
 	GoVersion string
 	Main      string
 	Deps      []BinaryModule
+	// Revision is the commit the Go toolchain stamped into the binary
+	// (vcs.revision), empty when it was built without VCS stamping. Dirty
+	// reports vcs.modified: the build tree had uncommitted changes.
+	Revision string
+	Dirty    bool
 }
 
 // ReadBinary reads the module list the Go linker embedded in the binary at
@@ -122,6 +127,14 @@ func ReadBinary(path string) (*BinaryInfo, error) {
 		return nil, fmt.Errorf("read build info of %s: %w", path, err)
 	}
 	out := &BinaryInfo{GoVersion: bi.GoVersion, Main: bi.Main.Path}
+	for _, st := range bi.Settings {
+		switch st.Key {
+		case "vcs.revision":
+			out.Revision = st.Value
+		case "vcs.modified":
+			out.Dirty = st.Value == "true"
+		}
+	}
 	for _, d := range bi.Deps {
 		m := BinaryModule{Path: d.Path, Version: d.Version}
 		if d.Replace != nil {

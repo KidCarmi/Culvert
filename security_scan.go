@@ -139,7 +139,7 @@ func safeDPIScan(data []byte) (pattern string, matched bool) {
 
 // scanBlock sends a 403 Forbidden response to a plain http.ResponseWriter.
 func scanBlock(w http.ResponseWriter, host, reason, source string) {
-	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", sanitizeLog(host), source, reason)
+	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", logDestHost(host), source, reason)
 	body := fmt.Sprintf("Blocked by %s scan: %s", strings.ToUpper(source), reason)
 	http.Error(w, body, http.StatusForbidden)
 }
@@ -147,7 +147,7 @@ func scanBlock(w http.ResponseWriter, host, reason, source string) {
 // scanBlockConn sends a 403 Forbidden HTTP/1.1 response to a raw connection
 // (used inside SSL-inspect tunnels where http.ResponseWriter is not available).
 func scanBlockConn(br blockResponder, host, reason, source string) {
-	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", sanitizeLog(host), source, reason)
+	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", logDestHost(host), source, reason)
 	body := fmt.Sprintf("Blocked by %s scan: %s\r\n", strings.ToUpper(source), reason)
 	br.blockBeforeResponse("text/plain; charset=utf-8", body)
 }
@@ -247,7 +247,7 @@ func (o *overflowSignalReader) Read(p []byte) (int, error) {
 func logScanLimitExceeded(host, clientIP string, maxBytes int64) {
 	secscan.AddScanSkipped()
 	if logger != nil {
-		logger.Printf("SCAN: response from %s exceeds scan limit (%d bytes), forwarded unscanned", sanitizeLog(host), maxBytes)
+		logger.Printf("SCAN: response from %s exceeds scan limit (%d bytes), forwarded unscanned", logDestHost(host), maxBytes)
 	}
 	// HasSubscriber gate: unlike scan_timeout — whose rate is bounded by
 	// construction, since every fire costs a multi-second scan budget — this
@@ -298,7 +298,13 @@ func secScanStatusMapRemote(counters secscan.CounterSnapshot) map[string]interfa
 		"scan_svc_mode": "remote",
 		"scan_svc_url":  redactURLUserinfo(globalRemoteScanner.URL()),
 	}
-	if status, err := globalRemoteScanner.Status(); err == nil {
+	status, err := globalRemoteScanner.Status()
+	// F-019: this node's own summary of engine readiness, computed from the
+	// reply BEFORE the merge below and set after it, so the far end's
+	// engines_ready (which describes the scan service, not this node) never
+	// stands in for it.
+	enginesReady := summarizeRemoteEngines(remoteEngineStates(status, err == nil)).statusValue()
+	if err == nil {
 		for k, v := range status {
 			m[k] = v
 		}
@@ -320,6 +326,7 @@ func secScanStatusMapRemote(counters secscan.CounterSnapshot) map[string]interfa
 		logger.Printf("ScanSvc: status probe failed for %q: reason=%s",
 			sanitizeLog(redactURLUserinfo(globalRemoteScanner.URL())), sanitizeLog(reason))
 	}
+	m["engines_ready"] = enginesReady
 	// Always include local threat feed stats (feeds run locally even with remote scanning).
 	feedTotal, feedLastSync, feedInterval := globalThreatFeed.Stats()
 	m["threat_feed_entries"] = feedTotal
@@ -455,5 +462,9 @@ func secScanStatusMap() map[string]interface{} {
 	if feedErr != "" {
 		m["threat_feed_sync_error"] = feedErr
 	}
+	// F-019: one summary of whether any body scan engine can give a verdict,
+	// so a consumer does not have to infer it from yara_rules and
+	// clamav_status. Additive; every key above is unchanged.
+	m["engines_ready"] = summarizeEngines(localEngineStates()).statusValue()
 	return m
 }

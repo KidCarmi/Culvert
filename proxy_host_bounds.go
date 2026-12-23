@@ -542,7 +542,7 @@ func rejectZonedDestHost(w http.ResponseWriter, r *http.Request, clientIP, reqID
 	atomic.AddInt64(&statBlocked, 1)
 	http.Error(w, "Bad Request: invalid host", http.StatusBadRequest)
 	recordRequest(clientIP, r.Method, r.Host, "INVALID_HOST", "ipv6-zone", "", "", "")
-	logger.Printf("INVALID_HOST %s -> %q {req_id=%s action=block source=ipv6-zone}", clientIP, sanitizeLog(r.Host), reqID)
+	logger.Printf("INVALID_HOST %s -> %q {req_id=%s action=block source=ipv6-zone}", clientIP, logDestHost(r.Host), reqID)
 	return true
 }
 

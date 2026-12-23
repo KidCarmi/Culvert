@@ -1731,6 +1731,50 @@ jobs:
           sha256sum $FILES > "subjects-${{ matrix.goos }}-${{ matrix.goarch }}.txt"
           cat "subjects-${{ matrix.goos }}-${{ matrix.goarch }}.txt"
 
+      # Artifact-bound compliance verdict (compliance/README.md). One JSON per
+      # binary, issued from the binary itself and bound to its digest, to the
+      # registry content and to this commit, so it cannot be reused for another
+      # file or survive a change of the rules. The expected digest is the
+      # subjects line just written: the same evidence SLSA provenance attests.
+      # A file that is not verified (wrong digest, undeclared module, notices
+      # that do not cover it, an unrecorded source obligation) fails the leg.
+      # The supplier-approval result for the commercial profile is RECORDED in
+      # the verdict and deliberately not enforced here: this job publishes the
+      # open-source release, and enforcing it would stop that release over
+      # commercial licences that are an owner decision. A commercial channel
+      # checks the same file with `verify-verdict -require-approval`.
+      # linux/amd64 leg only: it is the leg that holds the notices. The other
+      # five binaries have no verdict yet.
+      - name: Artifact-bound compliance verdicts (linux/amd64 leg)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          set -euo pipefail
+          for pair in "culvert-linux-amd64:culvert" \
+                      "culvert-maint-linux-amd64:culvert-maint"; do
+            BIN="${pair%%:*}"; NAME="${pair##*:}"
+            VERDICT="compliance-verdict.${BIN}.json"
+            EXPECTED="$(awk -v f="$BIN" '$2 == f { print $1 }' subjects-linux-amd64.txt)"
+            [ -n "$EXPECTED" ] || { echo "::error::no recorded digest for $BIN"; exit 1; }
+            go run ./cmd/compliancecheck approve -profile commercial-binary \
+              -artifact "$BIN" -expected-digest "$EXPECTED" \
+              -notices "THIRD_PARTY_NOTICES.${NAME}.txt" \
+              -source-revision "$GITHUB_SHA" -o "$VERDICT"
+            go run ./cmd/compliancecheck verify-verdict -verdict "$VERDICT" \
+              -artifact "$BIN" -profile commercial-binary
+            cosign sign-blob --yes --bundle "${VERDICT}.sigstore.json" "$VERDICT"
+          done
+
+      - name: Stage compliance verdicts + signature bundles (draft, linux/amd64 leg)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          draft: true
+          files: |
+            compliance-verdict.culvert-linux-amd64.json
+            compliance-verdict.culvert-linux-amd64.json.sigstore.json
+            compliance-verdict.culvert-maint-linux-amd64.json
+            compliance-verdict.culvert-maint-linux-amd64.json.sigstore.json
+
       # Staged as a DRAFT — see the note in catalog-pipeline. publish-release
       # is the only job that makes this release public.
       - name: Stage proxy release asset + signature bundle (draft)

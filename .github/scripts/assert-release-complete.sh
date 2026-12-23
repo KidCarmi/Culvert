@@ -92,6 +92,13 @@ for notices in THIRD_PARTY_NOTICES.culvert.txt THIRD_PARTY_NOTICES.culvert-maint
   need "${notices}.sigstore.json"
 done
 
+# Artifact-bound compliance verdicts: the record that the released linux/amd64
+# binaries are the files that were checked, under the rules as they stood.
+for verdict in compliance-verdict.culvert-linux-amd64.json compliance-verdict.culvert-maint-linux-amd64.json; do
+  need "$verdict"
+  need "${verdict}.sigstore.json"
+done
+
 need "culvert-release-catalog-${TAG}.tar.gz"
 
 # SLSA provenance: the generator names the file after the repository, so match
