@@ -1657,3 +1657,65 @@ An extraction made by an engineering-lead decision for ADR-0066 (MGT-001,
 - **Not done.** Stage 2 (moving each owner's apply decision inward, then
   binding the rows) and stage 3 (default_action, after the word-type move)
   are separate decisions.
+
+### Admission restore decision of admin_settings.json (MOVE, 2026-12-14, stacked on the decode extraction)
+
+ADR-0066 (MGT-001), "Option B, stage 2", admission family. It is recorded here
+because it adds two exported methods to `internal/admission`.
+
+- **Why.** After stage 1 a harness reader can decode `admin_settings.json`
+  from an internal package. It still had to RESTATE what a stored IP-filter
+  mode and list, or a stored rate limit and exempt list, do to a live owner.
+  A restated mapping proves the restatement, not the product: dropping the
+  list restore or changing the window in `applyAdminSecurity` left a row
+  built on it green.
+- **Owner.** `internal/admission` owns the restore decision:
+  - `(*IPFilter).ApplySaved(SavedIPFilter{Saved, Mode, Entries})`. A saved
+    mode and list (RC3, `ip_filter_saved`) REPLACE the start-up ones, off and
+    empty included. In a file without the marker, an empty mode restores
+    nothing, and a non-empty mode is installed verbatim with the entries
+    APPENDED to the start-up entries. Each is one lock and one view publish.
+  - `(*RateLimiter).ApplySaved(SavedRateLimit{Saved, RPM, Exemptions})`. A
+    positive RPM configures RPM per minute, and a saved 0
+    (`rate_limit_saved`) turns the limiter off. Any other value keeps the
+    start-up limit. The exemptions are APPENDED whatever the limit.
+    `SavedRateLimit.Refused` names the saved negative value main logs.
+
+  Both return the skipped invalid entries.
+- **Stays main.** Decoding (`internal/adminsettings`), the call order in
+  `applyAdminSecurity`, persistence, and every other admission writer:
+  - the admin API (`apiSecurity`);
+  - config-version rollback;
+  - config import;
+  - the CP→DP snapshot apply;
+  - start-up seeding.
+- **Behaviour.** The final filter and limiter state is unchanged.
+  `TestApplySaved_DifferentialAgainstInline` compares a frozen copy of the
+  inline restore (main `cc6c4daff`, after RC3) over 19,200 combinations of
+  start-up state, saved markers, mode, list, RPM and exempt list (0
+  differences), and its negative control detects seven wrong decisions. One
+  internal difference: for a file without the marker, the inline restore
+  published two IP filter views (`SetMode`, then `AddAll`) and the method publishes one, so the
+  boot-time view "new mode, old list" no longer exists. No log line,
+  audit text or wire form changed.
+- **Evidence.**
+  - The MGT-001 rows `proxy.security.ip_filter_mode` and
+    `proxy.security.rate_limit_rpm` reload `admin_settings.json` through
+    `adminsettings.Load` and a fresh owner's `ApplySaved`.
+  - Before the move, the same rows had to restate the mapping. Four mutations
+    of the inline decision then left them green:
+    - drop the list restore;
+    - drop `SetMode`;
+    - drop `Configure`;
+    - change the window to one second.
+  - After the move, the same mutations of `ApplySaved` fail them.
+  - Both rows declare `Traffic` (design §16.6). The probes send CONNECTs
+    through the real proxy handler from chosen loopback client addresses and
+    read the mode or the limit off the answers. With the proxy's IP-filter
+    and rate-limit checks compiled out, both rows fail.
+- **Not done.**
+  - `ip_list` and `rate_limit_exempt` stay in the baseline. The audit entry
+    of `POST /api/security` does not name the entry an `ipAdd` or
+    `rateLimitExemptAdd` added.
+  - The restore semantics are moved, not changed. RC3 (#2309) decided the
+    saved-authoritative ones.

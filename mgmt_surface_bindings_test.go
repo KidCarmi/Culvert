@@ -113,6 +113,36 @@ func mgmtBindings() []binding {
 			Engine:     mgmtPACEndpointEngine(),
 		},
 		{
+			// advanced_admin, cluster-synced; persisted in admin_settings.json
+			// and restored by internal/admission's ApplySaved. "" (off) is
+			// accepted but is not a probe: a filter that is off is also what
+			// a fresh owner holds, so its persists check would be vacuous.
+			// TestSecurityIPFilterOff_* and the RC3 saved-marker tests pin it.
+			Capability: "proxy.security.ip_filter_mode",
+			Method:     http.MethodPost,
+			Path:       "/api/security",
+			Valid:      []string{"allow", "block"},
+			Invalid:    []string{"permit", "ALLOW", "block "},
+			Traffic:    true, // decides which client addresses the proxy serves
+			Writer:     RoleAdmin,
+			Write:      mgmtWriteReplaces,
+			Engine:     mgmtIPFilterModeEngine(),
+		},
+		{
+			// advanced_admin, cluster-synced; as above, 0 (off) included.
+			// The values are small because the data-path probe sends one
+			// request more than the limit allows.
+			Capability: "proxy.security.rate_limit_rpm",
+			Method:     http.MethodPost,
+			Path:       "/api/security",
+			Valid:      []string{"4", "7"},
+			Invalid:    []string{"-1", "-600"},
+			Traffic:    true, // decides how many requests the proxy serves
+			Writer:     RoleAdmin,
+			Write:      mgmtWriteReplaces,
+			Engine:     mgmtRateLimitRPMEngine(),
+		},
+		{
 			// secret: the session HMAC key (env, live signing key, persisted
 			// GUI rotation). The GET /api/session-secret status route is the
 			// one most likely to be changed to echo it.
