@@ -296,7 +296,31 @@ suite by construction).
 
 ## 12. Verification
 
-See the pull request body for the exact commands and results at the pushed SHA.
+Toolchain from `go.mod`: `toolchain go1.27.5`, and `go version` agrees. Linter
+from the gate that blocks the change, not from `PATH`:
+`GOTOOLCHAIN=go1.27.5 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`,
+the version `.github/workflows/pr-fast-gate.yml:281` installs.
+
+| Check | Command | Result |
+|---|---|---|
+| Red before the fix | `go test ./ -run TestSourceGate_ -count=1` at `2697db1` behaviour | 2 failures: `requested "/urlhaus"` on both fault branches; the positive control passed |
+| Red before the fix (second half) | `go test ./internal/threatfeed/ -run TestApplySources_ -count=1` with `markLocked` and the write condition reverted | 2 failures: `ahead = []`, and the URL still on disk |
+| Whole module | `go test ./... -count=1` | PASS, 146 packages, exit 0 (root package 455 s) |
+| Owner package | `go test ./internal/threatfeed/ -count=1` | PASS |
+| Root, touched areas re-run at the final tree | `go test ./ -run 'TestSourceGate_\|TestFeedSources_\|TestLoadAdminSettings_\|TestStartupSequence' -count=1` | PASS |
+| The gate's own lint command | `golangci-lint run --timeout=10m --new-from-rev origin/main` | **0 issues** |
+| Full-tree lint | `golangci-lint run --timeout=20m` | 168 pre-existing issues, none attributable to a function this change touched. `cyclop`, `funlen` and `gocognit` attribute to a DECLARATION line, which `--new-from-rev` cannot see, so this pass is the one that matters: no `ApplySources`, `statusLocked`, `LoadAdminSettings`, `RefuseSources` or `releaseThreatFeedSourceGate` finding |
+| The one complexity finding in a touched FILE | `gocognit -top 3` on `admin_settings.go` at `origin/main` and at HEAD | `saveAdminSettingsWithOverrides` = **33 at both**; pre-existing, and not a function this change touches |
+| Instruction/guidance integrity | `python3 docs/agent-context/check.py` | PASS (108 blocks, 497 navigation links, 117 route edges) |
+| Product contracts | `go run ./cmd/contractcheck impact -base origin/main` | Names CLU-010, POL-007, POL-900 as contracts whose code is touched. **None is amended**: the change adds no snapshot field, capture, authority flag or publication (CLU-010), touches no default-action owner or derivation (POL-007, POL-900), and edits only three early-return branches of `LoadAdminSettings` plus a new package-level latch. Their tests stand and pass. No `amended`/`retired` record is required |
+
+Not run, and why: the hosted Fast PR Gate and CodeQL (they run on the pull
+request, and a passing local check is not a passing merge gate); the real
+suppliers (the package refuses any non-loopback feed request under test by
+construction — `RefuseSupplierRequestsForTest`, and the authenticated abuse.ch
+export remains verified only against a local stand-in, as #2481 recorded);
+`-race` on the whole module (the touched owner package has its own `race_on`
+build-tagged suite and the full module run above includes it).
 
 ## 13. Residual risk
 
