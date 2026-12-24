@@ -50,6 +50,17 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **The image's default command now persists session revocations.** The
+  `Dockerfile` `CMD` passed no `-revocations-file`, so a container started with
+  the image's own command (`docker run`, Kubernetes, or any orchestrator that
+  does not override it) kept logouts and account-deletion revocations in memory
+  only. With a session signing key that survives a restart
+  (`CULVERT_SESSION_SECRET`, `session_secret`, or a key rotated in the admin
+  UI, which is saved under `/data`), a restart brought a logged-out admin
+  cookie back for the rest of its lifetime. The CMD now passes
+  `-revocations-file /data/revocations.json`, the path both Compose files use.
+  Compose deployments were not affected. A deployment that overrides the
+  command must still pass the flag itself.
 - **Disguised files are refused on nodes without a scanner too (`CHAOS-129`).**
   Two blocks decide from a response's first bytes alone: a file whose content
   contradicts its `Content-Type` (`POLYGLOT_BLOCKED`), and a file whose content
