@@ -12760,8 +12760,13 @@ async function cdrRevokeOrphanCredential(fingerprint) {
     `Revoking it makes Sluice refuse it from now on. This node does not hold that credential, so its enrolled instances keep working.`,
     'Revoke on Sluice')) return;
   try {
-    await api('/api/cdr/instances/revoke', { method: 'POST', body: { fingerprint, reason: 'orphaned enrollment (admin GUI)' } });
-    cdrShowEnrollResult('Sluice revoked credential ' + fingerprint + '. Enroll the instance again with a new one-time token.');
+    const d = await api('/api/cdr/instances/revoke', { method: 'POST', body: { fingerprint, reason: 'orphaned enrollment (admin GUI)' } });
+    // Sluice can revoke while this node fails to save that fact: the entry then
+    // stays unsettled and still counts against the limit on open enrollments.
+    const unsaved = (d && d.receiptsUnrecorded && d.receiptsUnrecorded.length) || (d && d.localPruned === false);
+    cdrShowEnrollResult('Sluice revoked credential ' + fingerprint + '. ' + (unsaved
+      ? 'This node could not save that result, so the entry stays listed. Once the node can write to its data directory again, use "Check with Sluice" on the entry to settle it.'
+      : 'Enroll the instance again with a new one-time token.'));
   } catch (e) { cdrShowEnrollResult('The revocation failed: ' + e.message); }
   cdrLoadInstances();
 }
