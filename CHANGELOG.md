@@ -9,6 +9,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **An enrollment of a CDR instance that did not finish can be settled from the
+  console.** When the answer from Sluice is lost, or the issued credential
+  cannot be saved, the node keeps a record of the operation, and Sluice may
+  trust a credential the node does not hold. Settling that needed
+  `POST /api/cdr/instances/enroll/recover` and a revoke by fingerprint, which
+  the console did not offer; the failed enrollment only showed a passing
+  message naming the API path. CDR → Instances now shows an "Enrollments that
+  need attention" panel while such a record exists. An admin can ask Sluice
+  what happened and reads the answer in plain words, and can revoke a
+  credential that was issued but not stored. The panel is hidden when nothing
+  is unsettled. It calls the existing endpoints; no API, enrollment or
+  revocation behaviour changes.
 - **Diagnostics and the dashboard say when nothing is scanning.** Three
   additions, none of which changes scanning, blocking, failure behaviour or
   `/health` and `/ready`. A node that sends content to a remote scan service
