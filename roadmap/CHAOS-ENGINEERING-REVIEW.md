@@ -1524,6 +1524,36 @@ the highest claimed anywhere is 151 and this round takes 152 and will not move.
 and are NOT duplicated: they occupy the scan-outcome plane, this round the
 threat-list source gate, and nothing of either branch's behavior is mixed in.**
 
+The 2026-12-24 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-24.md) —
+CHAOS-152 (THE GATE THAT OPENED ON THE ONE ANSWER IT WAS BUILT TO REFUSE). An
+operator turned a third-party threat list off because their organisation does
+not hold that supplier's terms; a read fault on `admin_settings.json` — EACCES
+after a restore, EIO on a failing volume, or JSON torn by a power loss — put the
+node back to asking every supplier for everything on the next boot, and a node
+that had configured an abuse.ch Auth-Key asked for the credential-less export
+instead. The startup gate #2481 built one day earlier for exactly this
+("scheduled rounds wait for it, so a node restarting with a list turned off
+sends that supplier nothing from the defaults", `scanning_startup.go:68-71`) has
+TWO states where the decision has THREE: `LoadAdminSettings` reaches
+`applyAdminThreatFeedSources` only on a file it DECODED, and the release at
+`persistent_admin_state_startup.go:69` ran unconditionally over the two faults
+in between. The same PR's per-list panel then reported the compiled default as
+`Enabled: true` and `healthy`. Fixed by giving the gate its third state
+(`RefuseSources`): a node that does not know the choice requests NO list, keeps
+enforcing the copy it already downloaded, and reports every list as failing with
+the reason — freshness is paid, coverage is not, and an operator who re-states
+the choice through the API recovers without a restart. The round also closes the
+second half in the same PR's one new mutator: `ApplySources` published a removal
+to the request path without reporting it to the write-generation ledger (the
+only production writer of `tf.urls`/`tf.domains` that did not), and gated its
+save on a DOMAIN-entry count, so a removal that touched the URL table alone was
+never written. The common-case freshness cost, the feed's lack of a durable
+record of its own choice, and last-writer-wins ownership of a host both lists
+name are recorded as the open half. Id claimed in a committed placeholder row
+before any code per the 2026-09-25 amendment, checked against `origin/main` at
+`2697db1`.
+
 The 2026-12-23 round is recorded in
 [the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-23.md) —
 CHAOS-151 (THE ON-SWITCH THAT WAS NEVER WRITTEN DOWN). An operator enabled a

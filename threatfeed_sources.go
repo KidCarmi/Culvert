@@ -90,6 +90,32 @@ func apiSecFeedSources(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// releaseThreatFeedSourceGate ends the startup hold on scheduled threat-list
+// rounds (HoldSources, scanning_startup.go) once this node knows what the
+// operator chose — and refuses it when the node does NOT.
+//
+// CHAOS-152: the release used to be unconditional, and LoadAdminSettings
+// reaches applyAdminThreatFeedSources only on a file it decoded. A settings
+// file that exists and cannot be read, and one quarantined as corrupt, both
+// left the choice at the compiled DefaultSources() — both lists on, no
+// Auth-Key — and the round that followed asked every supplier for its list,
+// which is exactly the request the gate exists to prevent. A node that had
+// configured an Auth-Key fell back to the credential-less export, so the
+// supplier saw unauthenticated traffic from the one customer who presented a
+// credential. Refusing keeps the node on its last downloaded copy, which is
+// enforcement unchanged and freshness degraded, and that is the right way
+// round for an outbound request the operator may have revoked.
+func releaseThreatFeedSourceGate() {
+	// Enabled() is false when startThreatFeedIfEnabled returned before Init:
+	// the feed does not run on this node, there is no round to gate and no
+	// request to refuse, so reporting an unknown choice would be noise.
+	if adminSettingsChoiceUnavailable.Load() && globalThreatFeed.Enabled() {
+		globalThreatFeed.RefuseSources("the admin settings file exists and could not be read or decoded")
+		return
+	}
+	globalThreatFeed.ReleaseSources()
+}
+
 // snapshotThreatFeedSources records the current choice for persistence.
 func snapshotThreatFeedSources(s *AdminSettings) {
 	src := globalThreatFeed.Sources()
