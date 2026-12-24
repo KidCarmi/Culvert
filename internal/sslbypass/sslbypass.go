@@ -322,6 +322,66 @@ func (m *Matcher) Add(p string) error {
 	return nil
 }
 
+// ValidatePatterns reports whether every pattern in the list compiles, without
+// installing anything and without touching the matcher. It is the pre-apply
+// validator a DOOR uses to judge a candidate list before it commits to it —
+// the counterpart of catoverride.Normalize and urlcat.ValidateEntries, which
+// exist so a control-plane snapshot carrying one bad entry is refused WHOLE
+// rather than applying every other slice around the one that failed
+// (CHAOS-153). Pure: safe to call on any list, from any goroutine.
+//
+// An empty or nil list is valid: "the operator cleared it" and "the leader
+// proved nothing" are both decisions the caller owns, not compile errors.
+func ValidatePatterns(patterns []string) error {
+	_, err := compileAll(patterns)
+	return err
+}
+
+// AddAll appends every pattern that is not already present, as ONE
+// all-or-nothing change: if ANY of them fails to compile, nothing is installed
+// and the matcher is exactly as it was.
+//
+// This exists because Add is per-pattern, and a door that loops over a batch
+// calling Add leaves the patterns before the first bad one LIVE while it
+// reports the batch as rejected — a decryption bypass the operator was told
+// did not happen, with no audit entry, no config version and no cluster
+// publication behind it (CHAOS-153). set() already holds the all-or-nothing
+// contract for a wholesale replace; AddAll is that contract for an append.
+//
+// Returns the number of patterns actually appended (already-present patterns
+// are no-ops, as in Add).
+func (m *Matcher) AddAll(patterns []string) (int, error) {
+	// Compile OUTSIDE the lock and BEFORE any mutation: the whole batch has to
+	// be judged before the first byte of it can take effect.
+	if _, err := compileAll(patterns); err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	added := 0
+	for _, p := range patterns {
+		if slices.Contains(m.raw, p) {
+			continue
+		}
+		bp, err := compilePattern(p)
+		if err != nil {
+			// Unreachable: compileAll above accepted every pattern, and
+			// compilePattern is pure. Kept so a future change to either cannot
+			// install a half-applied batch without failing this branch first.
+			return added, err
+		}
+		m.raw = append(m.raw, p)
+		m.compiled = append(m.compiled, bp)
+		added++
+	}
+	if added > 0 {
+		m.emptyAuth.Store(true)
+		m.rev++
+		m.gens.Mutated(m.path)
+	}
+	return added, nil
+}
+
 // Remove deletes a pattern by exact string match. Returns true if removed.
 func (m *Matcher) Remove(p string) bool {
 	m.mu.Lock()

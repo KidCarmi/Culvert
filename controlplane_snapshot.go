@@ -23,6 +23,7 @@ import (
 	"github.com/KidCarmi/Culvert/internal/provenance"
 	"github.com/KidCarmi/Culvert/internal/scanner"
 	"github.com/KidCarmi/Culvert/internal/session"
+	"github.com/KidCarmi/Culvert/internal/sslbypass"
 	"github.com/KidCarmi/Culvert/internal/urlcat"
 )
 
@@ -604,6 +605,27 @@ func validateSnapshotStructure(snap ConfigSnapshot) error {
 		urlCatHosts
 	if agg > maxSnapAggregateEntries {
 		return fmt.Errorf("config snapshot aggregate host-scale entries=%d exceeds cap %d (too large to sync in one CP↔DP frame)", agg, maxSnapAggregateEntries)
+	}
+	// SSL bypass patterns (CHAOS-153). This is the one host-scale slice in the
+	// snapshot whose entries turn inspection OFF — a match relays the CONNECT
+	// undecrypted, so DLP, ClamAV, YARA, CDR and DPI never see the bytes — and
+	// it was the only one with no pre-apply validation: compilability was first
+	// tested in SetFromPeer at apply, where the failure is logged and the rest
+	// of the snapshot STILL LANDS. A leader narrowing its bypass list therefore
+	// left every data plane on its older, WIDER list while that same snapshot's
+	// policy rules, blocklist and taxonomy applied — the fleet enforcing new
+	// policy against stale exemptions, the same torn state the two gates above
+	// and below this one exist to prevent. Judged here so callers reject the
+	// ENTIRE snapshot before any slice applies; the SetFromPeer check stays as
+	// defense in depth, exactly as ReplaceAllChecked does for url_categories.
+	//
+	// nil is NOT validated: an absent list is "the leader proved nothing"
+	// (CLU-010) and must keep reaching apply as absent. A non-nil empty list is
+	// an authoritative clear and compiles trivially.
+	if snap.SSLBypassPatterns != nil {
+		if err := sslbypass.ValidatePatterns(snap.SSLBypassPatterns); err != nil {
+			return fmt.Errorf("config snapshot ssl_bypass_patterns invalid: %w", err)
+		}
 	}
 	// Per-category host cap (§19, whole-snapshot 10k gate): the DP apply used
 	// to reject only the URL-category SLICE (ReplaceAllChecked), so a snapshot
