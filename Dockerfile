@@ -264,6 +264,10 @@ ENTRYPOINT ["./culvert"]
 #   -ui-users-file  → Admin roster (CRITICAL: without this, the setup-wizard
 #                     admin is in memory only and every restart reopens the
 #                     unauthenticated first-run window)
+#   -revocations-file → Session revocations (without this, a logout or an
+#                     account deletion is undone by a restart whenever the
+#                     session signing key is stable: CULVERT_SESSION_SECRET,
+#                     or a key rotated in the admin UI)
 #   -clamav-addr    → Injected by docker-compose via the clamav sidecar
 CMD ["-port", "8080", "-ui-port", "9090", \
      "-ca-path",        "/data/ca.bundle", \
@@ -273,4 +277,5 @@ CMD ["-port", "8080", "-ui-port", "9090", \
      "-geoip-db",       "/app/GeoLite2-Country.mmdb", \
      "-yara-rules-dir", "/app/yara", \
      "-threat-feed-db", "/data/threatfeeds.json", \
-     "-ui-users-file",  "/data/ui_users.json"]
+     "-ui-users-file",  "/data/ui_users.json", \
+     "-revocations-file", "/data/revocations.json"]

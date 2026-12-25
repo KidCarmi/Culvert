@@ -98,6 +98,10 @@ Revocation persistence is **opt-in and off by default**:
 With it unset, every revocation — logout and account deletion alike — is lost
 on the next restart.
 
+Both shipped Compose files and the image's own `CMD` pass it. A deployment that
+overrides the container command replaces the whole `CMD`, so it must pass the
+flag itself.
+
 **This interacts with the session signing key, and the combination is what makes
 it dangerous.** If the signing key is random per restart (the single-node
 default), a restart invalidates every cookie anyway, so losing the revocation
