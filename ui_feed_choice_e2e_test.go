@@ -39,7 +39,11 @@ func TestUIE2E_LostFeedChoiceIsChosenAgain(t *testing.T) {
 	if err := assert.Locator(page.Locator(`[data-click="toggleFeedSource"]`)).ToHaveCount(0); err != nil {
 		t.Fatalf("one-list switches offered while the choice is unknown: %v", err)
 	}
-	if err := openphish.Check(); err != nil {
+	if err := urlhaus.Check(); err != nil {
+		t.Fatal(err)
+	}
+	// The key must arrive with the choice: the first download can follow at once.
+	if err := page.Locator("#sec-feed-urlhaus-key").Fill(feedTestKey); err != nil {
 		t.Fatal(err)
 	}
 	if err := page.Locator(`[data-click="saveFeedChoice"]`).Click(); err != nil {
@@ -51,7 +55,8 @@ func TestUIE2E_LostFeedChoiceIsChosenAgain(t *testing.T) {
 	if err := assert.Locator(page.Locator(`[data-click="toggleFeedSource"]`)).ToHaveCount(2); err != nil {
 		t.Fatalf("the normal controls did not return: %v", err)
 	}
-	if src := tf.Sources(); src.URLhaus || !src.OpenPhish || tf.SourcesUnconfirmed() {
-		t.Fatalf("sources=%+v unconfirmed=%v, want only OpenPhish, confirmed", src, tf.SourcesUnconfirmed())
+	if src := tf.Sources(); !src.URLhaus || src.OpenPhish || src.URLhausAuthKey != feedTestKey || tf.SourcesUnconfirmed() {
+		t.Fatalf("urlhaus=%v openphish=%v key_restored=%v unconfirmed=%v, want URLhaus with its key, confirmed",
+			src.URLhaus, src.OpenPhish, src.URLhausAuthKey == feedTestKey, tf.SourcesUnconfirmed())
 	}
 }

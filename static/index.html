@@ -10304,7 +10304,8 @@ function renderFeedSources(view) {
       + '</div>' + btn + '</div>';
   }).join('') + (isAdmin && lost ? '<div><button class="btn sm" data-click="saveFeedChoice">Save list choice</button></div>' : '');
   const ks = document.getElementById('sec-feed-key-state');
-  if (ks) ks.textContent = view.urlhaus_auth_key_set ? 'A key is saved.' : 'No key saved.';
+  if (ks) ks.textContent = view.urlhaus_auth_key_set ? 'A key is saved.'
+    : lost ? 'No key saved. If you use one, enter it here first: it is saved together with the list choice.' : 'No key saved.';
 }
 
 async function loadFeedSources() {
@@ -10355,6 +10356,12 @@ async function saveFeedChoice() {
       'Save choice');
     if (!ok) return;
   }
+  // The first download can start as soon as the choice is saved, so an entered
+  // key goes with it: saved later, that request would go out without the key.
+  const el = document.getElementById('sec-feed-urlhaus-key');
+  const key = (el.value || '').trim();
+  if (key) body.urlhaus_auth_key = key;
+  el.value = '';
   postFeedSources(body, 'List choice saved.');
 }
 
