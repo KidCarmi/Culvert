@@ -329,6 +329,9 @@ func TestScanException_FollowUpRowIsNotCountedAsARequestOrABlock(t *testing.T) {
 		setup(t)
 		url, host := exceptionOrigin(t, body, false)
 		allowRuleFor(t, "f018-counters", host, nil)
+		// A difference, like the others: the host is 127.0.0.1 with a random
+		// port, which an earlier test's origin may have used.
+		top0, _ := topHosts.count(host)
 		t0, b0, f0 := atomic.LoadInt64(&statTotal), atomic.LoadInt64(&statBlocked), atomic.LoadInt64(&statFileBlocked)
 		const n = 5
 		for range n {
@@ -338,7 +341,7 @@ func TestScanException_FollowUpRowIsNotCountedAsARequestOrABlock(t *testing.T) {
 		}
 		top, _ = topHosts.count(host)
 		return atomic.LoadInt64(&statTotal) - t0, atomic.LoadInt64(&statBlocked) - b0, atomic.LoadInt64(&statFileBlocked) - f0,
-			top, len(rowsFor(host, scanIncompleteStatus))
+			top - top0, len(rowsFor(host, scanIncompleteStatus))
 	}
 
 	cTotal, cBlocked, cFile, cTop, cRows := run(t, func(t *testing.T) { inspectionEngines(t, cleanClam{}, "") })

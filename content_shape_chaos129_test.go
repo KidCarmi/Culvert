@@ -392,6 +392,7 @@ func TestCHAOS129_PlainHTTP_ShapeReadErrorFailsClosed(t *testing.T) {
 // exactly the same posture. Fixing only the plain-HTTP leg would have left a
 // differential between the two legs of one gateway.
 func TestCHAOS129_Inspect_PolyglotBlockedWithNoScannerConfigured(t *testing.T) {
+	snapshotDPIScanner(t)
 	if bodyNeedsBuffering("text/plain") {
 		t.Fatal("fixture precondition: this gate must run with no scanner active")
 	}
@@ -423,6 +424,25 @@ func TestCHAOS129_Inspect_PolyglotBlockedWithNoScannerConfigured(t *testing.T) {
 // default posture. The origin body must also be CLOSED by nobody but the
 // caller on a clean pass — a leaked upstream body holds a connection.
 func TestCHAOS129_Inspect_CleanBodyPassesIntact(t *testing.T) {
+	t.Run("no scanner", func(t *testing.T) {
+		snapshotDPIScanner(t)
+		requireCleanInspectBodyIntact(t, false)
+	})
+	// The scanner's own reassembly must keep the origin's Close too.
+	t.Run("scanner on", func(t *testing.T) {
+		snapshotDPIScanner(t)
+		if err := dpiScanner.Add("pattern-not-in-the-body"); err != nil {
+			t.Fatal(err)
+		}
+		requireCleanInspectBodyIntact(t, true)
+	})
+}
+
+func requireCleanInspectBodyIntact(t *testing.T, scanner bool) {
+	t.Helper()
+	if bodyNeedsBuffering("text/plain") != scanner {
+		t.Fatalf("fixture precondition: scanner active = %v, want %v", !scanner, scanner)
+	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet,
 		"https://files.example.com/notes.txt", http.NoBody)
 	payload := []byte("ordinary inspected content " + strings.Repeat("y", 7000))

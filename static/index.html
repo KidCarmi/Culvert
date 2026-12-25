@@ -4378,6 +4378,27 @@ Firefox (all platforms):
           </div>
         </div>
 
+        <!-- Enrollments whose outcome is not settled. Hidden while there are none. -->
+        <div class="panel" id="cdr-receipts-panel" style="display:none;border-color:#f59e0b">
+          <div class="panel-header"><span class="panel-title">Enrollments that need attention</span></div>
+          <div class="panel-body">
+            <p class="muted" style="font-size:.8rem;margin:0 0 10px">
+              An enrollment listed here was sent to Sluice, but this node could not confirm or keep the result.
+              Sluice may have issued a credential that this node does not hold, and it stays trusted until revoked.
+              Check each one with Sluice before enrolling that instance again.
+            </p>
+            <div id="cdr-receipts-degraded" class="muted" style="display:none;font-size:.8rem;margin:0 0 10px;color:#f59e0b"></div>
+            <table class="table">
+              <thead><tr>
+                <th>Name</th><th>Endpoint</th><th>Started</th><th>Status</th>
+                <th data-min-role="admin">Actions</th>
+              </tr></thead>
+              <tbody id="cdr-receipts-tbody"></tbody>
+            </table>
+            <div id="cdr-receipts-result" role="status" style="display:none;font-size:.82rem;margin-top:10px;padding:8px 10px;border:1px solid var(--border);border-radius:6px"></div>
+          </div>
+        </div>
+
         <div class="panel">
           <div class="panel-header"><span class="panel-title">Enrolled instances</span>
             <button class="btn sm ghost" data-click="cdrRefreshInstances">Refresh</button>
@@ -6030,6 +6051,8 @@ document.addEventListener('click', e => {
     case 'cdrEnrollInstance':  cdrEnrollInstance(); break;
     case 'cdrRevokeInstance':  cdrRevokeInstance(arg); break;
     case 'cdrRevokeInstanceRPC': cdrRevokeInstanceRPC(arg); break;
+    case 'cdrResolveEnrollment': cdrResolveEnrollment(arg); break;
+    case 'cdrRevokeOrphanCredential': cdrRevokeOrphanCredential(arg); break;
     case 'cdrSubmitPolicy':    cdrSubmitPolicy(); break;
     case 'cdrDeletePolicy':    cdrDeletePolicy(arg); break;
     case 'cdrTestPickFile':    cdrTestPickFile(); break;
@@ -12556,6 +12579,7 @@ async function cdrLoadInstances() {
     cdrState.instances = inst.instances || [];
     if (cfg) cdrState.config = cfg;
     cdrRenderInstances();
+    cdrLoadEnrollReceipts();
     const banner = document.getElementById('cdr-enroll-autoenable-banner');
     if (banner) {
       banner.style.display = (cdrState.config && !cdrState.config.enabled) ? '' : 'none';
@@ -12644,7 +12668,134 @@ async function cdrEnrollInstance() {
     document.getElementById('cdr-enroll-token').value = '';
     document.getElementById('cdr-enroll-fingerprint').value = '';
     cdrLoadInstances();
-  } catch (e) { toast('Enrollment failed: ' + e.message, 'error'); }
+  } catch (e) {
+    toast('Enrollment failed: ' + e.message, 'error');
+    cdrLoadEnrollReceipts(); // the attempt may have left an unsettled enrollment
+  }
+}
+
+// ── Enrollments that need attention ──────────────────────────────────────
+// Sluice consumes the one-time token and issues the credential in a single
+// exchange. When the answer is lost, or the credential cannot be saved here,
+// the node keeps a record of the operation. This panel lists the records that
+// are not settled and lets an admin settle them without leaving the console.
+
+async function cdrLoadEnrollReceipts() {
+  const panel = document.getElementById('cdr-receipts-panel');
+  if (!panel) return;
+  let d;
+  try { d = await api('/api/cdr/instances/enroll/receipts'); } catch (e) { return; }
+  const open = (d.receipts || []).filter(r => r.state === 'dispatched' || r.state === 'issued_not_stored');
+  const damaged = !!(d.integrity && d.integrity.ok === false);
+  // The answer to the last action stays readable through the reload that
+  // follows it, even when that action settled the last entry.
+  const keep = cdrEnrollResultFresh;
+  cdrEnrollResultFresh = false;
+  panel.style.display = (open.length || damaged || keep) ? '' : 'none';
+  const note = document.getElementById('cdr-receipts-degraded');
+  note.style.display = damaged ? '' : 'none';
+  note.textContent = damaged
+    ? 'The file that records enrollments on this node is damaged, so new enrollments are refused. ' +
+      'Removing the damaged records is done with DELETE /api/cdr/instances/enroll/receipts (see the CDR operator guide).'
+    : '';
+  const isAdmin = (typeof uiRole !== 'undefined' && uiRole === 'admin');
+  const tbody = document.getElementById('cdr-receipts-tbody');
+  tbody.innerHTML = open.map(r => {
+    const issued = r.state === 'issued_not_stored';
+    const status = issued
+      ? '<span class="badge drop">Credential issued, not stored here</span>' +
+        (r.fingerprint ? '<br><code style="font-size:.72rem">' + escHtml(r.fingerprint) + '</code>' : '')
+      : '<span class="badge warn">Outcome unknown</span>';
+    let actions = '';
+    if (isAdmin) {
+      actions = `<button class="btn sm" data-click="cdrResolveEnrollment" data-arg="${escHtml(r.operationId)}"
+                   title="Asks Sluice what happened to this enrollment">Check with Sluice</button>`;
+      if (issued && r.fingerprint) {
+        actions += ` <button class="btn sm danger" data-click="cdrRevokeOrphanCredential" data-arg="${escHtml(r.fingerprint)}"
+                   title="Tells Sluice to stop trusting this credential">Revoke on Sluice</button>`;
+      }
+    }
+    const started = r.startedAt ? new Date(r.startedAt).toLocaleString() : '-';
+    return `<tr>
+      <td><strong>${escHtml(r.name)}</strong></td>
+      <td><code>${escHtml(r.endpoint)}</code></td>
+      <td>${escHtml(started)}${r.actor ? '<br><span class="muted" style="font-size:.72rem">by ' + escHtml(r.actor) + '</span>' : ''}</td>
+      <td>${status}</td>
+      <td>${actions}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="5" class="muted">No enrollment is waiting to be settled</td></tr>';
+}
+
+let cdrEnrollResultFresh = false;
+
+function cdrShowEnrollResult(msg) {
+  const el = document.getElementById('cdr-receipts-result');
+  if (!el) return;
+  cdrEnrollResultFresh = !!msg;
+  el.textContent = msg; // plain text: the message can carry server-supplied values
+  el.style.display = msg ? '' : 'none';
+}
+
+// cdrEnrollOutcomeText turns the answer of POST …/enroll/recover into a
+// sentence that says what happened and what to do next.
+function cdrEnrollOutcomeText(d) {
+  const name = d.name ? '"' + d.name + '"' : 'this instance';
+  let msg;
+  switch (d.classification) {
+    case 'LANDED_AND_STORED':
+      msg = 'The enrollment of ' + name + ' succeeded and its credential is stored on this node. Nothing more to do.';
+      break;
+    case 'NOT_ISSUED':
+      msg = 'Sluice issued no credential for ' + name + '. Enroll it again with a new one-time token.';
+      break;
+    case 'ISSUED_BUT_NOT_STORED': {
+      const fp = d.fingerprint || 'unknown';
+      if (d.revoked) {
+        msg = 'Sluice issued credential ' + fp + ' for ' + name + ' and has already revoked it. Enroll it again with a new one-time token.';
+      } else if (d.revocation && d.revocation.apiAvailable) {
+        msg = 'Sluice issued credential ' + fp + ' for ' + name + ', but this node does not hold it. Sluice trusts it until it is revoked: use "Revoke on Sluice" in this row.';
+      } else {
+        msg = 'Sluice issued credential ' + fp + ' for ' + name + ', but this node does not hold it. Sluice trusts it until it is revoked. ' +
+          'No other enrolled instance can send the revocation from here, so run this on the Sluice host: ' +
+          ((d.revocation && d.revocation.cli) || ('sluice node revoke ' + fp));
+      }
+      break;
+    }
+    default:
+      msg = d.retryable
+        ? 'Sluice could not be asked (' + (d.error || 'no answer') + '). The enrollment is still unsettled: try again when Sluice is reachable.'
+        : 'The outcome could not be determined: ' + (d.error || 'no answer') + '.';
+  }
+  if (d.receiptUpdated === false) {
+    msg += ' This node could not save that result (' + (d.receiptError || 'write failed') + '), so the entry stays listed; check again.';
+  }
+  return msg;
+}
+
+async function cdrResolveEnrollment(operationId) {
+  cdrShowEnrollResult('Asking Sluice…');
+  try {
+    const d = await api('/api/cdr/instances/enroll/recover', { method: 'POST', body: { operationId } });
+    cdrShowEnrollResult(cdrEnrollOutcomeText(d));
+  } catch (e) { cdrShowEnrollResult('The check failed: ' + e.message); }
+  cdrLoadInstances();
+}
+
+async function cdrRevokeOrphanCredential(fingerprint) {
+  if (!await confirmAction('Revoke this credential on Sluice?',
+    `Sluice issued credential ${fingerprint} during an enrollment that this node could not complete. ` +
+    `Revoking it makes Sluice refuse it from now on. This node does not hold that credential, so its enrolled instances keep working.`,
+    'Revoke on Sluice')) return;
+  try {
+    const d = await api('/api/cdr/instances/revoke', { method: 'POST', body: { fingerprint, reason: 'orphaned enrollment (admin GUI)' } });
+    // Sluice can revoke while this node fails to save that fact: the entry then
+    // stays unsettled and still counts against the limit on open enrollments.
+    const unsaved = (d && d.receiptsUnrecorded && d.receiptsUnrecorded.length) || (d && d.localPruned === false);
+    cdrShowEnrollResult('Sluice revoked credential ' + fingerprint + '. ' + (unsaved
+      ? 'This node could not save that result, so the entry stays listed. Once the node can write to its data directory again, use "Check with Sluice" on the entry to settle it.'
+      : 'Enroll the instance again with a new one-time token.'));
+  } catch (e) { cdrShowEnrollResult('The revocation failed: ' + e.message); }
+  cdrLoadInstances();
 }
 
 async function cdrRevokeInstance(name) {

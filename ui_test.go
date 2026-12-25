@@ -1068,10 +1068,7 @@ func TestAPIContentScan_Get(t *testing.T) {
 }
 
 func TestAPIContentScan_Add(t *testing.T) {
-	// The pattern is added to a scanner that ends with this test. On the shared
-	// one it stayed enabled for every later test, and tests that assert "no
-	// scanner is active" then failed in the orders where they ran after this one.
-	isolateDPIScanner(t)
+	snapshotDPIScanner(t) // the added pattern must not outlive the test
 	w := httptest.NewRecorder()
 	apiContentScan(w, jsonReq(http.MethodPost, "/api/content-scan", map[string]any{
 		"patterns": []string{"sensitive-pattern"},
