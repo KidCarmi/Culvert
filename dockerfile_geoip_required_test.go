@@ -32,7 +32,7 @@ func runFetchGeoIP(t *testing.T, payload []byte, required string) (db, prov stri
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
-	if mkErr := os.Mkdir(bin, 0o755); mkErr != nil {
+	if mkErr := os.Mkdir(bin, 0o750); mkErr != nil {
 		t.Fatal(mkErr)
 	}
 	fake := "#!/bin/sh\nexit 4\n"
@@ -49,7 +49,7 @@ func runFetchGeoIP(t *testing.T, payload []byte, required string) (db, prov stri
 	db, prov = filepath.Join(dir, "db.mmdb"), filepath.Join(dir, "GEOIP-DATABASE.txt")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "scripts/fetch-geoip.sh", db, prov)
+	cmd := exec.CommandContext(ctx, "sh", "scripts/fetch-geoip.sh", db, prov) // #nosec G204 -- fixed script, arguments are this test's temp paths
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GEOIP_REQUIRED="+required, "GEOIP_MONTH=2026-12")
 	out, err = cmd.CombinedOutput()
 	return db, prov, out, err
@@ -152,7 +152,7 @@ func TestGeoIPRequired_ReleaseBuildIsWiredStrict(t *testing.T) {
 		t.Fatal(err)
 	}
 	push := regexp.MustCompile(`(?s)push: true.*?build-args: \|\n((?:\s+\S+=.*\n)+)`).FindSubmatch(ci)
-	if push == nil || !strings.Contains(string(push[1]), "GEOIP_REQUIRED=1") {
+	if len(push) < 2 || !strings.Contains(string(push[1]), "GEOIP_REQUIRED=1") {
 		t.Error("the image-publishing step in ci.yml does not pass GEOIP_REQUIRED=1")
 	}
 	ignore, _ := os.ReadFile(".dockerignore")
