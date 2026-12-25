@@ -3,6 +3,7 @@
 #
 #   appliance/build/build-ova.sh [--out DIR] [--work DIR] [--skip-cosign]
 #                                [--stop-after disk|vmdk] [--keep-work]
+#                                [--source-offer FILE]
 #                                [--candidate-image-tar FILE --candidate-source SHA
 #                                 [--candidate-run-id ID] [--candidate-allow-provisioning-drift]]
 #
@@ -42,7 +43,16 @@
 # Outputs (in --out): culvert-appliance-<ver>-<os>.ova, .ova.sha256,
 #   build-info.json, dpkg-list.txt (guest package inventory for SBOM evidence),
 #   host-components.txt, build-upgrades.txt (packages the pinned-snapshot
-#   security upgrade moved), prepare-guest.log (the in-guest transcript).
+#   security upgrade moved), prepare-guest.log (the in-guest transcript),
+#   third-party-notices.tar.gz (the licence-notice inventory also installed in
+#   the guest at /usr/share/doc/culvert-appliance/third-party/; its SHA-256 and
+#   open-item count are in build-info.json — collect-notices.sh).
+#
+# --source-offer FILE: a written source offer for the copyleft software the
+#   image conveys, copied unchanged into the notices. Its wording is the
+#   distributor's commitment, so the build never writes one: without the flag
+#   the build still succeeds, and build-info.json and the notices README state
+#   that no offer is included and the artifact is not cleared for distribution.
 #
 # Requires: qemu-img, guestfish, virt-customize, virt-cat, virt-ls, docker (daemon access),
 # curl, gzip, tar, sha256sum, python3, the root go.mod Go compiler;
@@ -56,6 +66,8 @@ MANIFEST="$HERE/manifest.env"
 . "$HERE/archive-identity.sh"
 # shellcheck source=appliance/build/console-bundle.sh
 . "$HERE/console-bundle.sh"
+# shellcheck source=appliance/build/collect-notices.sh
+. "$HERE/collect-notices.sh"
 OUT="$REPO/appliance/build/out"
 WORK="${TMPDIR:-/tmp}/culvert-ova-build"
 SKIP_COSIGN=0
@@ -65,6 +77,7 @@ CANDIDATE_TAR=""
 CANDIDATE_SOURCE=""
 CANDIDATE_RUN_ID=""
 CANDIDATE_ALLOW_DRIFT=0
+SOURCE_OFFER=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -77,7 +90,8 @@ while [[ $# -gt 0 ]]; do
     --candidate-source) CANDIDATE_SOURCE="$2"; shift 2 ;;
     --candidate-run-id) CANDIDATE_RUN_ID="$2"; shift 2 ;;
     --candidate-allow-provisioning-drift) CANDIDATE_ALLOW_DRIFT=1; shift ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    --source-offer) SOURCE_OFFER="$2"; shift 2 ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -101,6 +115,10 @@ done
 CONSOLE_GO_VERSION="$(console_go_version "$REPO")"
 docker info >/dev/null 2>&1 || die "docker daemon not reachable"
 [[ -f "$REPO/scripts/install.sh" ]] || die "scripts/install.sh not found at $REPO"
+if [[ -n "$SOURCE_OFFER" ]]; then
+  [[ -f "$SOURCE_OFFER" && -s "$SOURCE_OFFER" ]] || die "--source-offer: $SOURCE_OFFER is not a non-empty regular file"
+  SOURCE_OFFER="$(cd "$(dirname "$SOURCE_OFFER")" && pwd)/$(basename "$SOURCE_OFFER")"
+fi
 
 # SOURCE_DATE_EPOCH: the git commit time of this checkout unless the caller
 # pins one. Used for every mtime the build controls (tar, gzip).
@@ -117,7 +135,7 @@ mkdir -p "$OUT" "$WORK/cache" "$WORK/overlay"
 # launched into the same --work a minute apart).
 exec 9>"$WORK/.lock"
 flock -n 9 || die "another build is already using $WORK"
-cleanup() { if [[ "$KEEP_WORK" -eq 0 ]]; then rm -rf "$WORK/overlay" "$WORK/disk.qcow2" "$WORK/ova"; fi; }
+cleanup() { if [[ "$KEEP_WORK" -eq 0 ]]; then rm -rf "$WORK/overlay" "$WORK/disk.qcow2" "$WORK/ova" "$WORK/third-party-notices"; fi; }
 trap cleanup EXIT
 
 # ── 1. Base image ───────────────────────────────────────────────────────────
@@ -439,6 +457,7 @@ BI_CONTAINERD="$HOST_CONTAINERD" BI_COSIGN="$COSIGN_RESULT" BI_BASE_GPG="$BASE_G
 BI_VERSION="$VERSION" BI_OVA="$OVA_BASENAME.ova" BI_GIT_COMMIT="$GIT_COMMIT" BI_GIT_DIRTY="$GIT_DIRTY" \
 BI_BUILD_TS="$BUILD_TS" BI_BUILD_WALL="$BUILD_WALL" \
 BI_CONSOLE_GO_VERSION="$CONSOLE_GO_VERSION" BI_CONSOLE_BINARY_SHA="$CONSOLE_BINARY_SHA" \
+BI_SOURCE_OFFER="$SOURCE_OFFER" BI_NOTICES_GUEST_PATH="$NOTICES_GUEST_PATH" \
 BI_CANDIDATE="$CANDIDATE" BI_CANDIDATE_SOURCE="$CANDIDATE_SOURCE" BI_CANDIDATE_TAR_SHA="$CANDIDATE_TAR_SHA" BI_CANDIDATE_RUN_ID="$CANDIDATE_RUN_ID" \
 python3 - "$OV/var/lib/culvert-appliance/build-info.json" <<'PY'
 import json, os, subprocess, sys
@@ -479,7 +498,16 @@ info = {
   "build_tools": {"qemu-img": v("qemu-img --version | head -1"), "libguestfs": v("virt-customize --version"),
                   "docker": v("docker version --format '{{.Server.Version}}'"),
                   "containerd": E["BI_CONTAINERD"], "cosign_image": E["COSIGN_IMAGE"],
-                  "build_host": v(". /etc/os-release && echo $PRETTY_NAME"), "kvm": v("test -e /dev/kvm && echo yes || echo 'no (TCG)'")}
+                  "build_host": v(". /etc/os-release && echo $PRETTY_NAME"), "kvm": v("test -e /dev/kvm && echo yes || echo 'no (TCG)'")},
+  # Known before the disk exists, so the copy inside the guest says it too; the
+  # archive hash and the open-item count are added to the copy in --out once
+  # the notices are collected from the finished disk.
+  "third_party_notices": {
+      "guest_path": E["BI_NOTICES_GUEST_PATH"],
+      "source_offer_included": bool(E["BI_SOURCE_OFFER"]),
+      "external_distribution": ("a builder-supplied source offer is included; see GAPS.txt in the notices for what is still open"
+                                if E["BI_SOURCE_OFFER"] else
+                                "NOT cleared for external distribution: no source offer is included (the build ran without --source-offer)")}
 }
 if E["BI_CANDIDATE"] == "1":
     info["candidate"] = {
@@ -564,6 +592,42 @@ PREP_DONE="$(virt-cat -a "$DISK" /var/lib/culvert-appliance/prepare-guest.done 2
 [[ -n "$PREP_DONE" ]] || die "prepare-guest.sh did not finish: no completion marker in the guest (see $OUT/prepare-guest.log)"
 grep -q '^prepare-guest: done$' "$OUT/prepare-guest.log" || die "prepare-guest.sh transcript is incomplete (see $OUT/prepare-guest.log)"
 log "prepare-guest.sh completed in the guest at $PREP_DONE"
+
+# ── 4b. Third-party notices ─────────────────────────────────────────────────
+# Collected from the FINISHED disk (what ships, not what the build meant to
+# ship): the dpkg packages and their copyright files, the Alpine packages and
+# signature databases inside both baked image archives, the licence texts the
+# Docker packages lack, and GAPS.txt — every notice that could not be
+# established. The directory is installed in the guest and published beside
+# the OVA; nothing is added to the OVA archive itself. Open items do not fail
+# the build: they are counted in build-info.json for whoever releases it.
+log "collecting third-party notices from the disk"
+NOTICES_DIR="$WORK/third-party-notices"; rm -rf "$NOTICES_DIR"
+NOTICES_TAR="$OUT/third-party-notices.tar.gz"
+NOTICES_STAGE_PARENT="$WORK" notices_collect "$DISK" "$NOTICES_DIR/notices" "$SOURCE_OFFER" "$NOTICES_DIR/summary.json" \
+  || die "collecting the third-party notices failed"
+notices_pack "$NOTICES_DIR/notices" "$NOTICES_TAR" || die "packing the third-party notices failed"
+notices_install "$DISK" "$NOTICES_TAR" || die "installing the third-party notices into the guest failed"
+python3 - "$OUT/build-info.json" "$NOTICES_DIR/summary.json" "$NOTICES_TAR" <<'PY'
+import hashlib, json, os, sys
+p = sys.argv[1]; d = json.load(open(p)); s = json.load(open(sys.argv[2]))
+d["third_party_notices"] = {
+    "guest_path": s["guest_path"],
+    "archive": os.path.basename(sys.argv[3]),
+    "sha256": hashlib.sha256(open(sys.argv[3], "rb").read()).hexdigest(),
+    "gap_count": s["gap_count"],
+    "guest_packages": s["guest_packages"],
+    "guest_packages_without_copyright": s["guest_packages_without_copyright"],
+    "images": s["images"],
+    "source_offer_included": s["source_offer"]["included"],
+    "source_offer_sha256": s["source_offer"]["sha256"],
+    "external_distribution": s["external_distribution"],
+}
+json.dump(d, open(p, "w"), indent=2); open(p, "a").write("\n")
+PY
+NOTICES_GAPS="$(wc -l < "$NOTICES_DIR/notices/GAPS.txt" | tr -d ' ')"
+log "third-party notices: $NOTICES_TAR, installed at $NOTICES_GUEST_PATH ($NOTICES_GAPS open item(s) in GAPS.txt)"
+[[ -n "$SOURCE_OFFER" ]] || log "WARNING: no --source-offer given — this build is NOT cleared for external distribution"
 
 # ── 5. Outside-the-guest checks ─────────────────────────────────────────────
 log "verifying guest contents"

@@ -120,6 +120,7 @@ jobs:
           sudo bash appliance/console/install_test.sh
           bash appliance/os-maintenance/power_test.sh
           bash appliance/build/console-bundle_test.sh
+          bash appliance/build/collect-notices_test.sh
           bash appliance/build/boot-splash_test.sh
           appliance/console/culvert-console --json
           appliance/console/culvert-console --text
