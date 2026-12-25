@@ -22,7 +22,7 @@ maintenance agent's startup reconcile, `reconcile_on_startup =
   interrupted health gate resumed with no `resume_interrupted_gate` key, the
   explicit override `false`, stale evidence, readiness classes in a resumed
   gate;
-- eighteen mutants as negative controls.
+- nineteen mutants as negative controls.
 
 Every case runs in two execution modes:
 
