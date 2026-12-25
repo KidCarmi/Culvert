@@ -119,7 +119,7 @@ const TRAFFIC_INSPECTION: Readonly<Record<string, string>> = {
     "Forwarded unscanned — no enabled engine inspects this content type",
   skipped_disabled: "Forwarded unscanned — body scanning is not enabled",
   skipped_excluded:
-    "Forwarded unscanned — host or content hash is on the scan allowlist",
+    "Forwarded unscanned — host or content hash is on the scan exclusions list",
   not_applicable: "No response body to inspect",
 };
 

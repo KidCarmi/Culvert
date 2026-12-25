@@ -156,7 +156,7 @@ func (o *MetricsExporter) Configure(endpoint string, headers map[string]string) 
 		return
 	}
 	go o.pushLoop(ctx)
-	obs.Printf("OTLP: exporting metrics to %s every %s", obs.Sanitize(endpoint), o.interval)
+	obs.Printf("OTLP: exporting metrics to %s every %s", obs.Sanitize(logOrigin(endpoint)), o.interval)
 }
 
 // Stop halts the push loop.
@@ -245,7 +245,7 @@ func (o *MetricsExporter) push(ctx context.Context) (err error) {
 	// Regexp barrier: CodeQL recognises Regexp.MatchString as an SSRF
 	// sanitiser, breaking the taint chain on endpoint (go/request-forgery).
 	if !validEndpoint.MatchString(endpoint) {
-		return fmt.Errorf("invalid OTLP endpoint URL: %q", endpoint)
+		return errInvalidEndpoint
 	}
 	metricsURL := strings.TrimRight(endpoint, "/") + "/v1/metrics"
 
@@ -262,7 +262,7 @@ func (o *MetricsExporter) push(ctx context.Context) (err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		metricsURL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("request: %w", err)
+		return fmt.Errorf("request: %w", withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
@@ -271,7 +271,7 @@ func (o *MetricsExporter) push(ctx context.Context) (err error) {
 
 	resp, err := o.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("post: %w", err)
+		return fmt.Errorf("post: %w", withoutURL(err))
 	}
 	resp.Body.Close()
 	if resp.StatusCode >= 400 {
