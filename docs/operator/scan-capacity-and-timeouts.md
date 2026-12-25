@@ -226,7 +226,7 @@ JSONL file, history store, syslog/SIEM export, `GET /api/logs`, both consoles):
 | `skipped_size` | forwarded **unscanned** | Larger than a scan window (declared length, or the scan service's 413). |
 | `skipped_type` | forwarded **unscanned** | Only the text-pattern engine is on and the content is not text. |
 | `skipped_disabled` | forwarded **unscanned** | No body-scanning engine is enabled. |
-| `skipped_excluded` | forwarded **unscanned** | Host or content hash is on the scan allowlist (or the pattern-bypass list). |
+| `skipped_excluded` | forwarded **unscanned** | Host or content hash is on the scan exclusions list (or the host is on the DPI bypass list). |
 | `not_applicable` | forwarded | No body bytes. |
 
 **Which rows carry it.** Only rows written *after* the body-scan stage:
