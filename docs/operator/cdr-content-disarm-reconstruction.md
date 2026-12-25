@@ -827,6 +827,12 @@ GET is viewer, PUT is admin):
 | `/api/cdr/health` | GET | viewer | Cached (or live, on demand) Sluice `Health` response |
 | `/api/cdr/test` | POST | admin | Submit a file in `REPORT_ONLY` mode against the active instance |
 
+In the console, **CDR → Instances** shows an "Enrollments that need attention"
+panel while an enrollment is unsettled. **Check with Sluice** calls
+`enroll/recover` and states the outcome; **Revoke on Sluice** revokes a
+credential that Sluice issued but this node does not hold. Removing damaged
+records from a degraded receipt store is still API-only.
+
 ## Common pitfalls
 
 - **A runtime `PUT {"enabled": false}` doesn't stick if static config still
