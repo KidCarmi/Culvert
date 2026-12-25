@@ -1478,6 +1478,47 @@ READ half of a different store, and this round is based on `origin/main` and
 mixes none of that branch's behavior in.
 
 
+The 2026-12-25 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-25.md) —
+CHAOS-153 (THE BYPASS LIST THAT COULD NOT NARROW). An operator submitted a batch
+of SSL-bypass patterns, one had a typo, the API answered 400 "rejected", and the
+gateway started relaying the other hosts' TLS undecrypted with no audit entry,
+no config version, no persisted record and no cluster publication behind it —
+the only trace a per-pattern "ssl bypass added" log line written BEFORE the
+refusal, so the process log asserted the opposite of the HTTP response, and a
+restart silently reverted it. `ssl_bypass_patterns` is the one host-scale list
+Culvert carries whose entries make the product inspect LESS: a match relays the
+CONNECT without decryption, so DLP, ClamAV, YARA, CDR and DPI never see the
+bytes. Every other such list is an ENFORCING list, which is why CHAOS-147 and
+CHAOS-152 swept them for the permissive-READ shape; the dangerous direction for
+this one is the inverse and had no coverage at all. The owner was not at fault
+and that is the point: `set` is strictly all-or-nothing (`compileAll` before
+`installLocked`) and `Load` is fatal at startup on a bad pattern. All three
+CALLERS broke that contract, each permissively, each reporting something other
+than what happened — the admin API installing a batch one `Add` at a time and
+returning 400 with patterns 1..k-1 live (HIGH, reachable with no fault
+injected); the cluster snapshot apply, the only host-scale weakening slice with
+NO pre-apply validation, leaving every data plane on its older WIDER list while
+every other slice of that same snapshot landed, against a torn-state doctrine
+written TWICE in that same function for `category_overrides` and
+`url_categories`; and config-version rollback, whose `_ = sslBypass.Set(...)`
+plus an unconditional `Save()` wrote the pre-rollback list back to disk AS the
+rolled-back state while reporting success, three lines above a DPI block that
+refuses precisely that mixed state by design. Fixed with two owner additions
+(`ValidatePatterns`, pure; `AddAll`, the all-or-nothing append `set` already was
+for a replace) and the three callers. Twelve gates, three reproducers that fail
+on the base, six mutations — two of them over-corrections (refuse every batch;
+treat an ABSENT list as invalid, which would break CLU-010's absent-versus-empty
+distinction) caught only by the negative controls. The first form of the fix
+introduced two cyclop failures the gate's own `--new-from-rev` run could not see,
+because cyclop attributes to a function's DECLARATION line: found by the
+full-tree pass the conventions require (base 171 issues, first form 173, final
+171), and recorded here because it is the trap those conventions exist to warn
+about. Handed forward, ranked, with evidence: the leaf-signing follower wait,
+whose written invariant names an outer handshake bound that CANNOT fire against
+a goroutine parked in `GetCertificate`, so a stalled leader pins every follower
+for that host indefinitely — the right target for the next round.
+
 **2026-12-23 — `CHAOS-151` CLAIMED (placeholder, commit one). Domain: the
 DURABILITY OF THE ONE BIT THAT DECIDES WHETHER CDR RUNS AT ALL — the write half
 of the runtime-enable sentinel, whose read half CHAOS-143 (#2343, open) is
