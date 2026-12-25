@@ -76,6 +76,8 @@ appliance/build/build-ova.sh --out appliance/build/out --work /var/tmp/culvert-o
 #   --stop-after disk    stop at the customized qcow2 (boot/test it; no VMDK/OVA)
 #   --stop-after vmdk    stop after the streamOptimized VMDK
 #   --keep-work          keep the working directory for inspection
+#   --source-offer FILE  a written source offer, copied unchanged into the
+#                        third-party notices (see "Third-party notices" below)
 ```
 
 Outputs in `--out`:
@@ -93,6 +95,11 @@ Outputs in `--out`:
   the host only when the command fails, so this is the record of a build that
   succeeded; the same file ships in the image at
   `/var/lib/culvert-appliance/prepare-guest.log` beside `build-info.json`)
+* `third-party-notices.tar.gz` — the licence-notice inventory collected from
+  the finished disk; the same content is in the guest at
+  `/usr/share/doc/culvert-appliance/third-party/`. `build-info.json` records
+  its SHA-256, the number of open items (`third_party_notices.gap_count`) and
+  whether a source offer is included. It is NOT a member of the OVA archive.
 
 The OVA is a ustar archive in OVF order (descriptor, disk, manifest) with fixed
 owner/mtime (`SOURCE_DATE_EPOCH`, default: the git commit time). The `.mf`
@@ -148,10 +155,78 @@ verifies on import.
    `/var/lib/culvert-appliance/prepare-guest.done`; that marker, read back with
    `virt-cat`, is the only success signal the driver trusts — never the
    host-side virt-customize output.
+   Then the third-party notices are collected from the prepared disk
+   (`collect-notices.sh`, one read-only guestfish session), packed, and
+   unpacked into the guest at `/usr/share/doc/culvert-appliance/third-party/`
+   (`GAPS.txt` and `README` are read back and compared). Open items are
+   counted, not fatal.
 8. Outside-the-guest assertions (pinned `docker-ce` present, empty machine-id,
    no host keys, no proxy config, no authorized keys, console account locked).
 9. `qemu-img convert -O vmdk -o subformat=streamOptimized,adapter_type=lsilogic`,
    render the OVF from `culvert-appliance.ovf.tmpl`, write the `.mf`, tar.
+
+## Third-party notices
+
+The image hands its recipient third-party software: the Ubuntu guest's dpkg
+packages and two Alpine-based container images saved as archives. The guest's
+packages carry their notices in `/usr/share/doc/<package>/copyright`; the rest
+is collected by [`collect-notices.sh`](../../appliance/build/collect-notices.sh)
+from the finished disk, never from what the build intended to install:
+
+| File | Content |
+|------|---------|
+| `README` | what the directory is, the source-offer status, how gaps are computed |
+| `GAPS.txt` | one line (scope, subject, reason) per notice that could not be established; **empty means none** |
+| `guest-packages.tsv` | every installed dpkg package, version, architecture, and whether its copyright file is present (a symlink is followed; an empty file does not count) |
+| `packages/<name>/` | `LICENSE` (the guest's `/usr/share/common-licenses/Apache-2.0`) and the upstream `NOTICE` for packages without a copyright file, plus `SOURCES.tsv` |
+| `images.tsv` | each baked archive: SHA-256, image name, index digest, linux/amd64 manifest digest |
+| `image-<name>-apk.tsv` | the image's Alpine packages from `lib/apk/db/installed`: version, licence (`L:`), origin (`o:`), aports commit (`c:`) |
+| `image-<name>-licence-files.tsv`, `image-<name>-unpackaged-files.tsv` | licence-like files found in the image; files no Alpine package owns |
+| `clamav-signatures.tsv` | every `.cvd`/`.cld` in an image archive: size, and build time/version/signature count from the CVD header |
+| `licenses/` | licence texts the inventories refer to, copied unchanged from the guest's `/usr/share/common-licenses/` |
+| `SOURCE-OFFER` | only with `--source-offer`: that file, unchanged |
+
+Measured on the 1.0.259 image built from `4524311ba` (`collect-notices.sh`
+against its VMDK): 680 dpkg packages, 3 without a copyright file (`docker-ce`,
+`docker-ce-cli`, `docker-compose-plugin`); 41 Alpine packages in the ClamAV
+archive and 18 in the application archive, neither image carrying a single
+licence file; 3 signature databases in the ClamAV archive (`main.cvd`
+89,072,577 B, `daily.cvd` 23,442,302 B, `bytecode.cvd` 281,702 B — the pinned
+`clamav/clamav` base image ships them, so the statement above that the
+database is not pre-baked does not describe that archive); 64 open items
+without a source offer.
+
+What is a gap (the rules are also in the generated `README`):
+
+* a dpkg package without a copyright file, unless
+  [`appliance/notices/SOURCES.tsv`](../../appliance/notices/SOURCES.tsv) holds
+  the upstream `NOTICE` for exactly the installed version. The three Docker
+  packages are covered that way; the notices for the third-party code compiled
+  into their binaries are still listed, because the build cannot see them;
+* an Alpine package for which the image carries no licence or notice file,
+  unless its licence field names only licences that ask for no notice;
+* files in an image that no Alpine package owns (the application binaries,
+  ClamAV itself, the GeoIP database);
+* signature databases redistributed without their terms;
+* a missing source offer.
+
+`GAPS.txt` being empty means those checks found what they looked for. It is
+not a legal review, and the presence of a copyright file is recorded, not its
+completeness.
+
+**Source offer.** The image conveys GPL/LGPL software, which needs either the
+corresponding source alongside or a written offer of it. The wording of such
+an offer is a commitment only the distributing party can make, so the build
+contains none and writes none. `--source-offer FILE` copies a supplied file
+unchanged into the notices (and so into the guest). Without it the build
+still succeeds; `build-info.json` (`third_party_notices.external_distribution`)
+and the notices `README` state that no source offer is included and that the
+artifact is **not cleared for external distribution**. The build never states
+that an artifact *is* cleared.
+
+When a Docker pin in `manifest.env` moves, fetch the `NOTICE` at the new
+upstream tag and update `SOURCES.tsv` ([`appliance/notices/README.md`](../../appliance/notices/README.md));
+`collect-notices_test.sh` fails until they agree.
 
 ## Reproducibility — what is and is not claimed
 

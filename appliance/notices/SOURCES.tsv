@@ -1,0 +1,8 @@
+# Upstream NOTICE files for guest packages that ship no /usr/share/doc/<package>/copyright.
+# Fetched unmodified from the upstream repository at the tag matching the version pinned in
+# appliance/build/manifest.env. collect-notices.sh uses a row only when deb_version equals the
+# version installed in the guest and the file matches notice_sha256. See README.md.
+package	deb_version	licence	upstream_repo	tag	commit	notice_url	notice_file	notice_sha256
+docker-ce	5:29.9.0-1~ubuntu.24.04~noble	Apache-2.0	https://github.com/moby/moby	docker-v29.9.0	a5b58c94d334674eae3a3207d4f05417643a90d0	https://raw.githubusercontent.com/moby/moby/docker-v29.9.0/NOTICE	docker-ce/NOTICE	a249c4197359eee43031d16cecb172326f92ee7b6701af99dfe5c3e5b3d5eca9
+docker-ce-cli	5:29.9.0-1~ubuntu.24.04~noble	Apache-2.0	https://github.com/docker/cli	v29.9.0	f415da838bed6a0e12ca6cb86ba198fdac6beb9c	https://raw.githubusercontent.com/docker/cli/v29.9.0/NOTICE	docker-ce-cli/NOTICE	a8c869fbda819afb8d80e0ac19bac52e766bc6c19cb38cf94f52d64c4be2aab6
+docker-compose-plugin	5.6.0-1~ubuntu.24.04~noble	Apache-2.0	https://github.com/docker/compose	v5.6.0	42f48072bbf92ee9b0e43f9fdf2008d03546e7ca	https://raw.githubusercontent.com/docker/compose/v5.6.0/NOTICE	docker-compose-plugin/NOTICE	b7dca0a6b01fa7365e4892877a6321179ee343d72ee87a96cfc222141b99a1e6
