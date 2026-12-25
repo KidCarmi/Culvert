@@ -9111,6 +9111,30 @@ function levelBadge(level) {
   return '';
 }
 
+// Content-inspection outcome recorded on a request-log row (the row's
+// `inspection` field). Absent means the row records none - it is never shown
+// as clean. An unknown value is shown verbatim.
+const INSPECTION_TEXT = {
+  scanned_clean:    'scanned, clean',
+  scanned_partial:  'partly scanned (rest forwarded unscanned)',
+  blocked:          'blocked by inspection',
+  failed_closed:    'refused: scan did not finish',
+  failed_open:      'UNSCANNED: engine unavailable (fail-open)',
+  skipped_size:     'unscanned: over the scan window',
+  skipped_type:     'unscanned: content type not inspected',
+  skipped_disabled: 'unscanned: body scanning off',
+  skipped_excluded: 'unscanned: scan allowlist',
+  not_applicable:   'no body to inspect',
+};
+const INSPECTION_OK = { scanned_clean: 1, blocked: 1, failed_closed: 1, not_applicable: 1 };
+
+function inspectionHTML(v) {
+  if (!v) return '';
+  const text = Object.prototype.hasOwnProperty.call(INSPECTION_TEXT, v) ? INSPECTION_TEXT[v] : v;
+  const color = Object.prototype.hasOwnProperty.call(INSPECTION_OK, v) ? 'var(--muted)' : 'var(--yellow)';
+  return `<div style="font-size:.68rem;color:${color};margin-top:2px" title="Content inspection: ${escHtml(v)}">${escHtml(text)}</div>`;
+}
+
 function rowHTML(e) {
   const identityCell = e.identity
     ? `<td style="font-size:.75rem;color:var(--accent);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(e.identity)}">${escHtml(e.identity)}</td>`
@@ -9121,7 +9145,7 @@ function rowHTML(e) {
     ${identityCell}
     <td><code style="font-size:.78rem">${escHtml(e.method)}</code></td>
     <td style="font-family:monospace;font-size:.8rem">${escHtml(e.host)}${e.uri ? `<div style="font-size:.7rem;color:var(--accent2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px" title="${escHtml(e.uri)}">${escHtml(e.uri)}</div>` : ''}${(e.bytesSent || e.bytesRecv || e.durationMs) ? `<div style="font-size:.7rem;color:var(--muted)">&#8593;${fmtBytes(e.bytesSent)} &#8595;${fmtBytes(e.bytesRecv)}${e.durationMs ? ' &middot; ' + (e.durationMs >= 1000 ? (e.durationMs/1000).toFixed(1)+'s' : e.durationMs+'ms') : ''}</div>` : ''}</td>
-    <td>${badgeHTML(e.status)}</td>
+    <td>${badgeHTML(e.status)}${inspectionHTML(e.inspection)}</td>
     <td style="font-size:.72rem;color:var(--muted);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(e.ruleMatched||'')}${e.ruleId ? ' ('+escHtml(e.ruleId)+')' : ''}">${e.ruleMatched ? `<a href="#" data-click="trafficGotoRule" data-arg="${escHtml(e.ruleMatched)}" data-arg2="${escHtml(e.ruleId||'')}" style="color:var(--accent2);text-decoration:none" title="${escHtml(e.ruleMatched)}">${escHtml(e.ruleMatched)}</a>` : ''}</td>
     <td>${levelBadge(e.level)}</td>
   </tr>`;

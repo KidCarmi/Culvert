@@ -50,6 +50,28 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **Disguised files are refused on nodes without a scanner too (`CHAOS-129`).**
+  Two blocks decide from a response's first bytes alone: a file whose content
+  contradicts its `Content-Type` (`POLYGLOT_BLOCKED`), and a file whose content
+  is of a type the operator blocks (`FILE_BLOCKED (magic)`). Both ran only when
+  a body scanner was active, so on a node with no ClamAV, no YARA rules and no
+  scan service a program served as an image was forwarded, and deleting the last
+  YARA rule on a YARA-only node switched both off with no log line. A response
+  declaring a length past the scan window skipped both as well. **Such nodes now
+  refuse these files where they did not before**; the scan-exclusion host list
+  exempts a host. The check reads at most six bytes and stops as soon as they
+  match no file type, so a live stream's first record is not withheld. Still not
+  judged without a scanner: ISO images, bodies with a `Content-Encoding`, event,
+  gRPC and `multipart/x-mixed-replace` streams, and a requested range that
+  starts mid-file.
+- **EPUB, Android package, OpenDocument, Apple pass and `.tar.gz` downloads are
+  no longer refused as disguised files.** The polyglot block compares a
+  response's first bytes with its `Content-Type`, and it knew these formats only
+  as generic ZIP or gzip, so a correctly labelled one was refused with
+  `POLYGLOT_BLOCKED` on every node that scans bodies. A program or archive
+  labelled as an image or text is still refused, a macro-enabled Office file is
+  still refused, and an operator who blocks `.zip` still blocks every ZIP-based
+  format.
 - **Diagnostics now warns when an internal fault was recently contained
   (Product Experience).** A recovered panic is counted
   (`culvert_crash_records_total{component}`), logged, written to the audit

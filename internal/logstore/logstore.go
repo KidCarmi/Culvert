@@ -77,6 +77,16 @@ type Entry struct {
 	BytesRecv   int64  `json:"bytesRecv,omitempty"`  // bytes received from upstream (response body / tunnel dest→client)
 	SSLAction   string `json:"sslAction,omitempty"`  // "inspect", "bypass", or empty (non-CONNECT)
 	DurationMs  int64  `json:"durationMs,omitempty"` // connection lifetime; set on TUNNEL_CLOSED accounting entries
+	// Inspection is what content inspection did with THIS row's response body:
+	// one value of the closed secscan.Outcome vocabulary (scanned_clean,
+	// scanned_partial, blocked, failed_closed, failed_open, skipped_size,
+	// skipped_type, skipped_disabled, skipped_excluded, not_applicable). It is a
+	// plain string so logstore stays dependency-free, and omitempty: a row
+	// written before the body was fetched (the allow decision), a row with no
+	// body stage at all, and every record older than the field carry no key, so
+	// absent means "not recorded on this row" — never "clean". It carries no
+	// destination, client or identity data.
+	Inspection string `json:"inspection,omitempty"`
 
 	// Normalized authentication-policy SIEM fields (Phase 0 seam, §1.8; the
 	// auth_* observability block is finalized in Phase 1 Slice 5). Declared as the

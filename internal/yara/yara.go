@@ -436,6 +436,10 @@ type scanCtx struct {
 	data     []byte
 	lower    []byte
 	lowerSet bool
+	// admitted records that some regex string could not be matched and its
+	// posture let the body through, so an empty match list from this scan is
+	// not a completed inspection (MatchDegraded).
+	admitted bool
 	// runner is this scan's regex worker, created on the first regex string and
 	// reused by every later one so the ReDoS timeout harness is paid once per
 	// scan rather than once per string. nil until then; see regexrunner.go.
@@ -455,19 +459,30 @@ func (c *scanCtx) lowerData() []byte {
 
 // Match returns the names of every rule that matches data.
 func (y *RuleSet) Match(data []byte) []string {
+	matched, _ := y.MatchDegraded(data)
+	return matched
+}
+
+// MatchDegraded is Match plus whether the scan was degraded: true when at
+// least one regex string could not be matched (in-flight cap, timeout,
+// contained panic) and its fail_open_with_alert posture let the body through.
+// The matches are exactly Match's. With no match and degraded true the body is
+// admitted without a completed inspection; a caller reporting what the scan
+// did must not call that clean. It can be true when the undetermined string
+// could not have changed the result; that errs towards "not fully inspected".
+func (y *RuleSet) MatchDegraded(data []byte) (matched []string, degraded bool) {
 	y.mu.RLock()
 	rules := y.rules
 	y.mu.RUnlock()
 
 	ctx := &scanCtx{data: data}
 	defer ctx.closeRegexRunner()
-	var matched []string
 	for i := range rules {
 		if evalYARARule(&rules[i], ctx) {
 			matched = append(matched, rules[i].name)
 		}
 	}
-	return matched
+	return matched, ctx.admitted
 }
 
 // ── Rule evaluation ───────────────────────────────────────────────────────────
@@ -687,7 +702,11 @@ func yaraStringIDExists(defs []yaraStringDef, id string) bool {
 func matchYARAString(s *yaraStringDef, ctx *scanCtx) (v tri, closed bool) {
 	if s.re != nil {
 		timeout := time.Duration(GetTimeoutSecs()) * time.Second
-		return ctx.matchRegexVerdict(s.re, ctx.data, timeout)
+		v, closed = ctx.matchRegexVerdict(s.re, ctx.data, timeout)
+		if v == triUnknown && !closed {
+			ctx.admitted = true
+		}
+		return v, closed
 	}
 	if s.noCase {
 		// Body lowercased at most once per scan (ctx.lowerData); literalLower

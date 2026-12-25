@@ -315,7 +315,7 @@ func inspectScanFixture(t *testing.T, body []byte) (*http.Response, scanBodyOutc
 	}
 	var out scanBodyOutcome
 	delta := scanSkippedDelta(func() {
-		out = scanInspectBody(req, req, resp, &spyResponder{}, nil, ProxyIdentity{ClientIP: "198.51.100.11"}, "cdn.example.com", nil)
+		out = scanInspectBody(req, req, resp, &spyResponder{}, nil, ProxyIdentity{ClientIP: "198.51.100.11"}, "cdn.example.com", nil, nil)
 	})
 	return resp, out, delta
 }
@@ -405,7 +405,7 @@ func TestScanInspectBody_ReadErrorStillFailsClosed(t *testing.T) {
 	}
 	var out scanBodyOutcome
 	delta := scanSkippedDelta(func() {
-		out = scanInspectBody(req, req, resp, &spyResponder{}, nil, ProxyIdentity{ClientIP: "198.51.100.12"}, "cdn.example.com", nil)
+		out = scanInspectBody(req, req, resp, &spyResponder{}, nil, ProxyIdentity{ClientIP: "198.51.100.12"}, "cdn.example.com", nil, nil)
 	})
 	if out != scanReadError {
 		t.Fatalf("want scanReadError (fail closed), got %v", out)

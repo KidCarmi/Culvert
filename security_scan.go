@@ -68,6 +68,12 @@ func (m yaraRuleSetMatcher) Loaded() bool               { return m.rs.Enabled() 
 func (m yaraRuleSetMatcher) Enabled() bool              { return yaraGetEnabled() && m.rs.Enabled() }
 func (m yaraRuleSetMatcher) Match(data []byte) []string { return m.rs.Match(data) }
 
+// MatchDegraded lets the scan report a rule engine that admitted the body
+// without finishing (secscan's optional degradedMatcher).
+func (m yaraRuleSetMatcher) MatchDegraded(data []byte) ([]string, bool) {
+	return m.rs.MatchDegraded(data)
+}
+
 // ── ScanExclusionStore (moved to internal/scanexcl, ADR-0002) ──────────────────
 
 // ScanExclusionStore is the package-main alias for the relocated admin-managed
@@ -94,32 +100,11 @@ var globalSecScanner = secscan.New(secscan.Deps{
 
 // safeScanBody wraps globalSecScanner.ScanBody with panic recovery.
 // When a remote scan service is configured, it delegates to the sidecar instead.
-func safeScanBody(data []byte) (result *SecurityScanResult) {
-	defer func() {
-		if r := recover(); r != nil {
-			logErrorf("SecurityScan: panic in ScanBody recovered: %v", r)
-			result = nil
-		}
-	}()
-	if globalRemoteScanner.Enabled() {
-		return globalRemoteScanner.ScanBody(data, "")
-	}
-	return globalSecScanner.ScanBody(data)
-}
-
-// safeScanBodyWithCT is like safeScanBody but passes a content type hint
-// to the remote scanner so it can also apply DPI checks.
-func safeScanBodyWithCT(data []byte, contentType string) (result *SecurityScanResult) {
-	defer func() {
-		if r := recover(); r != nil {
-			logErrorf("SecurityScan: panic in ScanBody recovered: %v", r)
-			result = nil
-		}
-	}()
-	if globalRemoteScanner.Enabled() {
-		return globalRemoteScanner.ScanBody(data, contentType)
-	}
-	return globalSecScanner.ScanBody(data)
+// The request path uses safeScanBodyOutcome, which also reports what the scan
+// did with the body and passes the content-type hint.
+func safeScanBody(data []byte) *SecurityScanResult {
+	result, _ := safeScanBodyOutcome(data, "")
+	return result
 }
 
 // safeDPIScan wraps dpiScanner.Scan with panic recovery.
