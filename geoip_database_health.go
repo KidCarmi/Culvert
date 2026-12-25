@@ -47,7 +47,7 @@ func checkGeoDatabaseForRules(rules []PolicyRule) []OperatorContractCheck {
 		listed += fmt.Sprintf(" and %d more", total-len(names))
 	}
 	reason := "no GeoIP database is configured"
-	action := "Configure a MaxMind GeoLite2-Country database (-geoip-db / the GeoIP setting) and restart, or remove the country condition from these rules. Until then they never match."
+	action := "Configure a country database in the MMDB format (-geoip-db / the GeoIP setting; the container image bundles DB-IP Country Lite) and restart, or remove the country condition from these rules. Until then they never match."
 	if msg, _, ok := geoip.LoadError(); ok {
 		reason = "the configured GeoIP database failed to load (" + sanitizeLog(msg) + ")"
 		action = "Put a readable, valid .mmdb file at the path shown under the GeoIP settings. Culvert retries that path automatically (every two minutes at most) and loads it without a restart; a different path still needs the setting changed and a restart. Until it loads these rules never match."

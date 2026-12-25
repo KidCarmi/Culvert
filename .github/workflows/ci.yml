@@ -341,6 +341,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.chan.outputs.version }}
+            GEOIP_REQUIRED=1
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # Always re-run the runtime stage: its `apk upgrade` layer is
