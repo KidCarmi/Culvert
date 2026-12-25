@@ -397,7 +397,7 @@ func TestSnapshotApply_NoncanonicalDefaultActionDeniesWarnsAndCounts(t *testing.
 	snap := func(action string) ConfigSnapshot {
 		// Echo the live external-auth settings so this apply changes only
 		// the default action.
-		return ConfigSnapshot{DefaultAction: action, ProxyBaseURL: proxyExternalBaseURL, TrustForwardedHeaders: trustForwardedHeaders}
+		return ConfigSnapshot{DefaultAction: action, ProxyBaseURL: presencePtr(proxyExternalBaseURL), TrustForwardedHeaders: presencePtr(trustForwardedHeaders)}
 	}
 	setDefaultPolicyAction("allow")
 	before := noncanonicalApplied(defaultActionSourceSnapshot)
@@ -505,8 +505,8 @@ func TestAdminSettingsDefaultAction_DPLastGoodReplayRetiresRawValue(t *testing.T
 	persistDPLastGoodConfigSnapshot(ConfigSnapshot{
 		Version:               7,
 		DefaultAction:         "allow",
-		ProxyBaseURL:          proxyExternalBaseURL,
-		TrustForwardedHeaders: trustForwardedHeaders,
+		ProxyBaseURL:          presencePtr(proxyExternalBaseURL),
+		TrustForwardedHeaders: presencePtr(trustForwardedHeaders),
 	})
 	captureLogger(t, func() {
 		if _, err := applyDPLastGoodConfigSnapshot(); err != nil {

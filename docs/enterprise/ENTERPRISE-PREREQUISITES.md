@@ -48,6 +48,7 @@ Everything the customer must prepare *before* installation. Each row is marked:
 | Subnet / gateway / netmask | **Host-owned** — no Culvert setter | Unsupported in-app (GAP-APP-02) |
 | Default gateway | Host-owned | Unsupported in-app |
 | `CULVERT_PUBLIC_IP` | Optional env — TLS cert SAN hint only, not an L3 setting | Verified · Configurable (env) |
+| `CULVERT_PUBLIC_IP_DISCOVERY` | Optional env, read at start: `auto` (default), `metadata` (cloud metadata only, no third party), `off` (no probe). Only decides whether the self-signed admin certificate lists the public address | Verified · Configurable (env) |
 
 ## 4. DNS
 
@@ -80,11 +81,20 @@ Everything the customer must prepare *before* installation. Each row is marked:
 
 ## 7. Outbound connectivity (egress to plan/approve)
 
+The checked declaration of every host a shipped file names is
+[`compliance/egress.yaml`](../../compliance/egress.yaml); a test fails the
+build when the code names a host that file does not list. This table is the
+operator view of it. If the two disagree, the YAML is right.
+
 | Destination | Default | Override / disable | Status |
 |---|---|---|---|
 | `catalog.culvertlabs.com/release-catalog` | On (enforce, boot + ~6h) | `CULVERT_RELEASE_CATALOG_URL=off` | Verified · Configurable (env-only) |
-| `urlhaus.abuse.ch`, `openphish.com` | On iff threat feeds/scanner enabled | **None** | Verified · Hard-coded (GAP-NET-02) |
-| `raw.githubusercontent.com` (UT1/SaaS categories) | Off by default | `-cat-feed-url` (UT1) | Verified · Configurable/Hard-coded |
+| `urlhaus.abuse.ch`, `openphish.com` | On iff threat feeds/scanner enabled; each list can be turned off per node under **Security → Threat list sources** | **None** by default. URLhaus accepts the operator's own abuse.ch Auth-Key; with a key the node contacts `urlhaus-api.abuse.ch` instead | Verified · the supplier URLs are fixed, the lists are selectable |
+| `raw.githubusercontent.com` (UT1 community categories) | On when `-cat-feed-db` is set; the shipped `docker-compose.yml` sets it | `-cat-feed-url` redirects it; omit `-cat-feed-db` to disable | Verified · Configurable |
+| `feeds.culvertlabs.com` (signed SaaS category feed) | Off until an administrator enables it | Settings / `saas_feed_enabled` | Verified · Configurable |
+| `database.clamav.net` (ClamAV signatures) | On when the ClamAV sidecar runs; contacted by `freshclam` in the sidecar, not by Culvert | `CLAMAV_NO_FRESHCLAMD=true` on the sidecar, or a private mirror | Verified · Configurable (sidecar) |
+| `checkip.amazonaws.com`, `ipv4.icanhazip.com` (public-IP lookup) | On only when Culvert mints its self-signed admin-UI certificate inside a container and cloud metadata does not answer | `CULVERT_PUBLIC_IP_DISCOVERY=metadata` or `=off`; also avoided by `-tls-cert`/`-tls-key` or `-ui-no-tls` | Verified · Configurable (env) |
+| `detectportal.firefox.com` (upstream health probe) | Only through a configured upstream proxy; never contacted without one | **None** for the target | Verified · Hard-coded |
 | OTLP collector | Off | `-otlp-endpoint` / GUI | Verified · Configurable |
 | Syslog/SIEM | Off | `-syslog` / GUI | Verified · Configurable |
 | OCSP responders | Off (`ocsp_check` default false); URLs from origin certs | Config | Verified · Configurable |

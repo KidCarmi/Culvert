@@ -44,6 +44,14 @@ func yaraInflightLoad() int64 { return yara.Inflight() }
 // same admin-visible stats map as the other YARA runtime-health counters.
 func yaraMatchPanicsLoad() int64 { return yara.MatchPanics() }
 
+// yaraTimeoutsLoad reports how many regex matches did not finish inside the
+// per-string budget (CHAOS-136). Like yaraMatchPanicsLoad it is a correctness
+// signal: each one is a verdict the configured on-timeout posture decided
+// rather than the rule, so it belongs on the same admin-visible stats map. It
+// is the content-driven member of that trio — saturation reports capacity and a
+// panic reports a bug — and therefore the one a client can provoke.
+func yaraTimeoutsLoad() int64 { return yara.Timeouts() }
+
 // yaraInflightUnderflowsLoad reports how many in-flight CAPACITY decisions had
 // to correct a negative gauge (CHAOS-137). It must stay at zero: the in-flight
 // counter is self-balancing, so a non-zero value means something is writing it

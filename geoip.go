@@ -59,6 +59,10 @@ var (
 	geoEnabledFn        = geoip.Enabled
 	geoLookupIPFn       = geoip.LookupByIP
 	geoLookupCachedIPFn = geoip.LookupCachedByIP
+	// geoMemFaultsFn reports contained memory faults on the database's mapped
+	// file and whether the engine has latched degraded (CHAOS-150). Same
+	// convention as the seams above; production never reassigns it.
+	geoMemFaultsFn = geoip.MemoryFaults
 )
 
 // hostIPCache memoises resolveHost's hostname→public-IP resolutions with a
@@ -527,7 +531,7 @@ func lookupPublicHostIP(host string) net.IP {
 			// carries the name verbatim, so printing the error raw would re-emit
 			// through `err` exactly the bytes the `host` argument beside it already
 			// sanitises (CWE-117).
-			logger.Printf("DNS resolution failed for %q (reason: %s): %q", sanitizeLog(host), reason, sanitizeLog(err.Error()))
+			logger.Printf("DNS resolution failed for %q (reason: %s): %q", logDestHost(host), reason, sanitizeLog(logDestErr(err, host)))
 		}
 		return nil
 	}

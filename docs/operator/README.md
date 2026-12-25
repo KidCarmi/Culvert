@@ -83,6 +83,7 @@ index](../agent-context/README.md), the ADRs under `docs/adr/` and `docs/enginee
 - [`scan-svc-listener-health.md`](scan-svc-listener-health.md) — the scan sidecar's own listener: down vs. flapping, what to alert on, and why both mean the fleet is failing open (CHAOS-113/114).
 - [`blocklist-feed-freshness.md`](blocklist-feed-freshness.md) — operator-configured remote blocklist feeds: sync cadence, staleness detection, the auto-sync-off case, and recovery.
 - [`clamav-definition-freshness.md`](clamav-definition-freshness.md) — ClamAV virus definitions: how Culvert observes their age, why a stale database is invisible from every liveness probe, and the freshclam-side checklist (Culvert does not update them).
+- [`geoip-database-freshness.md`](geoip-database-freshness.md) — the GeoIP country database's age: why a stale database is invisible from every liveness probe and from the `culvert_geo_*` resolution metrics, the `culvert_geoip_database_*` series, and why recovery needs a restart as well as a new file (Culvert never re-reads a loaded database).
 - [`threat-feed-freshness.md`](threat-feed-freshness.md) — threat-feed sync cadence, staleness detection, and recovery.
 - [`threat-feed-domain-allowlist.md`](threat-feed-domain-allowlist.md) — managing the threat-feed domain allowlist.
 - [`policy-learning-mode.md`](policy-learning-mode.md) — Policy Learning Mode: observation, aggregation, and recommendation generation.
@@ -92,11 +93,13 @@ index](../agent-context/README.md), the ADRs under `docs/adr/` and `docs/enginee
 
 - [`category-store-recovery.md`](category-store-recovery.md) — community category store corruption detection and recovery.
 - [`request-history-recovery.md`](request-history-recovery.md) — request-history store corruption, encryption, and recovery.
+- [`alert-webhooks.md`](alert-webhooks.md) — alert webhooks: the payload and signature, the public-address requirement, retries and limits, delivery monitoring, backup and import behavior, and the event catalog.
 - [`audit-and-request-log-persistence.md`](audit-and-request-log-persistence.md) — the audit and request log JSONL files: configuration, rotation, the persistence Diagnostics rows, and recovery without a restart when the path was unwritable at startup.
 - [`graceful-shutdown.md`](graceful-shutdown.md) — the shutdown envelope, its phases, and what a stall costs.
 - [`tunnel-drain-on-shutdown.md`](tunnel-drain-on-shutdown.md) — draining long-lived tunnels (WebSocket, SOCKS5, CONNECT) on shutdown.
 - [`secure-upload.md`](secure-upload.md) — secure upload of support bundles to TAC.
 - [`siem-feed-delivery.md`](siem-feed-delivery.md) — SIEM / syslog feed delivery health for audit events and request-log entries (CHAOS-81).
+- [`otlp-export.md`](otlp-export.md) — OpenTelemetry (OTLP) metrics and trace export: what is sent, the public-address requirement, cluster behavior, span loss accounting, and troubleshooting.
 
 ## MCP Agent Security Gateway (ADR-0024, disabled by default)
 

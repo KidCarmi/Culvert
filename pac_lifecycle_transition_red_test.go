@@ -109,7 +109,7 @@ func pacTransitionRollback(t *testing.T, spec pac.Profile) {
 	cur := pacProfiles.Get()
 	b := configBackup{Version: configBackupVersion, PACProfiles: []pac.Profile{spec}, PACPools: cur.Pools,
 		PACProxyHost: pacStore.Get().ProxyHost, PACProxyPort: pacStore.Get().ProxyPort, PACExclusions: pacStore.Get().Exclusions}
-	applyPACFromBackup(&b)
+	applyPACFromBackup(&b, currentLocalAuthority())
 }
 
 func pacTransitionPublishAt(t *testing.T, opID string, rev int64, draft, inc, specDigest string) *httptest.ResponseRecorder {

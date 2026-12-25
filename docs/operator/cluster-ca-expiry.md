@@ -170,14 +170,18 @@ refused. Confirm the shape before acting:
 
 | Surface | What tells you |
 |---|---|
+| `GET /api/diagnostics` | row `cluster_ca` = **fail**, with how many nodes are locked out |
+| Admin UI → Cluster → CA Rotation Progress | the badge reads **Nodes locked out** and the panel names each node (`stranded_nodes` on `GET /api/cluster/rotation`) |
 | `GET /api/cluster/ca` | the rotation block — whether an overlap is still open and when it ends |
 | Admin UI → Cluster → Nodes | the stranded set is the enrolled nodes **absent** from the rotation's renewed list |
 | Logs (CP) | the `the dual-CA overlap is NOT restored` line, once per start, carrying the count |
 | Node side | the DP's gRPC dial fails in the TLS handshake, with a `remote error: tls:` alert from the CP rejecting its client certificate — note this is the CP refusing the node's cert, not the node distrusting the CP, so it reads differently from §2's `certificate has expired` |
 
-Then **re-enroll each stranded node** with a fresh enrollment token, exactly as in §3. There is no
-in-band remedy: the control plane cannot hand a node a certificate the node can present until the
-node trusts the issuer.
+Then **revoke each stranded node** (Admin UI → Cluster → node list → Revoke) and **re-enroll it** with a
+fresh enrollment token, as in §3. The revoke comes first: a node whose certificate has not expired is
+still registered, so a new token for the same node ID is answered `enrollment denied` until the node is
+revoked. The diagnostics row and the panel clear as each node re-enrolls. There is no in-band remedy: the
+control plane cannot hand a node a certificate the node can present until the node trusts the issuer.
 
 ### Avoiding it
 

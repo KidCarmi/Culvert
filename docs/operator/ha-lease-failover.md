@@ -158,6 +158,13 @@ The TTL is the **failover-latency ↔ tolerance trade**:
     sync after the restart. The same holds for a leader that was demoted
     (self-fence) and re-entered standby: the record is cleared, and it does
     not auto-promote until it has synced once from the new leader.
+  - `auto_promote_listener_blocked` — lease mode only, present only while
+    this node's own Control Plane gRPC listener is unavailable (typically an
+    ex-leader that self-fenced because that listener died). An automatic
+    promotion is then refused whatever the sync state, so a freshly synced
+    standby can carry it. The HA panel shows it as `auto-failover blocked: …`;
+    the `cp_grpc_listener` diagnostics row names the remedy. Manual promotion
+    is not refused on these grounds.
 
   **Legacy mode with `--ha-auto-failover`:** when the leader becomes
   unreachable while `auto_promote_blocked` is set, the standby does not

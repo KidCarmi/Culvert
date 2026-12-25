@@ -16,6 +16,8 @@
   - ADR-0062, whose `resume_interrupted_gate` is the reference case
 - Design, evidence, prototype and negative controls:
   [MANAGEMENT-SURFACE-CONTRACT.md](../engineering/MANAGEMENT-SURFACE-CONTRACT.md).
+- Implementation status, owner actions and evidence:
+  [MANAGEMENT-SURFACE-CONTRACT-STATUS.md](../engineering/MANAGEMENT-SURFACE-CONTRACT-STATUS.md).
 
 ## Context
 

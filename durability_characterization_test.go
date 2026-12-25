@@ -1338,8 +1338,8 @@ func TestDurabilityCharacterization_StandbyRestartReplaysBundle(t *testing.T) {
 		IPFilterMode:  "allow",
 		IPList:        []string{"198.51.100.9"},
 		RateLimitRPM:  555,
-		ProxyBaseURL:  "https://bundle.example",
-		OTLPEndpoint:  "https://otlp.bundle.invalid",
+		ProxyBaseURL:  presencePtr("https://bundle.example"),
+		OTLPEndpoint:  presencePtr("https://otlp.bundle.invalid"),
 		RewriteRules:  []RewriteRule{{Host: "dur-rewrite.example", ReqSet: map[string]string{"X-Dur": "1"}}},
 		SessionHMAC:   hex.EncodeToString(bundleKey),
 	}

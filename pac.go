@@ -104,6 +104,11 @@ func apiPACConfig(w http.ResponseWriter, r *http.Request) {
 		for _, e := range norm.Exclusions {
 			canonical.Exclusions = append(canonical.Exclusions, e.Canonical())
 		}
+		// CFG-001: the exclusions are control-plane-governed on a managed data
+		// plane; the proxy host and port are this node's.
+		if pacExclusionsChanged(pacStore.Get().Exclusions, canonical.Exclusions) && refuseGovernedRowWrite(w, "pac_exclusions") {
+			return
+		}
 		if err := pacStore.Set(canonical); err != nil {
 			http.Error(w, "save error: "+err.Error(), http.StatusInternalServerError)
 			return

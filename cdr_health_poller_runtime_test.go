@@ -136,13 +136,22 @@ func TestCDRRuntimePoller_ToggleEnableStartsHealthProbing(t *testing.T) {
 // instance's client certificate will auto-renew without a restart. When the
 // auto-enable cannot persist (CDR stays disabled) nothing is armed.
 func TestCDRRuntimePoller_FirstEnrollmentAutoEnableArmsPoller(t *testing.T) {
-	enroll := func(t *testing.T, name string) {
+	// removeCertsDirAfter registers the removal of name's enrolled bundle.
+	// Each subtest calls it BEFORE withCDRPollerLifecycle: cleanups run in
+	// reverse, so the poller is cancelled and joined before its bundle
+	// disappears. Registered after the lifecycle, the removal raced the
+	// armed poller's first re-dial, which then saw the client certificate
+	// either present or deleted depending on scheduling.
+	removeCertsDirAfter := func(t *testing.T, name string) {
 		t.Helper()
 		dir, _ := cdrInstanceCertsDir(name)
 		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 			t.Skipf("cannot write %s: %v", dir, err)
 		}
 		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	}
+	enroll := func(t *testing.T, name string) {
+		t.Helper()
 		pemBytes, _ := tlRenewedCert(t)
 		tlStubEnroll(t, func(context.Context, string, string, string, string) (*pb.EnrollResponse, error) {
 			return &pb.EnrollResponse{CaCert: pemBytes, ClientCert: pemBytes, ClientKey: pemBytes}, nil
@@ -156,6 +165,12 @@ func TestCDRRuntimePoller_FirstEnrollmentAutoEnableArmsPoller(t *testing.T) {
 	t.Run("auto-enable arms", func(t *testing.T) {
 		resetCDRState(t)
 		redirectSentinelToTempDir(t)
+		// The armed poller's first round re-dials the skipped instance and,
+		// when it wins the race against this subtest's cleanup, arms the
+		// shared re-dial backoff with the production delay. Registered before
+		// the lifecycle so its cleanup runs after the poller has exited.
+		withRedialGate(t)
+		removeCertsDirAfter(t, "cdr-rt-poller-enroll")
 		withCDRPollerLifecycle(t)
 		enroll(t, "cdr-rt-poller-enroll")
 		if !cdrActiveConfig().Enabled {
@@ -167,6 +182,7 @@ func TestCDRRuntimePoller_FirstEnrollmentAutoEnableArmsPoller(t *testing.T) {
 	})
 	t.Run("failed auto-enable arms nothing", func(t *testing.T) {
 		resetCDRState(t)
+		removeCertsDirAfter(t, "cdr-rt-poller-enroll-noenable")
 		withCDRPollerLifecycle(t)
 		blocker := filepath.Join(t.TempDir(), "blocker")
 		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {

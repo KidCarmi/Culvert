@@ -99,6 +99,10 @@ func withReadyShadowNode(t *testing.T) {
 		publishMCPTelemetry(mcpTelemNotConfigured, "", nil)
 		publishMCPInventory(mcpInvNotConfigured, "", nil, nil)
 		_ = publishMCPPolicy(mcpPolNotConfigured, "", nil)
+		// A non-loaded publish leaves the Gateway store's snapshot in place
+		// (by design), so un-publishing alone leaks this test's snapshot into
+		// later GET /api/mcp/policy reads. Clear the stores too.
+		mcpPolicy.resetForTest()
 		// publishMCPInventory(mcpInvLoaded, ...) above eagerly binds the process-wide MCP admin
 		// singleton with the loaded inventory/decision sources wired. Un-publishing the inventory does
 		// NOT un-wire the already-built singleton, so without this reset a later test that expects the

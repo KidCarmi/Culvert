@@ -65,6 +65,11 @@ func startThreatFeedIfEnabled(cfg scanningStartupConfig, ctx context.Context) {
 	// a failure leaves the node enforcing with no threat intelligence at all —
 	// is exactly the one the observer must not miss.
 	noteThreatFeedConfigured()
+	// The operator's saved choice of lists is restored later in startup
+	// (LoadAdminSettings). Scheduled rounds wait for it, so a node restarting
+	// with a list turned off sends that supplier nothing from the defaults.
+	// Released in loadPersistentAdminState.
+	globalThreatFeed.HoldSources()
 	globalThreatFeed.Start(ctx)
 	logger.Printf("ThreatFeed: sync every %s, db=%q", cfg.SyncInterval, cfg.FeedDB)
 }

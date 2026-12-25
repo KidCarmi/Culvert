@@ -107,6 +107,7 @@ describe("allowlist / exclusions / bypass decoding", () => {
     expect(decodeDpiBypass({ hosts: null, revision: "r3" })).toEqual({
       hosts: [],
       revision: "r3",
+      editable: true,
     });
   });
 });
@@ -190,6 +191,10 @@ describe("svc / cache / dpi decoding", () => {
         blocked_total: 0,
         editable: false,
       }).editable,
+    ).toBe(false);
+    expect(
+      decodeDpiBypass({ hosts: ["a.example"], revision: "r", editable: false })
+        .editable,
     ).toBe(false);
   });
 });

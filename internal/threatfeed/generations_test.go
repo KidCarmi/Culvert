@@ -40,6 +40,9 @@ func TestGenerations_EveryMutatorMarksTheDB(t *testing.T) {
 				map[string]bool{sourceURLhaus: true}, time.Now())
 		}, ahead: true},
 		{name: "ImportFeedData", mutate: func(tf *Feed) { tf.ImportFeedData(map[string]int64{"http://y.example/b": 1}, nil) }, ahead: true},
+		{name: "ApplyControlPlaneFeed", mutate: func(tf *Feed) {
+			tf.ApplyControlPlaneFeed(nil, map[string]int64{"z.example": 1})
+		}, ahead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tf, tr, dbPath := trackedFeed(t)

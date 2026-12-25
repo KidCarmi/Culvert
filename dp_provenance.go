@@ -48,11 +48,30 @@ func (c *DataPlaneClient) knownProvenanceFor(version int64) knownProvenance {
 // the node is about to enforce (nil when there is none), so the first poll and
 // heartbeat state what it already enforces: the version, the policy version
 // and the provenance tuple the snapshot was served with.
+//
+// A last-good without a blocklist mode was written by a build that did not
+// know the field (or under a control plane that does not send it), so the
+// node cannot know it enforces that version as the control plane meant it: a
+// node upgraded after its control plane replays an allow-list under its own
+// block mode, and seeding the version would have every poll answered
+// "unchanged" while it stays inverted. Its version is not seeded, so the first
+// poll fetches the full snapshot. Under an older control plane that costs one
+// full fetch per restart. The exceptions are read the same way: a last-good
+// without them (written before the field, or under a control plane whose
+// exceptions are unproven, so it sends none) is not seeded either, at the
+// same cost, rather than leave the node's own exceptions in force until an
+// unrelated publish. So are the DPI bypass hosts (CFG-001: control-plane
+// owned beside the patterns they exempt from).
 func (c *DataPlaneClient) seedAppliedFacts(snap *ConfigSnapshot) {
 	if snap == nil {
 		return
 	}
 	c.noteAppliedProvenance(dpProvenanceOf(snap.Version, snap.Lineage, snap.Digest, snap.ProvenanceTag))
+	if snap.BlocklistMode == "" || snap.BlocklistAlwaysAllowed == nil || snap.DPIBypassHosts == nil {
+		logger.Printf("DataPlane: last-known-good config v%d carries no blocklist mode, blocklist exceptions or DPI bypass hosts; fetching the full config on the first poll", snap.Version)
+		c.lastPolicyVersion.Store(snap.PolicyVersion)
+		return
+	}
 	c.lastVersion.Store(snap.Version)
 	c.lastPolicyVersion.Store(snap.PolicyVersion)
 }

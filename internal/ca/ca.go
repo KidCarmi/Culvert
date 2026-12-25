@@ -39,6 +39,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"golang.org/x/crypto/pbkdf2"
@@ -93,6 +94,9 @@ type Manager struct {
 	caCert      *x509.Certificate
 	caKey       *ecdsa.PrivateKey
 	keyProvider KeyProvider // optional external HSM/KMS signer
+	// keyMismatch records that caKey is not caCert's key, so nothing can be
+	// signed (see ErrCAKeyMismatch). Set by installCALocked; guarded by mu.
+	keyMismatch bool
 	// provenance is who may renew caCert; legacyProvenance is the operator's
 	// classification for bundles that carry no record; caChainRaw is caCert's
 	// DER when it is an intermediate that must be served with every leaf.
@@ -230,6 +234,55 @@ const (
 	pbkdf2SaltLen  = 32
 	aesGCMNonceLen = 12
 )
+
+// MinBundleIterations is the lowest PBKDF2 iteration count DecryptBundle
+// accepts. Envelopes written by older releases may carry any count from here
+// up to pbkdf2Iter.
+const MinBundleIterations = 100_000
+
+// testEncryptIterations replaces pbkdf2Iter in EncryptBundle when non-zero
+// and the process is a test binary. Only UseTestEncryptIterations sets it,
+// and no non-test source in the module may name either of them
+// (TestUseTestEncryptIterations_OnlyTestsCallIt is the wall). The
+// testing.Testing gate is the second, runtime barrier: a write that slips
+// past the wall, such as a //go:linkname to this variable, still has no
+// effect outside a test binary, so a production build always writes
+// pbkdf2Iter. testing.Testing is set by the linker only for go test builds.
+var testEncryptIterations atomic.Int32
+
+// UseTestEncryptIterations makes EncryptBundle derive keys with n PBKDF2
+// iterations until the returned restore func runs. It is for test binaries
+// only. Key derivation at production cost dominates some packages' race
+// tests (28.6 % of internal/mcp/execution's CPU) without being what they test.
+//
+// n must be at least MinBundleIterations, the floor DecryptBundle enforces, so
+// a test never writes an envelope weaker than one production already accepts,
+// and the floor check stays exercised. It panics otherwise: a test asking for
+// less is a bug, not a condition to handle.
+func UseTestEncryptIterations(n int) (restore func()) {
+	if !testing.Testing() {
+		panic("ca: UseTestEncryptIterations called outside a test binary")
+	}
+	if n < MinBundleIterations || n > pbkdf2Iter {
+		panic(fmt.Sprintf("ca: test encrypt iterations %d outside [%d, %d]", n, MinBundleIterations, pbkdf2Iter))
+	}
+	prev := testEncryptIterations.Swap(int32(n)) // #nosec G115 -- n is bounded by pbkdf2Iter above
+	return func() { testEncryptIterations.Store(prev) }
+}
+
+// encryptIterations is the PBKDF2 iteration count EncryptBundle writes.
+func encryptIterations() int {
+	return iterationsFor(testing.Testing())
+}
+
+// iterationsFor is encryptIterations with the test-binary check passed in,
+// so a test can prove the override is ignored outside a test binary.
+func iterationsFor(inTestBinary bool) int {
+	if n := testEncryptIterations.Load(); n != 0 && inTestBinary {
+		return int(n)
+	}
+	return pbkdf2Iter
+}
 
 // InitCA generates a fresh in-memory Root CA key pair. Call once at startup
 // when no persisted CA is available.
@@ -475,7 +528,8 @@ func EncryptBundle(plaintext, passphrase []byte) ([]byte, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	aesKey := pbkdf2.Key(passphrase, salt, pbkdf2Iter, 32, sha256.New)
+	iter := encryptIterations()
+	aesKey := pbkdf2.Key(passphrase, salt, iter, 32, sha256.New)
 
 	block, err := aes.NewCipher(aesKey)
 	if err != nil {
@@ -492,7 +546,7 @@ func EncryptBundle(plaintext, passphrase []byte) ([]byte, error) {
 	ciphertext := gcm.Seal(nil, nonce, plaintext, nil)
 
 	var iterBuf [4]byte
-	binary.BigEndian.PutUint32(iterBuf[:], uint32(pbkdf2Iter))
+	binary.BigEndian.PutUint32(iterBuf[:], uint32(iter)) // #nosec G115 -- iter is pbkdf2Iter or a UseTestEncryptIterations value bounded by it
 
 	out := make([]byte, 0, 4+1+4+pbkdf2SaltLen+aesGCMNonceLen+len(ciphertext))
 	out = append(out, caMagic[:]...)
@@ -519,7 +573,7 @@ func DecryptBundle(data, passphrase []byte) ([]byte, error) {
 		return nil, fmt.Errorf("CA bundle: unsupported version %d", data[4])
 	}
 	iter := int(binary.BigEndian.Uint32(data[5:9]))
-	if iter < 100_000 {
+	if iter < MinBundleIterations {
 		return nil, fmt.Errorf("CA bundle: iteration count %d is below minimum (100000)", iter)
 	}
 	salt := data[9 : 9+pbkdf2SaltLen]
@@ -582,26 +636,70 @@ func (cm *Manager) CACertInfo() map[string]any {
 // the user (e.g. an enterprise intermediate CA). Private key is never stored in
 // cleartext memory beyond the parsing step.
 func (cm *Manager) LoadCustomCA(certPEM, keyPEM []byte) error {
-	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	x509Cert, ecKey, err := parseCustomCA(certPEM, keyPEM)
 	if err != nil {
-		return fmt.Errorf("key pair mismatch: %w", err)
-	}
-	x509Cert, err := x509.ParseCertificate(tlsCert.Certificate[0])
-	if err != nil {
-		return fmt.Errorf("invalid certificate: %w", err)
-	}
-	if !x509Cert.IsCA {
-		return errors.New("certificate is not a CA (BasicConstraints.IsCA must be true)")
-	}
-	ecKey, ok := tlsCert.PrivateKey.(*ecdsa.PrivateKey)
-	if !ok {
-		return errors.New("only ECDSA private keys are supported for MITM CA")
+		return err
 	}
 	cm.mu.Lock()
 	cm.installCALocked(x509Cert, ecKey, ProvenanceImported)
 	cm.mu.Unlock()
 	if CAChangedObserver != nil {
 		CAChangedObserver()
+	}
+	return nil
+}
+
+// parseCustomCA is the structural half of LoadCustomCA: a matching pair, a CA
+// certificate, an ECDSA key.
+func parseCustomCA(certPEM, keyPEM []byte) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, nil, fmt.Errorf("key pair mismatch: %w", err)
+	}
+	x509Cert, err := x509.ParseCertificate(tlsCert.Certificate[0])
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid certificate: %w", err)
+	}
+	if !x509Cert.IsCA {
+		return nil, nil, errors.New("certificate is not a CA (BasicConstraints.IsCA must be true)")
+	}
+	ecKey, ok := tlsCert.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, nil, errors.New("only ECDSA private keys are supported for MITM CA")
+	}
+	return x509Cert, ecKey, nil
+}
+
+// CheckCustomCA reports whether certPEM/keyPEM is a CA that LoadCustomCA would
+// accept AND that can sign a leaf right now. A certificate outside its own
+// validity window, or one whose key usage forbids signing certificates, fails
+// with an error wrapping ErrCAUnusable.
+//
+// It is the gate for an operator-supplied CA that is about to REPLACE the
+// active one and be written over its bundle. LoadCustomCA itself does not look
+// at the validity window, so an expired upload used to displace a working CA:
+// every inspected CONNECT failed at once, and the bundle left on disk is one
+// ImportBundle refuses at the next start. Nothing is installed or stored here.
+func CheckCustomCA(certPEM, keyPEM []byte) error {
+	cert, _, err := parseCustomCA(certPEM, keyPEM)
+	if err != nil {
+		return err
+	}
+	if err := caMayIssue(cert); err != nil {
+		return err
+	}
+	return caUsable(cert, time.Now())
+}
+
+// caMayIssue refuses a CA certificate whose keyUsage extension is present and
+// lacks keyCertSign (RFC 5280 §4.2.1.3). x509.CreateCertificate does not look
+// at the parent's key usage, so such a CA signs leaves without complaint and
+// every client rejects them; unlike an expired CA, nothing here notices. An
+// absent extension (KeyUsage == 0) restricts nothing and is accepted, which is
+// also how crypto/x509 verifies a chain.
+func caMayIssue(cert *x509.Certificate) error {
+	if cert.KeyUsage != 0 && cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return fmt.Errorf("%w: its key usage does not permit signing certificates (keyCertSign is not set)", ErrCAUnusable)
 	}
 	return nil
 }
@@ -845,7 +943,20 @@ func (cm *Manager) Ready() bool {
 // same host onto ONE sign (signflight.go). The hit path below is untouched by
 // that: it takes no flight lock and never allocates.
 func (cm *Manager) GetCert(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return cm.GetCertFor(hello, "")
+}
+
+// GetCertFor is GetCert with a name to issue for when the client sent no SNI.
+// A client omits the server_name extension whenever the URL names an IP address
+// (RFC 6066 §3 forbids a literal there), and some non-browser clients omit it
+// for names too; the caller passes the destination the connection was
+// authorized for. With neither, the leaf is issued for the placeholder
+// "unknown", which no client accepts.
+func (cm *Manager) GetCertFor(hello *tls.ClientHelloInfo, fallbackHost string) (*tls.Certificate, error) {
 	host := hello.ServerName
+	if host == "" {
+		host = fallbackHost
+	}
 	if host == "" {
 		host = "unknown"
 	}
@@ -1079,9 +1190,16 @@ func (cm *Manager) signLeaf(host string) (*tls.Certificate, error) {
 		Subject:      pkix.Name{CommonName: host},
 		NotBefore:    notBefore,
 		NotAfter:     notAfter,
-		DNSNames:     []string{host},
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	// Exactly one SAN either way. An address needs an iPAddress SAN: clients
+	// match an IP only against those (RFC 9110 §4.3.4) and never against a
+	// dNSName that merely spells it.
+	if ip := net.ParseIP(host); ip != nil {
+		template.IPAddresses = []net.IP{ip}
+	} else {
+		template.DNSNames = []string{host}
 	}
 	certDER, err := x509.CreateCertificate(rand.Reader, template, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {

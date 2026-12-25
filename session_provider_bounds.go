@@ -242,8 +242,13 @@ func noteSessionProviderRevoked(provider, subject, clientIP string) {
 	// step left the stamp in the future and needed its own re-arm branch; a
 	// monotonic elapsed time is correct across a step in either direction, so
 	// neither a latched gate nor a negative-age branch is possible.
-	now := monoNanos()
+	//
+	// The gate is read before the clock. The two reads are independent, and in
+	// this order a stamp claimed after the read is caught by the
+	// CompareAndSwap below rather than by the interval check; the outcome
+	// (at most one line per interval, the count always charged) is the same.
 	last := sessionProviderLogGate.Load()
+	now := monoNanos()
 	if last != 0 && time.Duration(now-last) < sessionProviderLogInterval {
 		return
 	}

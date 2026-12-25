@@ -194,7 +194,7 @@ func BenchmarkHTTPForward_HandleHTTP(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		rr := httptest.NewRecorder()
-		handleHTTP(readerFromRecorder{rr}, benchForwardRequest(origin.URL+"/some/path"), ProxyIdentity{})
+		handleHTTP(readerFromRecorder{rr}, benchForwardRequest(origin.URL+"/some/path"), nil, ProxyIdentity{})
 		if rr.Code != http.StatusOK {
 			b.Fatalf("status %d", rr.Code)
 		}

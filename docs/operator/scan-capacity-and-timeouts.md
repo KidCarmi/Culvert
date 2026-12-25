@@ -210,6 +210,110 @@ The asymmetry between the first two rows is intentional and is the subject of
 register row WK-1b. If your risk posture requires the daemon-down case to fail
 closed as well, that is a product change, not a configuration one — raise it.
 
+### 6.0 What one request-log row says about the scan (`inspection`)
+
+The counters and alerts above describe the node. A request-log row can carry
+the answer for one response body in an optional `inspection` field (ring,
+JSONL file, history store, syslog/SIEM export, `GET /api/logs`, both consoles):
+
+| Value | The body was | Meaning |
+|---|---|---|
+| `scanned_clean` | forwarded | Every engine configured for it answered; none matched. On a node that delegates to the scan service this means the service answered with an affirmative clean verdict. |
+| `scanned_partial` | forwarded | The scan window was clean; the rest of the body was forwarded unscanned. |
+| `blocked` | refused | A finding: antivirus/YARA, content pattern, blocked archive, polyglot, or a decompression-ratio refusal. |
+| `failed_closed` | refused | The scan did not finish (scan budget, or the scan service at capacity). |
+| `failed_open` | forwarded **unscanned** | An engine was unavailable: scan service unreachable/erroring, ClamAV error, engine panic. |
+| `skipped_size` | forwarded **unscanned** | Larger than a scan window (declared length, or the scan service's 413). |
+| `skipped_type` | forwarded **unscanned** | Only the text-pattern engine is on and the content is not text. |
+| `skipped_disabled` | forwarded **unscanned** | No body-scanning engine is enabled. |
+| `skipped_excluded` | forwarded **unscanned** | Host or content hash is on the scan allowlist (or the pattern-bypass list). |
+| `not_applicable` | forwarded | No body bytes. |
+
+**Which rows carry it.** Only rows written *after* the body-scan stage:
+
+- every scan-stage block row (`SCAN_BLOCKED`, `DPI_BLOCKED`, and the
+  magic-byte `FILE_BLOCKED` / `POLYGLOT_BLOCKED`), on plain HTTP and inside
+  inspected tunnels — `blocked` or `failed_closed`;
+- the per-request `OK` row of an inspected tunnel, which exists only when the
+  matched rule has **log full URL** on — any value above;
+- the `SCAN_INCOMPLETE` follow-up row described next — `failed_open`,
+  `skipped_size` or `scanned_partial`.
+
+**Which rows do not.** The `OK` row of a plain-HTTP request and the `CONNECT`
+row of a tunnel are written at the policy decision, before the upstream is
+contacted, so they carry no `inspection` key. Absent means *not recorded on
+this row* — never *clean*. Those rows are not moved or delayed. CDR rows
+(`CDR_SANITIZED`, `CDR_ERROR`, `CDR_BLOCKED`) are not covered either.
+
+#### The follow-up row (`SCAN_INCOMPLETE`)
+
+When a response is **forwarded without a completed inspection**, and no row
+written after the scan already says so, the node writes one additional row
+after the allow row of the same request:
+
+| `inspection` on the follow-up row | What happened |
+|---|---|
+| `failed_open` | A scan engine that should have inspected the body could not (scan service unreachable or erroring, ClamAV error, engine panic); the body was forwarded. |
+| `skipped_size` | The body was forwarded with no scan because it is larger than a scan window: the declared `Content-Length` exceeds this node's window (plain HTTP — until now only an application log line recorded this), or the scan service answered 413 for its own. |
+| `scanned_partial` | The scan window was inspected and clean; the body ran past it and the remainder was forwarded unscanned. |
+
+**No follow-up row is written for anything else**, and that is deliberate:
+
+- `scanned_clean` and `not_applicable` are the ordinary case.
+- `skipped_disabled`, `skipped_type` and `skipped_excluded` are
+  **configuration**, not events: body scanning is off, no enabled engine reads
+  that content type, or the host / content hash is on a scan allowlist. Those
+  are settings — visible in the scanning diagnostics and settings pages — and a
+  row per request would double the traffic log for as long as the setting
+  stands.
+- A refused response (`blocked`, `failed_closed`) has its block row.
+
+So for a request with an allow row and **no** follow-up row, the response was
+either scanned clean (or had no body), **or** was not scanned because of how
+the node is configured. The traffic log alone does not separate those two;
+the node's scanning configuration does.
+
+How to read the row:
+
+- **Status `SCAN_INCOMPLETE`, level `WARN`.** It is not a block and not a
+  second request: the request was counted once, as allowed, at the policy
+  decision. The follow-up row moves no request, allow, block or top-host
+  counter, fires no alert of its own and is not a policy-learning input. The
+  node-level signals in §2 (`culvert_scan_skipped_total`, the scan-failure
+  counters, the `scan_skipped` / scan-service alerts) fire exactly as before.
+  `WARN` keeps it among the rows the history store retains under disk
+  pressure.
+- **It repeats the allow row** so the two can be read together: the same
+  client, identity and authentication source, and the rule that allowed the
+  request (name, rule ID and `Allow`). On plain HTTP it also repeats the
+  method and host, and the URL when the rule has **log full URL** on. Inside an
+  inspected tunnel it is written like that tunnel's block rows — method
+  `CONNECT`, the bare host (no port) and `sslAction: inspect` — one row per
+  inner response concerned. Filter with `GET /api/logs?status=SCAN_INCOMPLETE`
+  or the status filter in either console.
+- **No duplicate.** Inside an inspected tunnel whose rule has **log full URL**
+  on (HTTP/1.1 and HTTP/2), the per-request `OK` row is written after delivery
+  and already carries the outcome, so no follow-up row is added.
+- **When it is written.** After the response has been relayed (that is the
+  only moment a body is known to have run past the scan window). It is also
+  written when the relay of such a response started and then broke — a client
+  or origin that drops the connection part-way does not erase the record.
+- **Not subject to a rule's "log traffic" switch.** That switch silences the
+  routine allow row; like a block row, the exception is written regardless.
+- It goes through the same single write point as every traffic row, so it
+  reaches the ring, the JSONL file, the history store and syslog/SIEM, and the
+  destination-privacy posture pseudonymizes it exactly as it does the allow
+  row.
+
+**Volume.** In normal operation this adds rows only for oversized or
+over-window downloads. During a scan-engine outage *every* response that would
+have been scanned is an exception, so each such request writes two rows
+instead of one (and one instead of none under a rule with "log traffic" off)
+for as long as the outage lasts. Nothing samples or drops these rows; they
+share the request log's existing bounded queues and drop counters. Size
+request-log retention for that case if scan-engine outages are expected to be
+long.
+
 ### 6.1 The remote scan sidecar
 
 The sidecar is a second implementation of the same control, and it now carries
@@ -245,6 +349,20 @@ curl -s http://scan-svc:8484/health | jq '{scan_window_bytes, oversize_refused}'
 
 `oversize_refused` rising, or `scan_skipped` with `Source: size_limit` on a proxy
 whose own `max_scan_mb` is larger, means the sidecar is the narrower of the two.
+
+The proxy's **Diagnostics** page reports the same thing without a query: a
+`scan_sidecar_window_narrower` warning appears on a sidecar-mode node within 24h
+of a 413 from the sidecar. It gives the refusal count, how long ago the latest
+was, and the size this node sends, which is the minimum the sidecar's window
+must cover. It clears 24h after the last refusal.
+
+The same page says whether the sidecar is answering at all. On a sidecar-mode
+node the `remote_scan_service` row is `ok` while the sidecar answers its health
+check and `warn` while it does not, with the consequence from the table above
+(forwarded without scanning for an unreachable or erroring sidecar, blocked for
+one that runs out of time) and the counts since the node started. `/health` and
+`/ready` on the proxy do not show this: they report ClamAV as not configured on
+a sidecar-mode node. See [OPERATIONS](../OPERATIONS.md) for the row's states.
 
 **Suggested paging rules on a sidecar deployment.** Every `culvert_scan_*`
 series except `culvert_scan_timeout_total` and `culvert_scan_skipped_total` is

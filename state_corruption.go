@@ -244,6 +244,13 @@ func noteResidualQuarantine(kind, path string) {
 	noteResidualQuarantinePaths(kind, path)
 }
 
+// hasQuarantinedSibling reports whether an earlier corrupt load of path left a
+// copy that has not been reconciled.
+func hasQuarantinedSibling(path string) bool {
+	m, err := filepath.Glob(globEscapeLiteral(path) + ".corrupt.*")
+	return err == nil && len(m) > 0
+}
+
 // noteResidualQuarantinePaths is noteResidualQuarantine for a kind whose
 // state lives in more than one file (the per-capability MCP journals share
 // one kind): the leftover quarantine siblings of every path are counted

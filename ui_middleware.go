@@ -71,8 +71,27 @@ func AddUIAllowedCIDR(cidr string) error {
 	return nil
 }
 
-// SetUIAllowedCIDRs replaces the full allowlist.
+// SetUIAllowedCIDRs replaces the full allowlist. An invalid entry returns an
+// error without changing the live list.
 func SetUIAllowedCIDRs(cidrs []string) error {
+	nets, err := parseUIAllowedCIDRs(cidrs)
+	if err != nil {
+		return err
+	}
+	setUIAllowedNets(nets)
+	return nil
+}
+
+// setUIAllowedNets publishes an already-validated allowlist.
+func setUIAllowedNets(nets []*net.IPNet) {
+	uiAllowedNetsMu.Lock()
+	uiAllowedNets = nets
+	uiAllowedNetsMu.Unlock()
+}
+
+// parseUIAllowedCIDRs validates an allowlist (CIDRs or bare IPs; blank
+// entries skipped) without applying it.
+func parseUIAllowedCIDRs(cidrs []string) ([]*net.IPNet, error) {
 	nets := make([]*net.IPNet, 0, len(cidrs))
 	for _, c := range cidrs {
 		c = strings.TrimSpace(c)
@@ -83,7 +102,7 @@ func SetUIAllowedCIDRs(cidrs []string) error {
 		if err != nil {
 			ip := net.ParseIP(c)
 			if ip == nil {
-				return fmt.Errorf("invalid IP/CIDR: %s", c)
+				return nil, fmt.Errorf("invalid IP/CIDR: %s", c)
 			}
 			bits := 32
 			if ip.To4() == nil {
@@ -93,10 +112,23 @@ func SetUIAllowedCIDRs(cidrs []string) error {
 		}
 		nets = append(nets, n)
 	}
-	uiAllowedNetsMu.Lock()
-	uiAllowedNets = nets
-	uiAllowedNetsMu.Unlock()
-	return nil
+	return nets, nil
+}
+
+// uiAllowlistContains reports whether a NON-EMPTY allowlist admits ip. It is
+// the one admission predicate shared by uiIPGuardMiddleware and the
+// /api/ui-allow-ips self-lockout check, so the two cannot disagree. A nil ip
+// (unparsable client address) is never admitted.
+func uiAllowlistContains(allowed []*net.IPNet, ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	for _, cidr := range allowed {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // ListUIAllowedCIDRs returns the current allowlist as strings.
@@ -108,6 +140,30 @@ func ListUIAllowedCIDRs() []string {
 		out[i] = n.String()
 	}
 	return out
+}
+
+// uiAllowIPsSelfLockout returns the refusal message when a non-empty
+// allowlist would not admit the caller, "" when it is safe to apply. The
+// caller's address is resolved exactly as uiIPGuardMiddleware resolves it
+// (realClientIP, trusted-proxy aware) and tested with the same predicate, so
+// behind a trusted reverse proxy the X-Forwarded-For client is what must be
+// covered. An empty list (allow all) is always safe. An address that cannot
+// be parsed is refused: the guard would refuse that caller too.
+func uiAllowIPsSelfLockout(r *http.Request, nets []*net.IPNet) string {
+	if len(nets) == 0 {
+		return ""
+	}
+	ip := net.ParseIP(realClientIP(r))
+	if ip == nil {
+		return "refused: could not determine your client IP address, so this allowlist " +
+			"could lock you out of the admin panel; nothing was changed"
+	}
+	if uiAllowlistContains(nets, ip) {
+		return ""
+	}
+	return fmt.Sprintf("refused: the allowlist does not include your client IP %s, so it would "+
+		"lock you out of the admin panel; add %s (or a range covering it) or send an empty "+
+		"list to allow all; nothing was changed", ip, ip)
 }
 
 // uiIPGuardMiddleware blocks requests from IPs not in uiAllowedNets.
@@ -124,12 +180,9 @@ func uiIPGuardMiddleware(next http.Handler) http.Handler {
 		// RISK-019: match the allowlist against the real client behind a
 		// configured trusted proxy, so the admin-IP allowlist keeps working
 		// when the panel is fronted by an L7 proxy (falls back to direct peer).
-		ip := net.ParseIP(realClientIP(r))
-		for _, cidr := range allowed {
-			if ip != nil && cidr.Contains(ip) {
-				next.ServeHTTP(w, r)
-				return
-			}
+		if uiAllowlistContains(allowed, net.ParseIP(realClientIP(r))) {
+			next.ServeHTTP(w, r)
+			return
 		}
 		http.Error(w, "Forbidden: admin panel access restricted by IP", http.StatusForbidden)
 	})

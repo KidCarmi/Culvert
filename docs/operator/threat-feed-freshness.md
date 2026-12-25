@@ -112,6 +112,79 @@ category store (`docs/operator/category-store-recovery.md`).
 
 ---
 
+## Choosing the lists, and supplier credentials
+
+The threat feed is two third-party lists: **URLhaus** (abuse.ch, malware
+distribution URLs) and **OpenPhish** (phishing URLs). Both are on by default.
+Each supplier sets its own terms of use; some restrict commercial use or
+require an account. Whether your organisation's use is permitted is a question
+for you and the supplier. This section is how you act on the answer.
+
+**Where:** admin UI, **Security → Threat list sources**; or the API,
+`GET`/`POST /api/security-scan/feeds/sources` (viewer to read, admin to
+change). The setting belongs to the node it is made on: it is not versioned,
+exported, or sent to other nodes, so set it on each node.
+
+**Turning a list off** stops this node's requests to that supplier and removes
+that list's entries immediately. Destinations only that list covered are no
+longer blocked by it. The other list, the domain allowlist and entries
+received from a control plane are not touched. The change is audited
+(`threatfeed.sources`).
+
+```
+curl -sS -X POST -H 'Content-Type: application/json' \
+  -d '{"openphish": false}' https://<node>/api/security-scan/feeds/sources
+```
+
+**URLhaus Auth-Key.** abuse.ch requires an account for its data downloads.
+Enter your own Auth-Key in the same panel (or `{"urlhaus_auth_key": "…"}`).
+With a key the node requests the authenticated export
+(`urlhaus-api.abuse.ch`, the *recent* list) instead of the legacy
+credential-less URL. The key is stored in the node's `admin_settings.json`
+(mode 0600) and is never returned by the API, written to a log or an audit
+entry, or included in a configuration export. To remove it, send an empty
+value.
+
+> The authenticated export was implemented from abuse.ch's public
+> documentation and verified against a local stand-in, not against the live
+> service. After saving a key, press **Refresh Feeds Now** and confirm the
+> list reads **Up to date**.
+
+**What each state means**
+
+| State | Meaning | Is the list enforced? |
+|---|---|---|
+| Up to date (`healthy`) | The last download succeeded, within two sync intervals | Yes, current |
+| Out of date (`stale`) | The last success is older than two sync intervals | Yes, an old copy |
+| Refused by the supplier (`access_refused`) | The supplier answered 401, 403 or 410: a credential is required, wrong or expired | The last good copy, if there ever was one |
+| Update failing (`failing`) | Network error, rate limit, server error, or an empty answer | The last good copy, if there ever was one |
+| Not downloaded yet (`never_synced`) | On, and this node has no record of a successful download | Nothing from this list |
+| Off (`disabled`) | You turned it off | No |
+
+The same states are in `threat_feed_sources` of
+`GET /api/security-scan/status`. A list that is refused or failing is never
+reported as healthy, and the node never drops a good copy because an update
+failed.
+
+**If this node cannot read its saved choice.** The choice lives in
+`admin_settings.json`. If that file exists at startup but cannot be read
+(permission denied, a read-only or failing volume) or does not decode (a torn
+write), the node does not know what you chose — and it does **not** fall back
+to downloading everything. It requests no list at all, keeps enforcing the copy
+it already downloaded, and reports every list as *Update failing* with the
+reason `choice_unreadable`. Repair or restore the settings file (the alert and
+`/readyz` row from `state_file_corrupt` / the unreadable-state-file diagnostics
+row name it) and restart; or choose again in the admin Security panel, or with
+`POST /api/security-scan/feeds/sources` naming both `urlhaus` and `openphish`,
+which takes effect at once. If you use a URLhaus Auth-Key, give it in the same
+step (`urlhaus_auth_key`), or the first download goes out without it. Until
+then the node remembers across restarts that the choice is unknown, and a
+manual sync answers `409`. This is deliberate: a request to a supplier whose
+terms you may not hold cannot be taken back, while a few hours of lost
+freshness can.
+
+---
+
 ## Triage
 
 ### 1. Confirm which sources are failing

@@ -140,7 +140,7 @@ Format: `handler` (`file:line`) — mutation — persists where — `auditEvent`
 | `apiFileProfiles` DELETE | 490 | same | same | YES | NO | NO | (C) |
 | `apiSecurityFeedsSync` | 527 | runtime feed sync | n/a | YES | NO | n/a | (E) Runtime action |
 | `apiSecurityYARAReload` | 590 | YARA in-memory + hashcache | n/a | YES | NO | n/a | (E) Runtime action |
-| `apiSecurityYARASettings` | 675 | YARA settings | `yara_settings.json` | YES | NO | NO | **(D-sec)** Documented out-of-surface (P6.2 SC-1, closed PR #274): rollback could un-harden `yara_on_timeout` / `yara_on_saturation` / `yara_enabled` posture. |
+| `apiSecurityYARASettings` | 675 | YARA settings | `admin_settings.json` (`yara_*` fields) | YES | NO | NO | **(D-sec)** Documented out-of-surface (P6.2 SC-1, closed PR #274): rollback could un-harden `yara_on_timeout` / `yara_on_saturation` / `yara_enabled` posture. |
 | `apiSecurityYARAWrite` | 753 | YARA rule files | `yara/*.yara` | YES | NO | NO | **(D-ops)** Documented out-of-surface (PR #274): filesystem rule files, usually externally VCS-managed; not JSON-blob admin state. |
 | `apiSecurityYARADelete` | 778 | YARA rule files | same | YES | NO | NO | **(D-ops)** Documented out-of-surface (PR #274): same as YARA write. |
 | `apiSecurityScanExclusions` | 865 | `scan_exclusions.json` | file | YES | NO | NO | **(D-sec)** Documented out-of-surface (PR #274): exclusions are trust-elevation lists; rollback could re-add a removed exclusion (re-trusting a binary/host the operator just chose to scan). Same shape as `auth.password_change`. |

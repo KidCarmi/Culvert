@@ -25,7 +25,7 @@
 # default, stated here so it cannot be lost) forbids the go command from
 # downloading or switching to another toolchain, and the RUN below refuses to
 # build with any compiler other than the one go.mod names.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 ENV GOTOOLCHAIN=local
 
 WORKDIR /app
@@ -95,7 +95,7 @@ RUN want="$(sed -n 's/^toolchain //p' go.mod)" && go version culvert && \
 # no `toolchain` line on purpose (the installer's offline build fallback must
 # not be sent to download one), so the assertion reads the ROOT go.mod, copied
 # here under a separate name.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS maintbuilder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS maintbuilder
 ENV GOTOOLCHAIN=local
 
 WORKDIR /src
@@ -118,6 +118,35 @@ RUN VER="${VERSION:-}" && \
 RUN want="$(sed -n 's/^toolchain //p' /tmp/culvert-root.go.mod)" && go version /culvert-maint && \
     [ -n "${want}" ] && [ "$(go version /culvert-maint | cut -d' ' -f2)" = "${want}" ]
 
+# ── Stage 1c: third-party notices ───────────────────────────────────────────
+# The licences of the code linked into the two binaries require their notices
+# to travel with every copy. This stage generates them from the binaries
+# THEMSELVES (the module list the Go linker embedded), not from a manifest, and
+# refuses to finish if a binary links a module compliance/go-modules.yaml does
+# not declare, if a linked module ships no licence text, or if the generated
+# notices do not cover exactly what was linked. Operator guide:
+# compliance/README.md (the *.md files are not in the build context).
+#
+# `go run`, not `go build`: compliancecheck is a build-HOST tool, so it must
+# not take the image's target GOOS/GOARCH (dockerfile_crossbuild_test.go).
+# The maintenance agent is a separate module with its own module cache, hence
+# the second -modcache.
+FROM builder AS notices
+COPY --from=maintbuilder /culvert-maint /tmp/culvert-maint
+COPY --from=maintbuilder /go/pkg/mod /tmp/maint-modcache
+RUN mkdir /licenses && \
+    go run ./cmd/compliancecheck binary culvert /tmp/culvert-maint && \
+    go run ./cmd/compliancecheck notices -binary culvert -name culvert \
+      -o /licenses/THIRD_PARTY_NOTICES.culvert.txt && \
+    go run ./cmd/compliancecheck notices -binary /tmp/culvert-maint -name culvert-maint \
+      -modcache /tmp/maint-modcache -o /licenses/THIRD_PARTY_NOTICES.culvert-maint.txt && \
+    go run ./cmd/compliancecheck verify-notices -binary culvert \
+      -notices /licenses/THIRD_PARTY_NOTICES.culvert.txt && \
+    go run ./cmd/compliancecheck verify-notices -binary /tmp/culvert-maint \
+      -notices /licenses/THIRD_PARTY_NOTICES.culvert-maint.txt && \
+    cp LICENSE /licenses/LICENSE && \
+    cp compliance/notices/DATA-ATTRIBUTION.txt /licenses/DATA-ATTRIBUTION.txt
+
 # ── GeoIP stage ───────────────────────────────────────────────────────────────
 # Downloads the DB-IP free country database (CC BY 4.0, ~6 MB) at image build
 # time so no runtime network access or manual download is required.
@@ -126,7 +155,7 @@ RUN want="$(sed -n 's/^toolchain //p' /tmp/culvert-root.go.mod)" && go version /
 # If the download fails (db-ip.com blocks some cloud/CI IPs), the build
 # continues without GeoIP — country-based policy rules will be silently
 # skipped until a valid .mmdb is mounted at runtime.
-FROM alpine:3.24 AS geoip
+FROM alpine:3.25 AS geoip
 RUN apk add --no-cache wget && \
     (wget -qO- "https://download.db-ip.com/free/dbip-country-lite-$(date +%Y-%m).mmdb.gz" \
       | gzip -d > /GeoLite2-Country.mmdb 2>/dev/null && \
@@ -143,7 +172,7 @@ RUN apk add --no-cache wget && \
 #       (see deploy/seccomp.json)
 #   • Drop all Linux capabilities: --cap-drop=ALL
 #   • No new privileges: --security-opt no-new-privileges
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 
 # /data and /backup are pre-created + chowned to proxy so that a FRESH named
 # volume mounted over them (proxy-data:/data, culvert-backups:/backup) inherits
@@ -162,6 +191,12 @@ WORKDIR /app
 COPY --from=builder --chown=proxy:proxy /app/culvert .
 COPY --from=builder --chown=proxy:proxy /app/VERSION ./VERSION
 COPY --from=geoip   --chown=proxy:proxy /GeoLite2-Country.mmdb ./GeoLite2-Country.mmdb
+
+# Licence texts and attributions that must accompany the image: Culvert's own
+# licence, the notices of every module linked into the two binaries, and the
+# attribution for the bundled GeoIP data. Readable offline:
+#   docker run --rm --entrypoint cat <image> /app/licenses/THIRD_PARTY_NOTICES.culvert.txt
+COPY --from=notices --chown=proxy:proxy /licenses/ ./licenses/
 
 # Default config (mount your own at /app/config.yaml)
 COPY --chown=proxy:proxy config.example.yaml ./config.example.yaml
@@ -226,6 +261,13 @@ ENTRYPOINT ["./culvert"]
 #   -geoip-db       → Bundled at build time from db-ip.com (CC BY 4.0)
 #   -yara-rules-dir → Starter rules bundled in /app/yara (mount to override)
 #   -threat-feed-db → Persisted threat feed DB in /data (populated on first run)
+#   -ui-users-file  → Admin roster (CRITICAL: without this, the setup-wizard
+#                     admin is in memory only and every restart reopens the
+#                     unauthenticated first-run window)
+#   -revocations-file → Session revocations (without this, a logout or an
+#                     account deletion is undone by a restart whenever the
+#                     session signing key is stable: CULVERT_SESSION_SECRET,
+#                     or a key rotated in the admin UI)
 #   -clamav-addr    → Injected by docker-compose via the clamav sidecar
 CMD ["-port", "8080", "-ui-port", "9090", \
      "-ca-path",        "/data/ca.bundle", \
@@ -234,4 +276,6 @@ CMD ["-port", "8080", "-ui-port", "9090", \
      "-audit-log",      "/data/audit.jsonl", \
      "-geoip-db",       "/app/GeoLite2-Country.mmdb", \
      "-yara-rules-dir", "/app/yara", \
-     "-threat-feed-db", "/data/threatfeeds.json"]
+     "-threat-feed-db", "/data/threatfeeds.json", \
+     "-ui-users-file",  "/data/ui_users.json", \
+     "-revocations-file", "/data/revocations.json"]

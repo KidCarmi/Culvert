@@ -227,6 +227,15 @@ type readinessCheck struct {
 	// Class is the row's operational class: critical, degraded or advisory
 	// (readiness_classes.go, contract UPG-901). Set for every row.
 	Class string `json:"class" redact:"public"`
+	// Scope is where a failing CRITICAL row's fault lives: image or
+	// environment (readiness_classes.go, CHAOS-132). Set for critical rows
+	// only, and absent on the wire for every other row. It changes no
+	// verdict and no gate; it is read by the maintenance agent's two
+	// autonomous image-change paths, which must not replace an image over a
+	// fault outside it. Public like the rest of the row: the value is a
+	// fixed enum from a static table, so it discloses nothing the row name
+	// and status do not.
+	Scope string `json:"scope,omitempty" redact:"public"`
 }
 
 // readinessReport is the /readyz snapshot, also collected into
