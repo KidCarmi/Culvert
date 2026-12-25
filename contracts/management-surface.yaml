@@ -332,6 +332,27 @@ capabilities:
       persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
       invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
     rationale: "What happens to a request no policy rule matches (allow or deny), cluster-synced and persisted in admin_settings.json. An empty configured value derives allow with no rule and deny with rules at start; an explicit value wins. Classified advanced_admin while its React control (DefaultActionControl) carries no data-capability binding and no registered GUI test; adding both moves it to customer_managed. The config.yaml seed (file:proxy:yaml:default_action) stays in the baseline: claiming it is a direct path the harness does not prove yet (Direct)."
+  # ADR-0066 §11 tier T3 (proposal): persisted-store fields that are not
+  # operator settings. Each needs a signed owner approval bound to its digest
+  # before merge (internal_invariant is a low-requirement class). The other T3
+  # candidates stay in the baseline: an admin route returns or sets them, or
+  # the operator docs tell operators to edit them.
+  - id: proxy.internal.config_snapshot_commit_stamp
+    class: internal_invariant
+    owner: control-plane
+    claims:
+      - "surface:proxy:snapshot_digest"
+      - "surface:proxy:snapshot_provenance_tag"
+      - "surface:proxy:snapshot_updated_at"
+    rationale: "Commit stamp of the CP-to-DP ConfigSnapshot (ADR-0064 part D), written only by code and never an operator value. UpdatedAt is the commit time set by stampAndDigest (preflightFirstPublish stamps a copy it never commits); it is in the committed bytes, and no code reads it. Digest and ProvenanceTag exist only on the copy servedSnapshot builds; stampAndDigest and encodePreserved clear them, because the digest is taken over bytes without them. All three reach a data plane over the GetConfig and GetConfigDelta gRPC replies and are kept in its last-good file (persistDPLastGoodConfigSnapshot). UpdatedAt also reaches an HA standby in the HASync bundle and is in the standby's bundle file and a demoted leader's preserved snapshot. Readers of Digest and ProvenanceTag: the two served-bytes caches (configMarshalCache, deltaRemainderCache) and the provenance tuple a data plane states back (dp_provenance.go), whose tag the control plane verifies (reportClassifier) when the stated version is not in its own ancestry. No configBackup or AdminSettings binding, so no config export, import, rollback or admin-settings door, and no admin route accepts or returns them; the HA status shows only whether the preserved snapshot is tagged. Hand-editing a persisted copy is not supported: a changed preserved file no longer matches its digest, and a changed digest or tag in a data plane's last-good file fails the control plane's tag check."
+    approval_expires: "2027-06-01"
+  - id: proxy.internal.admin_settings_schema_marker
+    class: internal_invariant
+    owner: platform
+    claims:
+      - "surface:proxy:admin_settings_schema"
+    rationale: "Schema marker in admin_settings.json, written only by code and never an operator value. It is the constant adminSettingsSchemaCurrent, set on every settings save (saveAdminSettingsWithOverrides) and by the boot parent-proxy migration (upstreamMigrateLegacy). The confirm-gated one-shot --prepare-downgrade deletes it (runPrepareDowngrade) and takes no value for it: --target-schema only names the one supported predecessor. This binary never reads it; it describes the file to a person or tool inspecting it, and absent means schema 1. It is not on configBackup or the ConfigSnapshot, and no admin route accepts or returns it. A full data backup carries it inside the archived admin_settings.json, as it carries the rest of that file. Hand-editing it has no effect, and the next save rewrites it."
+    approval_expires: "2027-06-01"
   - id: baseline.maint.env
     class: unclassified
     owner: platform
@@ -818,11 +839,6 @@ capabilities:
       - "route:proxy:/scan"
       - "route:proxy:/status"
       - "route:proxy:dynamic@saml.Handler"
-  - id: baseline.proxy.persisted.admin
-    class: unclassified
-    owner: platform
-    claims:
-      - "surface:proxy:admin_settings_schema"
   - id: baseline.proxy.persisted.alert
     class: unclassified
     owner: platform
@@ -1033,11 +1049,8 @@ capabilities:
     class: unclassified
     owner: platform
     claims:
-      - "surface:proxy:snapshot_digest"
       - "surface:proxy:snapshot_epoch"
       - "surface:proxy:snapshot_lineage"
-      - "surface:proxy:snapshot_provenance_tag"
-      - "surface:proxy:snapshot_updated_at"
       - "surface:proxy:snapshot_version"
   - id: baseline.proxy.persisted.support
     class: unclassified
