@@ -690,11 +690,11 @@ suppliers:
     terms_url: https://www.mozilla.org/about/legal/terms/mozilla/
     evidence:
       - >-
-        internal/upstream/upstream.go (healthCheckURL; probed only when an upstream proxy
-        is configured)
+        internal/upstream/upstream.go (DefaultProbeTarget; probed only when an upstream proxy
+        is configured, and only while upstream.health_probe_url is not set)
     reviewed: '2026-12-23'
     owner: engineering
-    note: Finding F-013. A hard-coded third-party probe target with no operator override.
+    note: Finding F-013. The default probe target is a third party's endpoint; the operator can replace it (upstream.health_probe_url).
     uses:
       - component: upstream-proxy health probe target
         channel: binary

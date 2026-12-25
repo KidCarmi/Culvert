@@ -28,6 +28,12 @@ type upstreamPoolStartupConfig struct {
 	// config omits it or supplies an unparseable / non-positive duration —
 	// the loader then skips the health-check goroutine entirely.
 	HealthInterval time.Duration
+
+	// HealthProbeURL is the operator's probe target exactly as written
+	// (upstream.health_probe_url); empty means the built-in default. It is
+	// validated by the pool, which refuses a bad value, so the resolver stays
+	// free of side effects and the refusal is logged by the loader.
+	HealthProbeURL string
 }
 
 // resolveUpstreamPoolStartupConfig is the single startup-time reader of
@@ -50,5 +56,6 @@ func resolveUpstreamPoolStartupConfig(fc *FileConfig) upstreamPoolStartupConfig 
 		CBThreshold:    fc.Upstream.CircuitBreaker.Threshold,
 		CBTimeout:      cbTimeout,
 		HealthInterval: health,
+		HealthProbeURL: fc.Upstream.HealthProbeURL,
 	}
 }

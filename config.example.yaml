@@ -202,6 +202,12 @@ upstream:
     # - url: "http://parent1.corp.com:3128"
     # - url: "http://parent2.corp.com:3128"
   health_interval: ""    # Health check interval (e.g. "30s"); empty = disabled
+  # URL each health probe requests THROUGH a parent proxy (periodic and manual).
+  # Empty = http://detectportal.firefox.com/success.txt, a Mozilla endpoint.
+  # Set it to a plain-http URL of your own when the parents cannot reach that
+  # host, or when you do not want to contact it. Any 2xx/3xx answer is healthy.
+  # Read at startup only.
+  health_probe_url: ""
   circuit_breaker:
     threshold: 5         # Consecutive failures before opening circuit
     timeout: "60s"       # Time before half-open probe

@@ -111,6 +111,7 @@ func upstreamView() map[string]any {
 		}
 	}
 	probeConfigured, probeInterval := upstreamPool.ProbeConfig()
+	probeTarget, probeTargetCustom := upstreamPool.ProbeTarget()
 	v := map[string]any{
 		"enabled":   upstreamPool.Enabled(),
 		"mode":      eff.Mode,
@@ -122,7 +123,7 @@ func upstreamView() map[string]any {
 			"plainHttp": "chained", "connect": "direct", "websocket": "direct", "socks5": "direct",
 			"summary": "plain_http_only",
 		},
-		"probe":                 map[string]any{"configured": probeConfigured, "interval": probeInterval.String(), "manualInFlight": upstreamPool.ManualProbeInFlight()},
+		"probe":                 map[string]any{"configured": probeConfigured, "interval": probeInterval.String(), "manualInFlight": upstreamPool.ManualProbeInFlight(), "target": probeTarget, "targetCustom": probeTargetCustom},
 		"revision":              doc.Revision,
 		"entries":               list,
 		"proxies":               list, // legacy field: same credential-free rows

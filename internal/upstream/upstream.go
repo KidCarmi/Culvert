@@ -398,6 +398,10 @@ type Pool struct {
 	// armed (0 ⇒ no periodic probe); surfaced read-only on the read model.
 	probeInterval time.Duration
 
+	// probeTarget is the operator's probe URL, already validated; empty ⇒
+	// DefaultProbeTarget. Set once by the startup loader.
+	probeTarget string
+
 	// Effective-mode transition tracking: modeLast/modeSince record the last
 	// derived mode and the (injected-clock) instant it was first observed,
 	// so effective.since is deterministic and monotonic per transition.
@@ -1018,9 +1022,70 @@ func (a *Attribution) Record(err error) {
 	}
 }
 
-// healthCheckURL is the probe target: a stable, minimal, plain-HTTP endpoint
-// reachable THROUGH the parent proxy under test.
-const healthCheckURL = "http://detectportal.firefox.com/success.txt"
+// DefaultProbeTarget is the probe target used unless the operator sets
+// another (config.yaml upstream.health_probe_url): a stable, minimal,
+// plain-HTTP endpoint reachable THROUGH the parent proxy under test. It is a
+// third party's endpoint, which is why it can be replaced.
+const DefaultProbeTarget = "http://detectportal.firefox.com/success.txt"
+
+// ValidateProbeTarget checks an operator-supplied probe target and returns it
+// normalised. The target must be an absolute plain-HTTP URL with a host and
+// no credentials.
+//
+// Plain HTTP only, deliberately: the pool chains only plain-HTTP requests to
+// a parent (CONNECT egresses direct), so an https target would exercise a
+// path real traffic never takes and report on the wrong thing.
+//
+// There is no private-address check. The parent proxy dials the target, not
+// this process, and a site that cannot reach the public default needs to
+// name an internal one. The value comes from the operator's own startup
+// file, the same trust as the parent list itself.
+func ValidateProbeTarget(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", errors.New("not a URL")
+	}
+	switch {
+	case u.Scheme != "http":
+		return "", errors.New("the scheme must be http (the probe tests the plain-HTTP path a parent proxy carries)")
+	case u.Hostname() == "":
+		return "", errors.New("the URL has no host")
+	case u.User != nil:
+		return "", errors.New("the URL must not carry credentials")
+	case u.Fragment != "":
+		return "", errors.New("the URL must not carry a fragment")
+	}
+	return u.String(), nil
+}
+
+// SetProbeTarget sets the URL health probes request through each parent.
+// Empty restores DefaultProbeTarget. An invalid value is refused and the
+// target in use is unchanged.
+func (p *Pool) SetProbeTarget(raw string) error {
+	target := ""
+	if strings.TrimSpace(raw) != "" {
+		v, err := ValidateProbeTarget(raw)
+		if err != nil {
+			return err
+		}
+		target = v
+	}
+	p.mu.Lock()
+	p.probeTarget = target
+	p.mu.Unlock()
+	return nil
+}
+
+// ProbeTarget is the URL health probes request, and whether the operator set
+// it (false: the built-in default is in use).
+func (p *Pool) ProbeTarget() (target string, custom bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.probeTarget == "" {
+		return DefaultProbeTarget, false
+	}
+	return p.probeTarget, true
+}
 
 // probeTimeout bounds one probe.
 const probeTimeout = 5 * time.Second
@@ -1081,7 +1146,8 @@ func (p *Pool) probeOnce(up *Proxy) (status, reason string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, healthCheckURL, http.NoBody)
+	target, _ := p.ProbeTarget()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, http.NoBody)
 	if err != nil {
 		return ProbeUnhealthy, ReasonConnectFailed
 	}
@@ -1181,6 +1247,9 @@ type Entry struct {
 type Config struct {
 	Proxies        []Entry `yaml:"proxies" json:"proxies"`
 	HealthInterval string  `yaml:"health_interval" json:"healthInterval"` // Go duration
+	// HealthProbeURL replaces the URL health probes request through each
+	// parent. Empty = DefaultProbeTarget. See ValidateProbeTarget.
+	HealthProbeURL string `yaml:"health_probe_url" json:"healthProbeUrl,omitempty"`
 	CircuitBreaker struct {
 		Threshold int    `yaml:"threshold" json:"threshold"` // failures before open
 		Timeout   string `yaml:"timeout" json:"timeout"`     // Go duration

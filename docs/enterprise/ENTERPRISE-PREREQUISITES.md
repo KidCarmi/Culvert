@@ -94,7 +94,7 @@ operator view of it. If the two disagree, the YAML is right.
 | `feeds.culvertlabs.com` (signed SaaS category feed) | Off until an administrator enables it | Settings / `saas_feed_enabled` | Verified · Configurable |
 | `database.clamav.net` (ClamAV signatures) | On when the ClamAV sidecar runs; contacted by `freshclam` in the sidecar, not by Culvert | `CLAMAV_NO_FRESHCLAMD=true` on the sidecar, or a private mirror | Verified · Configurable (sidecar) |
 | `checkip.amazonaws.com`, `ipv4.icanhazip.com` (public-IP lookup) | On only when Culvert mints its self-signed admin-UI certificate inside a container and cloud metadata does not answer | `CULVERT_PUBLIC_IP_DISCOVERY=metadata` or `=off`; also avoided by `-tls-cert`/`-tls-key` or `-ui-no-tls` | Verified · Configurable (env) |
-| `detectportal.firefox.com` (upstream health probe) | Only through a configured upstream proxy; never contacted without one | **None** for the target | Verified · Hard-coded |
+| `detectportal.firefox.com` (upstream health probe) | Only through a configured upstream proxy; never contacted without one | `upstream.health_probe_url` in `config.yaml` replaces the target with a plain-http URL of your own (read at startup); the upstream page shows the target in use | Verified · Configurable (config file) |
 | OTLP collector | Off | `-otlp-endpoint` / GUI | Verified · Configurable |
 | Syslog/SIEM | Off | `-syslog` / GUI | Verified · Configurable |
 | OCSP responders | Off (`ocsp_check` default false); URLs from origin certs | Config | Verified · Configurable |

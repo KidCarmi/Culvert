@@ -47,7 +47,7 @@ hosts:
     class: runtime
     supplier: SUP-MOZILLA-DETECTPORTAL
     default_on: false
-    control: Probed through a configured upstream proxy only; with no upstream proxy it is never contacted. No override for the target (finding F-013).
+    control: Probed through a configured upstream proxy only; with no upstream proxy it is never contacted. config.yaml upstream.health_probe_url replaces the target (read at startup).
   - host: docs.docker.com
     class: reference
     note: Documentation links printed by the installer.
