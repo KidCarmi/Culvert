@@ -1068,6 +1068,7 @@ func TestAPIContentScan_Get(t *testing.T) {
 }
 
 func TestAPIContentScan_Add(t *testing.T) {
+	snapshotDPIScanner(t) // the added pattern must not outlive the test: it turns the scan buffer on
 	w := httptest.NewRecorder()
 	apiContentScan(w, jsonReq(http.MethodPost, "/api/content-scan", map[string]any{
 		"patterns": []string{"sensitive-pattern"},

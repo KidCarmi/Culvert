@@ -423,6 +423,9 @@ func TestCHAOS129_Inspect_PolyglotBlockedWithNoScannerConfigured(t *testing.T) {
 // default posture. The origin body must also be CLOSED by nobody but the
 // caller on a clean pass — a leaked upstream body holds a connection.
 func TestCHAOS129_Inspect_CleanBodyPassesIntact(t *testing.T) {
+	if bodyNeedsBuffering("text/plain") {
+		t.Fatal("fixture precondition: this gate must run with no scanner active")
+	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet,
 		"https://files.example.com/notes.txt", http.NoBody)
 	payload := []byte("ordinary inspected content " + strings.Repeat("y", 7000))
