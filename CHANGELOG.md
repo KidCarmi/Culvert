@@ -135,6 +135,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **An identity provider enabled on a container run with the image's own
+  command survives a restart.** Enabling a provider records, in the data
+  directory, that proxy authentication is required from then on. The image's
+  default command did not say where to save the provider itself, so `docker
+  run`, Kubernetes or any orchestrator that keeps that command lost it at the
+  next restart while the requirement stayed: every proxy request was refused
+  with 407 until the provider was configured again. The default command now
+  passes `-idp-profiles-file /data/idp_profiles.json`, the path both Compose
+  files already use. A container that already lost its provider this way
+  still has to configure it once more.
 - **A blocked file on an inspected HTTPS connection no longer has to finish
   downloading before the block page appears.** On HTTP/1.1, Culvert read the
   rest of the response from the origin before it answered, so a blocked large

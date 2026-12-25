@@ -287,6 +287,12 @@ ENTRYPOINT ["./culvert"]
 #                     account deletion is undone by a restart whenever the
 #                     session signing key is stable: CULVERT_SESSION_SECRET,
 #                     or a key rotated in the admin UI)
+#   -idp-profiles-file → Identity provider profiles (CRITICAL: enabling a
+#                     provider records, under /data, that proxy authentication
+#                     is required from then on. Without this flag the provider
+#                     itself is in memory only, so a restart keeps the
+#                     requirement, loses the provider, and every proxy request
+#                     is refused with 407 until it is configured again)
 #   -clamav-addr    → Injected by docker-compose via the clamav sidecar
 CMD ["-port", "8080", "-ui-port", "9090", \
      "-ca-path",        "/data/ca.bundle", \
@@ -297,4 +303,5 @@ CMD ["-port", "8080", "-ui-port", "9090", \
      "-yara-rules-dir", "/app/yara", \
      "-threat-feed-db", "/data/threatfeeds.json", \
      "-ui-users-file",  "/data/ui_users.json", \
-     "-revocations-file", "/data/revocations.json"]
+     "-revocations-file", "/data/revocations.json", \
+     "-idp-profiles-file", "/data/idp_profiles.json"]
