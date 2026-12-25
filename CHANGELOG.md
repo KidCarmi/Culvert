@@ -50,6 +50,29 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A refused batch of SSL-bypass patterns no longer leaves some of them
+  enforcing (`CHAOS-153`).** An entry in the SSL-bypass list is an instruction
+  to relay a host's TLS without decrypting it, so DLP, ClamAV, YARA, CDR and
+  DPI never see the bytes. `POST /api/ssl-bypass` installed a batch one pattern
+  at a time and answered `400` as soon as one failed to compile — leaving every
+  pattern before it **live**, with no audit entry, no configuration version, no
+  saved file and nothing published to the cluster, while the operator was told
+  the request was rejected. The only trace was a per-pattern "ssl bypass added"
+  log line written before the refusal, and a restart silently removed the
+  exemptions again. A batch is now judged whole: if any pattern is bad, none of
+  them is installed and the `400` is the truth. A batch whose patterns are all
+  valid behaves exactly as before. Two related paths are corrected with it. A
+  configuration snapshot carrying an unusable bypass pattern is now refused
+  **whole** on a data plane instead of landing every other slice while that node
+  silently kept its older, wider bypass list — the same treatment
+  `category_overrides` and `url_categories` already get; an absent list still
+  means "the control plane published nothing" and still leaves a data plane's own
+  copy alone. And a configuration rollback that cannot restore the saved bypass
+  list now says so in the log and writes nothing, instead of reporting success
+  while writing the list being rolled away from back to disk as the restored
+  state.
+
+
 - **Disguised files are refused on nodes without a scanner too (`CHAOS-129`).**
   Two blocks decide from a response's first bytes alone: a file whose content
   contradicts its `Content-Type` (`POLYGLOT_BLOCKED`), and a file whose content
