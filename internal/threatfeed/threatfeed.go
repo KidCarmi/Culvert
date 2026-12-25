@@ -145,6 +145,12 @@ type Feed struct {
 	// from New, so only a caller that asks for the hold (HoldSources) gets it.
 	sourcesReady   chan struct{}
 	sourcesRelease sync.Once
+	// sourcesUnconfirmed: the saved choice could not be READ, which is not
+	// the same fact as there being none (RefuseSources). The gate stays shut
+	// while it is set, so no round contacts a supplier from the compiled
+	// defaults, and every list's status reports why it is not updating.
+	// Guarded by mu.
+	sourcesUnconfirmed bool
 
 	// consecutiveFailures counts sync rounds since the last fully-clean one.
 	// Reset to zero by the first success. Drives the health plane's degraded

@@ -73,6 +73,26 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   `-revocations-file /data/revocations.json`, the path both Compose files use.
   Compose deployments were not affected. A deployment that overrides the
   command must still pass the flag itself.
+- **A node that cannot read which threat lists you chose now requests none of
+  them, instead of all of them (`CHAOS-152`).** The choice of third-party threat
+  lists, and the abuse.ch Auth-Key, live in this node's `admin_settings.json`.
+  If that file exists at startup and cannot be read (permission denied, a
+  read-only or failing volume) or does not decode (a torn write), the node does
+  not know what you chose — and it used to fall back to the compiled defaults,
+  which are "download both lists, with no credential". A supplier whose terms
+  your organisation does not hold was therefore contacted anyway on the next
+  boot, and a node with a saved Auth-Key asked for the credential-less export
+  instead, while the **Threat list sources** panel reported both lists as
+  enabled and up to date. The node now requests no list at all, keeps enforcing
+  the copy it already downloaded, and reports every list as *Update failing*
+  with the reason `choice_unreadable`; repairing the settings file and
+  restarting, or re-stating the choice through
+  `POST /api/security-scan/feeds/sources`, restores normal updates — the latter
+  without a restart. A node with no settings file is unaffected: there the
+  defaults are your position. Nothing about what is blocked, allowed, scanned or
+  logged changes. Turning a list off also now persists correctly when the
+  removal touched only the URL table, and reports the pending write to the
+  configuration durability ledger.
 - **Disguised files are refused on nodes without a scanner too (`CHAOS-129`).**
   Two blocks decide from a response's first bytes alone: a file whose content
   contradicts its `Content-Type` (`POLYGLOT_BLOCKED`), and a file whose content
