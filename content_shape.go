@@ -159,9 +159,9 @@ func contentShapeNotJudged(req *http.Request, resp *http.Response) bool {
 	if midFileRange(req, resp) {
 		return true
 	}
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	ct := filemagic.MediaType(resp.Header.Get("Content-Type"))
 	for _, s := range streamingContentTypes {
-		if strings.Contains(ct, s) {
+		if strings.HasPrefix(ct, s) {
 			return true
 		}
 	}
