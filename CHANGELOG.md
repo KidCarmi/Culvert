@@ -50,6 +50,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **More honestly labelled downloads are no longer refused as disguised files,
+  and a label parameter no longer gets a disguised one through.** The polyglot
+  block refused files under Amazon S3's default type (`binary/octet-stream`),
+  Docker and OCI image layers, Windows programs labelled
+  `application/x-msdos-program` or
+  `application/vnd.microsoft.portable-executable`, `application/x-zstd`, `.tar.xz`
+  and `.tar.bz2` labelled `application/x-tar`, and Firefox add-ons. Each label now
+  excuses its own kind of file only. The block also searched the whole
+  `Content-Type`, so a program sent as `image/png; a=application/octet-stream`
+  passed; it now reads the type alone. A response with no `Content-Type`, or with
+  `application/force-download`, is still refused when it carries one of the
+  recognised file types.
 - **Disguised files are refused on nodes without a scanner too (`CHAOS-129`).**
   Two blocks decide from a response's first bytes alone: a file whose content
   contradicts its `Content-Type` (`POLYGLOT_BLOCKED`), and a file whose content

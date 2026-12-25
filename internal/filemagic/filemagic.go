@@ -20,15 +20,34 @@ import (
 // the compression format's magic — expected, NOT a polyglot disguise. Without
 // this, any zstd/gzip/brotli-compressed HTML/CSS/JS would be false-positive
 // flagged as "archive disguised as text/html".
-func isHTTPCompressedWebContent(ct string) bool {
-	return strings.Contains(ct, "text/") ||
-		strings.Contains(ct, "application/javascript") ||
-		strings.Contains(ct, "application/json") ||
-		strings.Contains(ct, "application/xml") ||
-		strings.Contains(ct, "application/xhtml") ||
-		strings.Contains(ct, "application/wasm") ||
-		strings.Contains(ct, "image/svg")
+func isHTTPCompressedWebContent(mediaType string) bool {
+	return hasAnyPrefix(mediaType, []string{
+		"text/", "application/javascript", "application/json", "application/xml",
+		"application/xhtml", "application/wasm", "image/svg",
+	})
 }
+
+// MediaType returns the type/subtype of a Content-Type value, lower-cased and
+// without its parameters. Match on this, never on the whole value: an origin
+// writes the parameters freely, so "image/png; a=application/octet-stream"
+// would otherwise pass as octet-stream.
+func MediaType(contentType string) string {
+	t, _, _ := strings.Cut(contentType, ";")
+	return strings.ToLower(strings.TrimSpace(t))
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// genericBinaryTypes say only "some bytes", so no content contradicts them.
+// binary/octet-stream is what Amazon S3 serves when the uploader named no type.
+var genericBinaryTypes = []string{"application/octet-stream", "binary/octet-stream"}
 
 // Sig describes a file type signature (magic bytes).
 type Sig struct {
@@ -152,41 +171,50 @@ func Detect(data []byte) *Sig {
 	return nil
 }
 
-// expectedCTForMagic maps magic signature types to Content-Type substrings that
-// are considered legitimate (not a polyglot disguise).
+// expectedCTForMagic maps magic signature types to the media type prefixes that
+// are considered legitimate (not a polyglot disguise), besides
+// genericBinaryTypes, which every signature accepts.
 var expectedCTForMagic = map[string][]string{
-	"PE":  {"application/x-dosexec", "application/x-msdownload", "application/octet-stream"},
-	"ELF": {"application/x-executable", "application/x-elf", "application/octet-stream"},
+	"PE": {
+		"application/x-dosexec", "application/x-msdownload", "application/x-msdos-program",
+		"application/vnd.microsoft.portable-executable",
+	},
+	"ELF": {"application/x-executable", "application/x-elf"},
 	"ZIP": {
-		"application/zip", "application/x-zip", "application/java-archive", "application/vnd.openxmlformats", "application/octet-stream",
+		"application/zip", "application/x-zip", "application/java-archive", "application/vnd.openxmlformats",
 		// Formats that ARE a ZIP file. Macro-enabled Office
 		// (application/vnd.ms-*.macroEnabled) is deliberately absent: it is a
 		// common malware carrier and stays refused.
 		"application/epub+zip", "application/vnd.android.package-archive", "application/vnd.oasis.opendocument", "application/vnd.apple.pkpass",
+		"application/x-xpinstall",
 	},
-	"ZIP-empty": {"application/zip", "application/x-zip", "application/java-archive", "application/vnd.openxmlformats", "application/octet-stream"},
-	"RAR":       {"application/x-rar", "application/vnd.rar", "application/octet-stream"},
-	"7Z":        {"application/x-7z", "application/octet-stream"},
-	"Script":    {"text/", "application/x-sh", "application/octet-stream"},
-	"MachO32":   {"application/octet-stream"},
-	"MachO64":   {"application/octet-stream"},
-	"MachO64r":  {"application/octet-stream"},
-	"XZ":        {"application/x-xz", "application/octet-stream"},
-	"Z-LZW":     {"application/x-compress", "application/octet-stream"},
-	"ISO9660":   {"application/x-iso9660-image", "application/octet-stream"},
+	"ZIP-empty": {"application/zip", "application/x-zip", "application/java-archive", "application/vnd.openxmlformats"},
+	"RAR":       {"application/x-rar", "application/vnd.rar"},
+	"7Z":        {"application/x-7z"},
+	"Script":    {"text/", "application/x-sh"},
+	"XZ":        {"application/x-xz", "application/x-tar"},
+	"Z-LZW":     {"application/x-compress"},
+	"ISO9660":   {"application/x-iso9660-image"},
 }
 
 // compressionMagicTypes are signature types that double as HTTP Content-Encoding
 // formats. When the body hasn't been decompressed, their magic bytes are
 // expected and should not trigger polyglot detection for web content types.
+// The Docker and OCI entries are the container image layer types.
 var compressionMagicTypes = map[string][]string{
 	"GZIP": {
-		"application/gzip", "application/x-gzip", "application/octet-stream",
+		"application/gzip", "application/x-gzip",
 		// A .tar.gz is commonly labelled as the tar inside it.
 		"application/x-tar", "application/x-gtar", "application/x-compressed-tar", "application/x-tgz",
+		"application/vnd.oci.image.layer.v1.tar+gzip", "application/vnd.oci.image.layer.nondistributable.v1.tar+gzip",
+		"application/vnd.docker.image.rootfs.diff.tar.gzip", "application/vnd.docker.image.rootfs.foreign.diff.tar.gzip",
 	},
-	"ZSTD":  {"application/zstd", "application/octet-stream"},
-	"BZIP2": {"application/x-bzip2", "application/octet-stream"},
+	"ZSTD": {
+		"application/zstd", "application/x-zstd",
+		"application/vnd.oci.image.layer.v1.tar+zstd", "application/vnd.oci.image.layer.nondistributable.v1.tar+zstd",
+		"application/vnd.docker.image.rootfs.diff.tar.zstd",
+	},
+	"BZIP2": {"application/x-bzip2", "application/x-tar"},
 }
 
 // CheckVsContentType detects polyglot files by comparing the Content-Type
@@ -199,30 +227,15 @@ func CheckVsContentType(data []byte, contentType string) string {
 		return ""
 	}
 
-	ct := strings.ToLower(contentType)
-
-	// Check compression types (also exempt web content for HTTP Content-Encoding).
-	if accepted, ok := compressionMagicTypes[sig.Type]; ok {
-		for _, a := range accepted {
-			if strings.Contains(ct, a) {
-				return ""
-			}
-		}
-		if isHTTPCompressedWebContent(ct) {
-			return ""
-		}
+	mt := MediaType(contentType)
+	if hasAnyPrefix(mt, genericBinaryTypes) || hasAnyPrefix(mt, expectedCTForMagic[sig.Type]) {
+		return ""
+	}
+	// Compression types also exempt web content, for HTTP Content-Encoding.
+	if accepted, ok := compressionMagicTypes[sig.Type]; ok &&
+		(hasAnyPrefix(mt, accepted) || isHTTPCompressedWebContent(mt)) {
+		return ""
 	}
 
-	// Check known magic-to-CT mappings.
-	if accepted, ok := expectedCTForMagic[sig.Type]; ok {
-		for _, a := range accepted {
-			if strings.Contains(ct, a) {
-				return ""
-			}
-		}
-	} else if strings.Contains(ct, "application/octet-stream") {
-		return "" // unknown type + octet-stream = legitimate
-	}
-
-	return "magic:" + sig.Type + " disguised as " + ct
+	return "magic:" + sig.Type + " disguised as " + strings.ToLower(contentType)
 }
