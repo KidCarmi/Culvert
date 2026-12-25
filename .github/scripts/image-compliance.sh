@@ -7,7 +7,9 @@
 #   - both binaries in it link only modules compliance/go-modules.yaml declares;
 #   - the notices shipped in /app/licenses cover exactly what those binaries
 #     link (the notices of this image, not of some other build);
-#   - Culvert's licence and the bundled-data attribution are present;
+#   - Culvert's licence, the bundled-data attribution and the GPL-2.0 text are
+#     present, and the record of its Alpine packages (version, licence, source
+#     commit) matches the packages actually installed in it;
 #   - its operating-system packages are exactly compliance/packages/container.txt.
 #
 # Run from the repository root. Operator guide: compliance/README.md.
@@ -28,7 +30,8 @@ if ! docker cp "$CID:/app/licenses" "$OUT/licenses"; then
   exit 1
 fi
 
-for f in LICENSE DATA-ATTRIBUTION.txt THIRD_PARTY_NOTICES.culvert.txt THIRD_PARTY_NOTICES.culvert-maint.txt; do
+for f in LICENSE DATA-ATTRIBUTION.txt GPL-2.0-only.txt ALPINE-PACKAGES.txt \
+  THIRD_PARTY_NOTICES.culvert.txt THIRD_PARTY_NOTICES.culvert-maint.txt; do
   if [ ! -s "$OUT/licenses/$f" ]; then
     echo "::error::the image is missing /app/licenses/$f"
     exit 1
@@ -45,6 +48,15 @@ go run ./cmd/compliancecheck verify-notices -binary "$OUT/culvert-maint" \
 sed -n 's/^P://p' "$OUT/apk-installed.txt" | sort -u > "$OUT/packages.txt"
 go run ./cmd/compliancecheck packages \
   -declared compliance/packages/container.txt -actual "$OUT/packages.txt"
+
+# The package-and-source record shipped in the image must be the record of
+# THIS image: regenerate it from the package database just read and compare.
+# A record copied in from elsewhere, or written before `apk upgrade`, differs.
+sh scripts/apk-source-inventory.sh "$OUT/apk-installed.txt" "$OUT/alpine-packages.expected.txt"
+if ! diff -u "$OUT/alpine-packages.expected.txt" "$OUT/licenses/ALPINE-PACKAGES.txt"; then
+  echo "::error::/app/licenses/ALPINE-PACKAGES.txt does not describe the packages installed in this image"
+  exit 1
+fi
 
 # The binaries were only needed for the checks; keep the evidence small.
 rm -f "$OUT/culvert" "$OUT/culvert-maint"

@@ -434,8 +434,8 @@ jobs:
   # in-process and discarded; the attached bundle is UNSIGNED (P2b adds the
   # official Sigstore-identity signature and the Control-Plane verifier).
   # ─── The release candidate (one version, one digest) ───────────────────────
-  # This image build is NOT reproducible over time — a floating `alpine:3.25`,
-  # `apk upgrade`, and a GeoIP URL embedding `$(date +%Y-%m)` — so re-running a
+  # This image build is NOT reproducible over time — `apk upgrade` on a
+  # digest-pinned base, and a GeoIP URL embedding `$(date +%Y-%m)` — so re-running a
   # tag builds DIFFERENT BYTES for the same version. Before this job existed the
   # pipeline had no notion of "the candidate for vX.Y.Z", only "whatever this run
   # built", so a retry after a partial publication wanted to repoint public

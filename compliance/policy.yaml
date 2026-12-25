@@ -96,6 +96,7 @@ egress:
     - config.example.yaml
     - scripts/install.sh
     - scripts/install-runner.sh
+    - scripts/apk-source-inventory.sh
     - scripts/fetch-geoip.sh
     - deploy/prometheus.yml
     - "packaging/systemd/*"

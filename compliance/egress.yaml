@@ -82,6 +82,9 @@ hosts:
     supplier: SUP-GITHUB
     default_on: true
     control: Release assets and signature bundles fetched by the installer and the catalog verifier; not contacted by the proxy's request path.
+  - host: gitlab.alpinelinux.org
+    class: reference
+    note: Where the source of an Alpine package is found, written into the image's ALPINE-PACKAGES.txt by the build; nothing dials it.
   - host: ipv4.icanhazip.com
     class: cert-generation
     supplier: SUP-PUBLIC-IP-ICANHAZIP
