@@ -298,7 +298,7 @@ func TestMaintAgentPolicyPut_AgentDownOrWithoutWritePath(t *testing.T) {
 
 // TestMaintAgentPolicyPut_ResumeChainWarning: turning reconcile_on_startup or
 // resume_interrupted_gate off at the next start while the agent reports open
-// (interrupted) records breaks those records' resume chain (ADR-0063 P3b):
+// (interrupted) records breaks those records' resume chain (ADR-0068 P3b):
 // the response says so. No warning without open records.
 func TestMaintAgentPolicyPut_ResumeChainWarning(t *testing.T) {
 	warned := func(resp map[string]any) bool {

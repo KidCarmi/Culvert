@@ -451,7 +451,7 @@ func startBackgroundLoops(ctx context.Context, cfg *config.Config, mgr *ops.Mana
 	startRecoveryPublisher(ctx, stp, cfg.StateDir, rt, func() bool { return mgr.Holder() != nil })
 }
 
-// startRecoveryPublisher publishes the recovery summary (ADR-0063 Phase 1,
+// startRecoveryPublisher publishes the recovery summary (ADR-0068 Phase 1,
 // AGT-011) to state_dir/recovery_status.json and the log at once, whenever a
 // reconcile pass finishes (rt, converge only) and every
 // status.RecoveryPublishInterval, until ctx ends. It reads the journal and the

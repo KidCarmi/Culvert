@@ -1,7 +1,7 @@
-# ADR-0063 architecture package: next-generation autonomous recovery
+# ADR-0068 architecture package: next-generation autonomous recovery
 
 - Status: **review package, no production change.** The proposed decision is
-  [ADR-0063](../../adr/0063-authority-scoped-recovery-evidence.md). Nothing here
+  [ADR-0068](../../adr/0068-authority-scoped-recovery-evidence.md). Nothing here
   may be implemented before that ADR is accepted.
 - Baseline: `main` at `8bc65dd` (#2177; ADR-0062 closed, `resume_interrupted_gate`
   on by default under converge, #2162/#2163/#2176/#2177).
@@ -487,7 +487,7 @@ New properties introduced by the design:
 | CE9 | Ignore a recorded id that contradicts Docker if the digest matches (C2) | a forged or corrupted record is retired, erasing it, though its `prior_ref` may be forged too | refused |
 | CE10 | Revalidate on the attribution's absence | the first (killed) start consumed the command intent; a later start has no attribution, so the "Compose finished" check would be skipped | `compose ps -a` required on the stale path whatever the attribution (NG5) |
 | CE11 | Require the same container instance for adoption | an operator `compose up --force-recreate` of the same target image between starts would block adoption though nothing the agent attributes is involved | adoption needs no container identity (it changes nothing); documented, `ng_stale_operator_recreate` adopts |
-| CE12 | Trust the chain from an older agent | an agent before ADR-0063 counts but does not advance the chain | chain broken permanently |
+| CE12 | Trust the chain from an older agent | an agent before ADR-0068 counts but does not advance the chain | chain broken permanently |
 | CE13 | Use image ids across an image-store migration | classic→containerd changes what "image id" means | refused (safe direction); residual |
 
 ---
@@ -517,7 +517,7 @@ Full tables, commands and raw logs: [prototype-results.md](prototype-results.md)
 
 ## 9. Recommendation
 
-Adopt **Option 2** as ADR-0063, in the order: visibility first, then the
+Adopt **Option 2** as ADR-0068, in the order: visibility first, then the
 progress-aware budget and the authority-scoped revalidation as independent
 slices. It is the smallest coherent change that closes every GAP whose
 refusal is caused by missing *reconstructable* evidence (three rows), and it

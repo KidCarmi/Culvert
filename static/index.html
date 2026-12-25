@@ -17586,7 +17586,7 @@ function renderMaintAgentPolicyEditor(policy, data) {
 // nothing changes now (it takes effect when the agent restarts), and the
 // consequences: runtime recovery on or startup recovery off asks for the key
 // name; turning startup recovery or the gate resume off while the agent
-// reports interrupted operations ends their resume chain (ADR-0063 P3b); the
+// reports interrupted operations ends their resume chain (ADR-0068 P3b); the
 // observer off means the next start records no image provenance (P3a).
 async function submitMaintAgentPolicy(policy, data, changes) {
   const lines = [];
@@ -17653,7 +17653,7 @@ function renderMaintAgentRecovery(data) {
   }
   const ops = Array.isArray(data.interrupted_operations) ? data.interrupted_operations : [];
   if (!ops.length) return html;
-  // ADR-0063 Phase 1: the agent's own recovery summary, when it sends one,
+  // ADR-0068 Phase 1: the agent's own recovery summary, when it sends one,
   // decides the title (it also covers reconcile_on_startup "off").
   const rc = data.recovery || null;
   const required = rc ? rc.state === 'recovery_required' : !!data.recovery_required;

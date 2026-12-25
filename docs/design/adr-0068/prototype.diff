@@ -6,7 +6,7 @@ index 20497cc..2483f58 100644
  	resume                e2eResume
  	// finalCkpt, if set, is the record's gate checkpoint after the finals.
  	finalCkpt *e2eCkpt
-+	// preFinal (ADR-0063 prototype), if set, changes the state after the last
++	// preFinal (ADR-0068 prototype), if set, changes the state after the last
 +	// hold and before the finals (an operator, or the target's health).
 +	preFinal func(r *e2eRig, opID string) (string, error)
  }
@@ -41,7 +41,7 @@ index 20497cc..2483f58 100644
  		{name: "rc_fr_in_verify_last_read", target: "bad", crashAt: "up_before:2",
  			holds: []e2eHold{onPrior("image_after:13", 1)}, final: xArmedOnPrior},
  		// item 2, repeated restarts on one record
-+		// ADR-0063 prototype: both kills cut an attempt before its Docker change
++		// ADR-0068 prototype: both kills cut an attempt before its Docker change
 +		// (Docker unchanged after the settle window, the write-ahead still
 +		// open): credited as interruptions, so the third start acts.
  		{name: "repeat_tag_ahead_exhaust", target: "good", crashAt: "up_before:1",
@@ -55,7 +55,7 @@ index 20497cc..2483f58 100644
  		{name: "repeat_mixed_then_converge", target: "good", crashAt: "up_before:1",
  			holds: []e2eHold{unchanged("ps_before:2", 0), unchanged("tag_before:1", 1), unchanged("ps_before:2", 1)},
  			final: xRealign},
-+		// ADR-0063 prototype: the two killed starts ran converge with resume in
++		// ADR-0068 prototype: the two killed starts ran converge with resume in
 +		// effect (resume_chain intact): the stale gate is revalidated, adopt-only.
  		{name: "repeat_rr_stable", target: "good", crashAt: "up_after:1",
  			holds: []e2eHold{unchanged("ps_before:2", 0), unchanged("image_before:3", 0)},
@@ -68,7 +68,7 @@ index 20497cc..2483f58 100644
  		// the recorded id names another image than the one container and tag run
  		{name: "rs_refused_target_id_mismatch", target: "good", point: "ready@up_after:1", mutate: forgeTargetID,
  			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckTargetOpen("good")},
-+		// ADR-0063 prototype: an off start in between breaks the resume chain
++		// ADR-0068 prototype: an off start in between breaks the resume chain
 +		{name: "ng_stale_after_off_start", target: "good", point: "up_after:1", mutate: startOnceOff,
 +			expect: rrKeep("target_live_ungated", "good", "good"), ckpt: ckNone},
  		// the override false with reconcile_on_startup absent (= converge):
@@ -78,14 +78,14 @@ index 20497cc..2483f58 100644
  		// stale evidence: a default start killed in its fact read (before it
  		// decided anything) counted interrupted_seen; the open checkpoint's
  		// epoch is then no longer interrupted_seen-1 at the next start
-+		// ADR-0063 prototype: revalidated (chain intact), adopt-only
++		// ADR-0068 prototype: revalidated (chain intact), adopt-only
  		{name: "rs_ckpt_refused_after_killed_start", target: "good", crashAt: "ready@up_after:1",
  			holds: []e2eHold{{point: "ps_before:2", attempts: 0, docker: "unchanged"}},
 +			final: xResumed("target_gate_revalidated")},
 +	}
 +}
 +
-+// e2eNGKillSeqs: ADR-0063 prototype adversarial rows and negative controls.
++// e2eNGKillSeqs: ADR-0068 prototype adversarial rows and negative controls.
 +func e2eNGKillSeqs() []e2eKillSeq {
 +	failed := xp("resume_gate", "revalidated_gate_failed_unhealthy", []string{}, "good", "good", false, "recovery_required", "")
 +	failed.resumeFailed = true
@@ -160,7 +160,7 @@ index 9e6fea5..9b4d907 100644
  const (
  	StepGateTarget = "gate:target" // the upgrade's gate of the target it just started
  	StepGatePrior  = "gate:prior"  // the inline rollback's gate of the prior image
-+	// StepGateRevalidate (ADR-0063 PROTOTYPE): a gate of the target begun on
++	// StepGateRevalidate (ADR-0068 PROTOTYPE): a gate of the target begun on
 +	// STALE evidence. Never authorizes anything but adoption, at any later
 +	// start: a re-stamped epoch must not launder stale evidence into a fresh
 +	// resume (which may roll back). An agent that predates it does not resume
@@ -168,7 +168,7 @@ index 9e6fea5..9b4d907 100644
 +	StepGateRevalidate = "gate:target:revalidate"
  )
  
-+// BeginRevalidation (ADR-0063 PROTOTYPE) begins a revalidation gate run,
++// BeginRevalidation (ADR-0068 PROTOTYPE) begins a revalidation gate run,
 +// continuing the gate-run count of a gate:target or earlier revalidation
 +// checkpoint, so the gate-run cap spans both.
 +func (r *Record) BeginRevalidation(imageID string, now time.Time) {
@@ -191,7 +191,7 @@ index 6056e7a..0ecf3fb 100644
  	// verdict does not count. It is content from an unauthenticated file: the
  	// reconciler treats a negative value as exhausted.
  	ReconcileAttempts int        `json:"reconcile_attempts,omitempty"`
-+	// ADR-0063 PROTOTYPE (not production). ReconcileNoEffect counts begun
++	// ADR-0068 PROTOTYPE (not production). ReconcileNoEffect counts begun
 +	// attempts later proven to have changed nothing in Docker and to have been
 +	// cut by the process dying (ReconcileOpen still set, ReconcileBasis equal to
 +	// the fresh facts after the settle window). Effective attempts are
@@ -204,7 +204,7 @@ index 6056e7a..0ecf3fb 100644
 +	// cannot close, raises ReconcileAttempts past it, so it is never credited.
 +	ReconcileOpen     int             `json:"reconcile_open,omitempty"`
 +	ReconcileBasis    *ReconcileBasis `json:"reconcile_basis,omitempty"`
-+	// ResumeChain (ADR-0063 PROTOTYPE): the highest interrupted_seen up to
++	// ResumeChain (ADR-0068 PROTOTYPE): the highest interrupted_seen up to
 +	// which EVERY agent start counted the record with converge and
 +	// resume_interrupted_gate in effect. Advanced only in the same write as
 +	// interrupted_seen and only when it was equal to it, so an off start, an
@@ -220,7 +220,7 @@ index 6056e7a..0ecf3fb 100644
  }
 +
 +// ReconcileBasis is the Docker identity a reconcile attempt acted from
-+// (ADR-0063 PROTOTYPE).
++// (ADR-0068 PROTOTYPE).
 +type ReconcileBasis struct {
 +	ContainerID string `json:"container_id"`
 +	RunningID   string `json:"running_id"`
@@ -236,7 +236,7 @@ index 973b027..334cb99 100644
  	Compat       compatVerdict
  	CompatReason string
 +
-+	// ADR-0063 PROTOTYPE. Chain: the record's resume_chain (every start up to
++	// ADR-0068 PROTOTYPE. Chain: the record's resume_chain (every start up to
 +	// it ran converge with resume in effect). RunningContainerID: the proxy
 +	// container's id from the fact read (the no-effect basis). NoEffect: the
 +	// attempts credited as cut with no Docker change, this start's credit
@@ -273,7 +273,7 @@ index 8b95607..d2ed475 100644
  	return verdictResumeInterrupted, true
  }
  
-+// verdictRevalidate (ADR-0063 PROTOTYPE): the gate evidence is stale (another
++// verdictRevalidate (ADR-0068 PROTOTYPE): the gate evidence is stale (another
 +// start counted the record since it was written), so the operation's
 +// authority to change Docker is not reused. A fresh gate may still establish
 +// the one fact adoption needs; on failure nothing is armed or rolled back.
@@ -293,7 +293,7 @@ index 8b95607..d2ed475 100644
 +	return verdictRevalidate, true
 +}
 +
-+// staleResumeCandidate (ADR-0063 PROTOTYPE): the record could be revalidated if
++// staleResumeCandidate (ADR-0068 PROTOTYPE): the record could be revalidated if
 +// Docker agrees, so the Compose listing is worth reading. Decided from the
 +// record and the container's presence only.
 +func staleResumeCandidate(in *reconcileInputsV2) bool {
@@ -347,7 +347,7 @@ index 8b95607..d2ed475 100644
  	return after.DockerReadable && ok && c.resumeID != "" && id == c.resumeID
  }
  
-+// revalidateFailed (ADR-0063 PROTOTYPE): a gate run on stale evidence failed.
++// revalidateFailed (ADR-0068 PROTOTYPE): a gate run on stale evidence failed.
 +// The stale operation's authority is not reused: nothing is armed, nothing in
 +// Docker changes. The result is recorded (best-effort, with the record) so no
 +// later start resumes it, and the record is reported as a target that failed
@@ -372,7 +372,7 @@ index 0000000..1e0fd09
 @@ -0,0 +1,276 @@
 +package server
 +
-+// ADR-0063 PROTOTYPE: exhaustive properties of stale-evidence revalidation,
++// ADR-0068 PROTOTYPE: exhaustive properties of stale-evidence revalidation,
 +// checked against main's resumeGateV2 (copied verbatim below as the oracle).
 +// Not production evidence; a feasibility experiment.
 +
@@ -473,7 +473,7 @@ index 0000000..1e0fd09
 +	return true
 +}
 +
-+// ngViolation: the ADR-0063 properties, on any resume function.
++// ngViolation: the ADR-0068 properties, on any resume function.
 +func ngViolation(in *reconcileInputsV2, resume func(*reconcileInputsV2, v2ids) (reconcileVerdictV2, bool)) string {
 +	ids := idsOf(in)
 +	got, gok := resume(in, ids)
@@ -654,7 +654,7 @@ index 406a6ae..350ac90 100644
  	// deferRemoval: retire audits but does not remove the record; the runtime
  	// recovery removes its own record after its terminal audit entry.
  	deferRemoval bool
-+	// credit (ADR-0063 PROTOTYPE): this start credited the previous attempt as
++	// credit (ADR-0068 PROTOTYPE): this start credited the previous attempt as
 +	// cut with no Docker change (noEffectCredit).
 +	credit bool
  }
@@ -678,7 +678,7 @@ index 406a6ae..350ac90 100644
  	valid, _ := validateReconcileRefs(rec, s.opts.Cfg.ProxyRepo)
 -	attempts := rec.ReconcileAttempts
 -	if attempts < 0 {
-+	// ADR-0063 PROTOTYPE: effective attempts = begun - credited as no-effect.
++	// ADR-0068 PROTOTYPE: effective attempts = begun - credited as no-effect.
 +	attempts := rec.ReconcileAttempts - rec.ReconcileNoEffect
 +	if rec.ReconcileAttempts < 0 || rec.ReconcileNoEffect < 0 || rec.ReconcileNoEffect > rec.ReconcileAttempts ||
 +		rec.ReconcileNoEffect > maxNoEffectAttempts {
@@ -710,7 +710,7 @@ index 406a6ae..350ac90 100644
  func (s *Server) readUpEvidence(ctx context.Context, in *reconcileInputsV2, proxyListed bool) upEvidence {
 -	if !in.UpInterrupted || !resumableKind(in.Kind, in.Mode) || in.Phase == journal.PhaseAdmitted {
 +	if !in.UpInterrupted {
-+		// ADR-0063 PROTOTYPE: a stale gate is revalidated only on Docker's own
++		// ADR-0068 PROTOTYPE: a stale gate is revalidated only on Docker's own
 +		// evidence that Compose finished, whatever the (consumed) attribution.
 +		if proxyListed && in.ContainerRunning && staleResumeCandidate(in) {
 +			return s.readCreatedLeftover(ctx)
@@ -735,7 +735,7 @@ index 406a6ae..350ac90 100644
  func (s *Server) act(ctx context.Context, c *reconcileCase, v reconcileVerdictV2) ReconcileRecord {
  	now := time.Now().UTC()
 -	c.rec.ReconcileAttempts = c.in.Attempts + 1
-+	// ADR-0063 PROTOTYPE: begun attempts stay monotonic (an older agent reads
++	// ADR-0068 PROTOTYPE: begun attempts stay monotonic (an older agent reads
 +	// them as before: more conservative); this start's credit is made durable
 +	// in the same fail-closed write, with the open marker and its basis.
 +	c.rec.ReconcileAttempts++
@@ -749,7 +749,7 @@ index 406a6ae..350ac90 100644
  func (s *Server) keepRecord(c *reconcileCase, outcome string) ReconcileRecord {
  	c.out.Outcome = outcome
  	if c.rec != nil {
-+		// ADR-0063 PROTOTYPE: the attempt returned to a live process, so it is
++		// ADR-0068 PROTOTYPE: the attempt returned to a live process, so it is
 +		// not a cut one; a credit decided here but not acted on is kept.
 +		if c.in.DockerReadable {
 +			if c.credit {
@@ -765,7 +765,7 @@ index 406a6ae..350ac90 100644
  	}
  }
 +
-+// maxNoEffectAttempts (ADR-0063 PROTOTYPE) bounds the attempts credited as cut
++// maxNoEffectAttempts (ADR-0068 PROTOTYPE) bounds the attempts credited as cut
 +// with no Docker change, so a deterministic death before the mutation still
 +// ends: at most maxReconcileAttempts + maxNoEffectAttempts are ever begun.
 +const maxNoEffectAttempts = 3
@@ -776,7 +776,7 @@ index 406a6ae..350ac90 100644
 +		Running: in.ContainerRunning, TagID: normID(in.TagImageID)}
 +}
 +
-+// noEffectCredit (ADR-0063 PROTOTYPE): the previous attempt was begun (its
++// noEffectCredit (ADR-0068 PROTOTYPE): the previous attempt was begun (its
 +// write-ahead is durable and still open: it never returned to a live process)
 +// and Docker, read after the settle window, is exactly what it acted from.
 +// Such an attempt was cut by the process dying and changed nothing, so it is
@@ -799,7 +799,7 @@ index c8e53c6..fd64f81 100644
  	mgr := ops.NewManagerWithTTL(nil, idempTTL)
  	initIdempotency(cfg.StateDir, mgr, idempTTL)
  
-+	// ADR-0063 PROTOTYPE: production would inject this; a package variable keeps
++	// ADR-0068 PROTOTYPE: production would inject this; a package variable keeps
 +	// the prototype's diff away from every test caller of initJournal.
 +	resumeChainEligible = cfg.ReconcileOnStartup == config.ReconcileConverge && cfg.ResumeInterruptedGate
  	jnl, diedIn, err := initJournal(cfg.StateDir, mgr, al, cfg.ProxyRepo)
@@ -809,7 +809,7 @@ index c8e53c6..fd64f81 100644
  // count stops, the reporting does not.
  const maxInterruptedSeen = 1_000_000
  
-+// resumeChainEligible (ADR-0063 PROTOTYPE): this start runs the converge
++// resumeChainEligible (ADR-0068 PROTOTYPE): this start runs the converge
 +// reconcile with resume_interrupted_gate in effect.
 +var resumeChainEligible bool
 +
@@ -820,7 +820,7 @@ index c8e53c6..fd64f81 100644
  		rec.InterruptedAt = &now
  	}
  	if rec.InterruptedSeen < maxInterruptedSeen {
-+		// ADR-0063 PROTOTYPE: the resume chain advances in the SAME write as
++		// ADR-0068 PROTOTYPE: the resume chain advances in the SAME write as
 +		// the count, and only while unbroken (equal to the count before it).
 +		if resumeChainEligible && rec.ResumeChain == rec.InterruptedSeen {
 +			rec.ResumeChain++
@@ -841,7 +841,7 @@ index 27f831d..dbc93e5 100755
    [rs_default_off]='^(up_done_unrecorded|restarted_at_health_gate|restarted_at_verify|standalone_rb_up_done|cl_srb_gate_resume_default)$'
    [rs_override_ignored]='^(up_done_unrecorded_override|restarted_at_health_gate_override|restarted_at_verify_override|standalone_rb_up_done_override|cl_srb_gate_resume_off|rs_override_false_mode_absent)$'
    [rs_epoch_unchecked]='^(rs_ckpt_refused_after_override_start|rs_ckpt_refused_after_killed_start)$'
-+  # ADR-0063 PROTOTYPE
++  # ADR-0068 PROTOTYPE
 +  [ng_chain_unchecked]='^(rs_refused_after_another_start|rs_ckpt_refused_after_override_start|ng_stale_after_off_start)$'
 +  [ng_stale_rolls_back]='^(ng_stale_bad_target_reported)$'
 +  [ng_laundering]='^(ng_revalidate_killed_not_laundered)$'

@@ -1677,7 +1677,7 @@ components:
         pinned_tag_matches_running. Each is absent when the agent reports
         nothing for it. `policy` is the agent's recovery policy, absent when
         the agent predates it. `recovery` is the agent's own recovery
-        summary (ADR-0063 Phase 1), absent when the agent predates it.
+        summary (ADR-0068 Phase 1), absent when the agent predates it.
       additionalProperties: true
       properties:
         runtime_health: { $ref: '#/components/schemas/MaintAgentRuntimeHealth' }
@@ -1688,7 +1688,7 @@ components:
       type: object
       description: >-
         Whether an operator must act on an interrupted or failed maintenance
-        operation, as the maintenance agent itself reports it (ADR-0063
+        operation, as the maintenance agent itself reports it (ADR-0068
         Phase 1). The agent reports the same summary without this application
         (its log, state_dir/recovery_status.json, culvert-maint
         --recovery-status). `state` is clear, pending (a reconcile may still

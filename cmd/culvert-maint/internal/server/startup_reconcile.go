@@ -87,7 +87,7 @@ type ReconcileStatus struct {
 	Records    []ReconcileRecord `json:"records"`
 	// ObservedReadiness is the read-only readiness observation of the running
 	// proxy taken after every record of the last pass was decided, when one
-	// was kept (ADR-0063 Phase 1, observeKept). Never an input to a decision.
+	// was kept (ADR-0068 Phase 1, observeKept). Never an input to a decision.
 	ObservedReadiness string `json:"observed_readiness,omitempty"`
 }
 
@@ -128,7 +128,7 @@ type ReconcileTracker struct {
 
 // SetOnFinish registers fn, called (outside the tracker's lock) every time a
 // reconcile pass finishes, so the recovery status is published at once rather
-// than at the next tick (ADR-0063 Phase 1).
+// than at the next tick (ADR-0068 Phase 1).
 func (t *ReconcileTracker) SetOnFinish(fn func()) {
 	t.mu.Lock()
 	t.onFinish = fn
@@ -155,7 +155,7 @@ func (t *ReconcileTracker) Snapshot() ReconcileStatus {
 
 // Frozen returns a detached copy of the tracker: one view of the reconcile
 // that later progress does not change. The status takes it before it lists
-// the journal, so every reader of one snapshot sees the same pass (ADR-0063
+// the journal, so every reader of one snapshot sees the same pass (ADR-0068
 // Phase 1).
 func (t *ReconcileTracker) Frozen() *ReconcileTracker {
 	return &ReconcileTracker{st: t.Snapshot()}
@@ -1005,7 +1005,7 @@ var observeKeptBudget = 15 * time.Second
 
 // observeKept takes ONE read-only readiness observation of the running proxy
 // after every record of the pass was decided, when at least one image-change
-// record was kept with a proxy container running (ADR-0063 Phase 1, contract
+// record was kept with a proxy container running (ADR-0068 Phase 1, contract
 // AGT-011). Every kept record shares that container, so one probe describes
 // them all. It runs last so it cannot spend reconcile budget a later record
 // needed, and only within what is left of ctx. It is never an input to a

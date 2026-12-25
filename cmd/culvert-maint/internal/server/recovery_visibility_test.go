@@ -8,7 +8,7 @@ import (
 	"culvert-maint/internal/journal"
 )
 
-// ADR-0063 Phase 1 (contract AGT-011): the post-reconcile readiness
+// ADR-0068 Phase 1 (contract AGT-011): the post-reconcile readiness
 // observation reports what a kept record's running image answers, and changes
 // nothing: not the decision, not Docker, not the record, not the audit.
 func TestObserveKept_ReportsReadinessAndChangesNothing(t *testing.T) {

@@ -15,7 +15,7 @@ import (
 	"culvert-maint/internal/status"
 )
 
-// `culvert-maint --recovery-status` (ADR-0063 Phase 1, AGT-011): the exit code
+// `culvert-maint --recovery-status` (ADR-0068 Phase 1, AGT-011): the exit code
 // is the monitoring contract: 0 clear, 1 pending, 2 recovery required, 3
 // unknown. A journal record the summary does not cover is pending while the
 // agent runs (an operation began since) and required when no agent does.

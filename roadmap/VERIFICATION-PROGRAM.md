@@ -160,7 +160,7 @@ The decisions above are recorded as made and are not edited here. What has lande
   landed opt-in (#2038, #2039), then became the default startup reconcile (#2159). A reconcile
   deferred because Docker did not answer is decided again once Docker answers (#2157). Resuming an
   interrupted health gate (ADR-0062 slice 7, #2113) is on by default (#2162). AGT-900 is
-  `enforced` in the registry, backed by the real-Docker e2e. ADR-0063 follow-ups are open PRs.
+  `enforced` in the registry, backed by the real-Docker e2e. ADR-0068 follow-ups are open PRs.
 - **Decision 2 (`final_running_digest`): implemented** (#2032). AGT-006 is `enforced`.
 - **Decision 3 (policy B/C/D): implemented, each independently, with one part outstanding.**
   - B: #2215, contract POL-008 (`enforced`). The reserved-`Any` check sits in the shared ingress

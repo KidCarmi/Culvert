@@ -113,7 +113,7 @@ type Status struct {
 	// by the production provider; absent from an agent that predates it.
 	Policy *PolicyStatus `json:"policy,omitempty"`
 
-	// Recovery is what an operator must act on, in every mode (ADR-0063
+	// Recovery is what an operator must act on, in every mode (ADR-0068
 	// Phase 1, AGT-011): the same summary the agent writes to
 	// state_dir/recovery_status.json and warns about in its log.
 	Recovery *RecoverySummary `json:"recovery,omitempty"`

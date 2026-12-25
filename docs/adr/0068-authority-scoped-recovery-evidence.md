@@ -1,13 +1,15 @@
-# ADR-0063: Authority-scoped recovery evidence for the maintenance agent
+# ADR-0068: Authority-scoped recovery evidence for the maintenance agent
 
 - Status: **Accepted** 2026-11-30 with the owner decisions and additional
   requirements recorded in [Owner direction](#owner-direction-2026-11-30),
   which amend the decision below where they differ. Each phase lands as its own
   production PR, separate from its real-Docker qualification. Analysis,
   alternatives, coverage and prototype evidence:
-  [architecture package](../design/adr-0063/README.md).
-- Numbering: 0064 is claimed by open PR #2171 and 0065 is on main; 0063 is free
-  at `8bc65dd`.
+  [architecture package](../design/adr-0068/README.md).
+- Numbering: written and accepted as ADR-0063. That number went to
+  [the proxy-auth posture ratchet](0063-proxy-auth-posture-ratchet.md) while this
+  record was open, so it is 0068. Pull requests before 2026-12-25 and code comments
+  they carry say "ADR-0063" for this record.
 - Builds on: [ADR-0062](0062-maintenance-agent-durable-lifecycle-execution.md)
   (closed 2026-11-29/30), contracts AGT-900, AGT-004, AGT-005, AGT-007, AGT-010,
   UPG-901.
@@ -180,8 +182,8 @@ Additional requirements, and what each changes in the design:
    written by every reconcile (atomic, bounded, ids and closed reasons only), a
    periodic journald WARNING while any record is kept, and
    `culvert-maint --recovery-status`, which reads that file with neither the
-   agent nor the main application running (exit 0 clear, 2 recovery required,
-   1 unknown). The main-application API, GUI and alert are added on top.
+   agent nor the main application running (exit 0 clear, 1 pending, 2 recovery
+   required, 3 unknown, as monitoring plugins read them). The main-application API, GUI and alert are added on top.
 2. **Identical observed Docker state is not proof that no side effect
    occurred.** The no-effect credit is a *budget* decision, never a claim about
    history, and never a reason to skip or replay a step (every step still

@@ -311,7 +311,7 @@ func v2ByIdentity(i ReconcileV2Inputs, p, t string) (action, reason string) {
 func v2Adoption(i ReconcileV2Inputs, t string) (action, reason string) {
 	switch {
 	case i.Phase == "restarted" && i.TargetID != "" && i.TargetID != t:
-		// ADR-0063 Phase 1: the recorded, digest-verified target id names another
+		// ADR-0068 Phase 1: the recorded, digest-verified target id names another
 		// image than container and tag run; reported as the contradiction.
 		return v2RR, "recorded_target_id_contradicts_docker"
 	case i.Phase != "verified":

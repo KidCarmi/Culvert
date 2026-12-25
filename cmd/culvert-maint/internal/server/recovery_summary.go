@@ -1,6 +1,6 @@
 package server
 
-// Recovery visibility (ADR-0063 Phase 1, contract AGT-011).
+// Recovery visibility (ADR-0068 Phase 1, contract AGT-011).
 //
 // One summary answers "does an operator have to act on this appliance, and on
 // what": GET /v1/status `recovery`, the durable state_dir/recovery_status.json

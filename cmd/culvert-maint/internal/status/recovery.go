@@ -1,6 +1,6 @@
 package status
 
-// Agent-side recovery visibility (ADR-0063 Phase 1, owner requirement 1,
+// Agent-side recovery visibility (ADR-0068 Phase 1, owner requirement 1,
 // contract AGT-011): what an operator must act on is reported without the
 // main application, which runs in the very proxy container whose image may be
 // the ungated or failed one. Three channels, one value

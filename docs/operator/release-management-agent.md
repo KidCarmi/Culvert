@@ -667,7 +667,7 @@ neither.
 `maint_agent_recovery_required` is the main application's channel only. The
 agent reports the same thing without the main application: its log
 (`WARNING recovery_status=recovery_required`), `state_dir/recovery_status.json`
-and `culvert-maint --recovery-status` (ADR-0063 Phase 1). Monitor that too: the
+and `culvert-maint --recovery-status` (ADR-0068 Phase 1). Monitor that too: the
 main application runs in the proxy container whose image may be the one at
 fault. With an agent that reports its recovery summary, the event also fires
 under `reconcile_on_startup = "off"`, and an agent restart does not page a

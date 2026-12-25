@@ -14,7 +14,7 @@ func recoveryDoc(state string, recs ...agentRecoveryEntry) agentStatusDoc {
 	return agentStatusDoc{Recovery: &agentRecovery{State: state, Mode: "converge", Count: len(recs), Records: recs}}
 }
 
-// ADR-0063 Phase 1: the agent's recovery summary reaches the admin API, with
+// ADR-0068 Phase 1: the agent's recovery summary reaches the admin API, with
 // every agent string either in a closed set or a bounded identifier.
 func TestAPIMaintAgentStatus_SurfacesRecovery(t *testing.T) {
 	resetMaintAgentStatusCache(t)
@@ -87,7 +87,7 @@ func TestRecoveryPayload_LegacyAgent(t *testing.T) {
 	}
 }
 
-// ADR-0063 Phase 1 on top of the per-episode alert of KidCarmi/Culvert#2183:
+// ADR-0068 Phase 1 on top of the per-episode alert of KidCarmi/Culvert#2183:
 // from an agent that sends its recovery summary, the episode is the summary's
 // recovery_required (every reconcile mode, records a finished reconcile left
 // undecided), and it ends only on clear. pending and unknown are no news: an

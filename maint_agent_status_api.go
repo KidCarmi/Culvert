@@ -56,7 +56,7 @@ type agentStatusDoc struct {
 	InterruptedOperations      []agentInterruptedOp `json:"interrupted_operations,omitempty"`
 	InterruptedOperationsError string               `json:"interrupted_operations_error,omitempty"`
 	RecoveryRequired           *bool                `json:"recovery_required,omitempty"`
-	// Recovery is the agent's own recovery summary (ADR-0063 Phase 1, agent
+	// Recovery is the agent's own recovery summary (ADR-0068 Phase 1, agent
 	// contract AGT-011): every mode, with observed readiness. Absent from an
 	// agent that predates it.
 	Recovery  *agentRecovery `json:"recovery,omitempty"`

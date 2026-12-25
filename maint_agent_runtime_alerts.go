@@ -28,7 +28,7 @@ package main
 //	                                restore it could not prove safe, which
 //	                                needs an operator. A CONDITION: one page
 //	                                per episode. From an agent that sends its
-//	                                recovery summary (ADR-0063 Phase 1) the
+//	                                recovery summary (ADR-0068 Phase 1) the
 //	                                episode covers every reconcile mode and
 //	                                ends only on "clear"; from an older agent
 //	                                it ends when recovery_required is false or
@@ -319,7 +319,7 @@ const (
 	episodeRequired         // an operator must act
 )
 
-// recoveryEpisode reads the agent's own recovery summary (ADR-0063 Phase 1,
+// recoveryEpisode reads the agent's own recovery summary (ADR-0068 Phase 1,
 // AGT-011) when it sends one: it covers every reconcile mode (under "off"
 // every unresolved record is the operator's) and records the reconcile
 // finished without deciding. Only "clear" ends the episode: "pending" (every
