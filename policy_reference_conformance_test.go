@@ -90,7 +90,7 @@ var (
 	poolFQDN = []string{"*", "example.com", "*.example.com", "EXAMPLE.COM.", "www.example.com", "xample.com", "com",
 		"*.com", "example.co", "news.test", "10.0.0.5", "2001:DB8::1", "[2001:db8::1]", "::ffff:10.0.0.5", "*.news.test"}
 	poolSourceIP = []string{"10.0.0.5", "10.0.0.0/24", "10.0.0.0/8", "::ffff:10.0.0.5", "2001:db8::/32", "2001:DB8::10",
-		"0.0.0.0/0", "10.0.0.5/32", "10.0.0.7/24", "::/0", "::ffff:10.0.0.0/120", "10.0.0.300", "10.0.0.0/33", "fe80::1%eth0"}
+		"0.0.0.0/0", "10.0.0.5/32", "10.0.0.7/24", "::/0", "::ffff:10.0.0.0/120", "10.0.0.300", "10.0.0.0/33", "fe80::1%eth0", "fe80::1", "fe80::/10"}
 	poolIdentity   = []string{"alice", "ALICE", "bob"}
 	poolGroup      = []string{"eng", " Eng ", "sales"}
 	poolAuthSource = []string{"okta", "oidc:okta", "saml:okta", "OIDC:Okta", "ldap:corp", "local", "oidc:"}
@@ -100,7 +100,7 @@ var (
 	reqHosts = []string{"example.com", "www.example.com", "EXAMPLE.com.", "a.b.example.com", "notexample.com",
 		"example.com.evil.test", "xample.com", "news.test", "sub.news.test", "shop.test", "social.test", "10.0.0.5",
 		"[2001:db8::1]", "2001:db8::1", "::ffff:10.0.0.5", "[::ffff:10.0.0.5]", "localhost", "example.co", "com"}
-	reqClients    = []string{"10.0.0.5", "10.0.1.9", "192.168.1.1", "::ffff:10.0.0.5", "2001:db8::10", "fe80::1%eth0", "garbage"}
+	reqClients    = []string{"10.0.0.5", "10.0.1.9", "192.168.1.1", "::ffff:10.0.0.5", "2001:db8::10", "fe80::1%eth0", "2001:db8::10%eth0", "garbage"}
 	reqIdentities = []string{"alice", "Alice", "bob", ""}
 	reqGroups     = [][]string{nil, {"eng"}, {"ENG ", "x"}, {"sales"}}
 	reqAuth       = []string{"okta", "oidc:okta", "saml:okta", "OKTA", "unauth", "local", "ldap:corp"}

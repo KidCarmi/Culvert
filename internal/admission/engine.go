@@ -134,12 +134,9 @@ func (s *prefixSet) empty() bool {
 }
 
 // contains reports whether any CIDR in the set covers addr, which MUST already
-// be Unmap()ped (see ipFilterView.contains for why). Allocation-free on the
-// reachable path.
-//
-// ipStr is the probe's original textual form and is used ONLY by the
-// unreachable oddNets fallback, which needs a net.IP to call Contains.
-func (s *prefixSet) contains(addr netip.Addr, ipStr string) bool {
+// be Unmap()ped and carry no zone (see ParseClientAddr for why).
+// Allocation-free on the reachable path.
+func (s *prefixSet) contains(addr netip.Addr) bool {
 	lens := s.v4Lens
 	if !addr.Is4() {
 		lens = s.v6Lens
@@ -155,10 +152,7 @@ func (s *prefixSet) contains(addr netip.Addr, ipStr string) bool {
 	}
 
 	if len(s.oddNets) > 0 {
-		ip := net.ParseIP(ipStr)
-		if ip == nil {
-			return false
-		}
+		ip := net.IP(addr.AsSlice())
 		for _, n := range s.oddNets {
 			if n.Contains(ip) {
 				return true
@@ -276,26 +270,15 @@ func (v *ipFilterView) contains(ipStr string) bool {
 	if len(v.singles) == 0 && v.nets.empty() {
 		return false
 	}
-	addr, err := netip.ParseAddr(ipStr)
-	if err != nil {
+	addr, ok := ParseClientAddr(ipStr)
+	if !ok {
 		return false
 	}
-	// net.ParseIP — what this path used before — rejects a zoned address
-	// outright, and a rejected parse means "matches nothing". netip.ParseAddr
-	// accepts zones, so drop them here to keep the previous verdict.
-	if addr.Zone() != "" {
-		return false
-	}
-	// An IPv4-mapped IPv6 address ("::ffff:10.0.0.1") is an IPv4 address to
-	// net.IP.String() and to net.IPNet.Contains (both go through To4). Unmap
-	// so it keeps matching v4 entries and keeps NOT matching v6 ones.
-	addr = addr.Unmap()
-
 	if _, ok := v.singles[addr]; ok {
 		return true
 	}
 
-	return v.nets.contains(addr, ipStr)
+	return v.nets.contains(addr)
 }
 
 // SetMode sets the IP-filter mode. Valid values are "allow" (allowlist),
@@ -914,7 +897,9 @@ func (r *RateLimiter) IsExempt(ip string) bool {
 	}
 	// net.ParseIP — what this path used before — rejects a zoned address
 	// outright, and a rejected parse means "exempt nothing". netip.ParseAddr
-	// accepts zones, so drop them here to keep the previous verdict.
+	// accepts zones, so drop them here to keep the previous verdict. The IP
+	// filter does match a link-local peer (ParseClientAddr); widening an
+	// exemption is a separate decision.
 	addr, err := netip.ParseAddr(ip)
 	if err != nil || addr.Zone() != "" {
 		return false
@@ -922,7 +907,7 @@ func (r *RateLimiter) IsExempt(ip string) bool {
 	// An IPv4-mapped IPv6 address is an IPv4 address to net.IPNet.Contains
 	// (which goes through To4). Unmap so it keeps matching v4 CIDRs and keeps
 	// NOT matching v6 ones.
-	return v.nets.contains(addr.Unmap(), ip)
+	return v.nets.contains(addr.Unmap())
 }
 
 // AddExemption adds an IP or CIDR to the rate-limit exempt list.

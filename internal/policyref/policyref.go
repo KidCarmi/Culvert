@@ -31,8 +31,10 @@
 //	    inert in this stage. [ADR-0026; two-stage policy design]
 //	R5  An empty condition field means "any"; configured conditions are ANDed.
 //	R6  SourceIP: a CIDR matches a client address inside it; a single address matches
-//	    the same address in any spelling (IPv4-mapped IPv6 equals its IPv4 form). An
-//	    unparseable or zoned client address matches no source-scoped rule. A rule
+//	    the same address in any spelling (IPv4-mapped IPv6 equals its IPv4 form). A
+//	    link-local IPv6 client is compared without its zone ("fe80::1%eth0" is
+//	    fe80::1). An unparseable client address, or any other zoned one, matches no
+//	    source-scoped rule. A rule
 //	    SourceIP that is neither a CIDR nor an address: UNSPECIFIED (writes validate it).
 //	R7  SourceIdentity: case-insensitive equality.
 //	R8  SourceGroup: case-insensitive equality with ANY of the request's groups, both
@@ -182,13 +184,18 @@ func destMatches(r *Rule, env Env, host string) (ok bool, why string) {
 	return true, ""
 }
 
-// clientAddr parses a client address per R6: unzoned, IPv4-mapped folded.
+// clientAddr parses a client address per R6: IPv4-mapped folded, a link-local zone
+// dropped, any other zone refused.
 func clientAddr(s string) (netip.Addr, bool) {
 	a, err := netip.ParseAddr(s)
-	if err != nil || a.Zone() != "" {
+	if err != nil {
 		return netip.Addr{}, false
 	}
-	return a.Unmap(), true
+	linkLocal := netip.MustParsePrefix("fe80::/10")
+	if a.Zone() != "" && !linkLocal.Contains(a.WithZone("")) {
+		return netip.Addr{}, false
+	}
+	return a.WithZone("").Unmap(), true
 }
 
 // sourceIPMatches applies R6. specified=false for a rule value R6 does not settle.
