@@ -235,14 +235,84 @@ JSONL file, history store, syslog/SIEM export, `GET /api/logs`, both consoles):
   magic-byte `FILE_BLOCKED` / `POLYGLOT_BLOCKED`), on plain HTTP and inside
   inspected tunnels — `blocked` or `failed_closed`;
 - the per-request `OK` row of an inspected tunnel, which exists only when the
-  matched rule has **log full URL** on — any value above.
+  matched rule has **log full URL** on — any value above;
+- the `SCAN_INCOMPLETE` follow-up row described next — `failed_open`,
+  `skipped_size` or `scanned_partial`.
 
 **Which rows do not.** The `OK` row of a plain-HTTP request and the `CONNECT`
 row of a tunnel are written at the policy decision, before the upstream is
 contacted, so they carry no `inspection` key. Absent means *not recorded on
-this row* — never *clean*. For those requests the node-level signals in §2
-remain the evidence that bodies were forwarded unscanned. CDR rows
+this row* — never *clean*. Those rows are not moved or delayed. CDR rows
 (`CDR_SANITIZED`, `CDR_ERROR`, `CDR_BLOCKED`) are not covered either.
+
+#### The follow-up row (`SCAN_INCOMPLETE`)
+
+When a response is **forwarded without a completed inspection**, and no row
+written after the scan already says so, the node writes one additional row
+after the allow row of the same request:
+
+| `inspection` on the follow-up row | What happened |
+|---|---|
+| `failed_open` | A scan engine that should have inspected the body could not (scan service unreachable or erroring, ClamAV error, engine panic); the body was forwarded. |
+| `skipped_size` | The body was forwarded with no scan because it is larger than a scan window: the declared `Content-Length` exceeds this node's window (plain HTTP — until now only an application log line recorded this), or the scan service answered 413 for its own. |
+| `scanned_partial` | The scan window was inspected and clean; the body ran past it and the remainder was forwarded unscanned. |
+
+**No follow-up row is written for anything else**, and that is deliberate:
+
+- `scanned_clean` and `not_applicable` are the ordinary case.
+- `skipped_disabled`, `skipped_type` and `skipped_excluded` are
+  **configuration**, not events: body scanning is off, no enabled engine reads
+  that content type, or the host / content hash is on a scan allowlist. Those
+  are settings — visible in the scanning diagnostics and settings pages — and a
+  row per request would double the traffic log for as long as the setting
+  stands.
+- A refused response (`blocked`, `failed_closed`) has its block row.
+
+So for a request with an allow row and **no** follow-up row, the response was
+either scanned clean (or had no body), **or** was not scanned because of how
+the node is configured. The traffic log alone does not separate those two;
+the node's scanning configuration does.
+
+How to read the row:
+
+- **Status `SCAN_INCOMPLETE`, level `WARN`.** It is not a block and not a
+  second request: the request was counted once, as allowed, at the policy
+  decision. The follow-up row moves no request, allow, block or top-host
+  counter, fires no alert of its own and is not a policy-learning input. The
+  node-level signals in §2 (`culvert_scan_skipped_total`, the scan-failure
+  counters, the `scan_skipped` / scan-service alerts) fire exactly as before.
+  `WARN` keeps it among the rows the history store retains under disk
+  pressure.
+- **It repeats the allow row** so the two can be read together: the same
+  client, identity and authentication source, and the rule that allowed the
+  request (name, rule ID and `Allow`). On plain HTTP it also repeats the
+  method and host, and the URL when the rule has **log full URL** on. Inside an
+  inspected tunnel it is written like that tunnel's block rows — method
+  `CONNECT`, the bare host (no port) and `sslAction: inspect` — one row per
+  inner response concerned. Filter with `GET /api/logs?status=SCAN_INCOMPLETE`
+  or the status filter in either console.
+- **No duplicate.** Inside an inspected tunnel whose rule has **log full URL**
+  on (HTTP/1.1 and HTTP/2), the per-request `OK` row is written after delivery
+  and already carries the outcome, so no follow-up row is added.
+- **When it is written.** After the response has been relayed (that is the
+  only moment a body is known to have run past the scan window). It is also
+  written when the relay of such a response started and then broke — a client
+  or origin that drops the connection part-way does not erase the record.
+- **Not subject to a rule's "log traffic" switch.** That switch silences the
+  routine allow row; like a block row, the exception is written regardless.
+- It goes through the same single write point as every traffic row, so it
+  reaches the ring, the JSONL file, the history store and syslog/SIEM, and the
+  destination-privacy posture pseudonymizes it exactly as it does the allow
+  row.
+
+**Volume.** In normal operation this adds rows only for oversized or
+over-window downloads. During a scan-engine outage *every* response that would
+have been scanned is an exception, so each such request writes two rows
+instead of one (and one instead of none under a rule with "log traffic" off)
+for as long as the outage lasts. Nothing samples or drops these rows; they
+share the request log's existing bounded queues and drop counters. Size
+request-log retention for that case if scan-engine outages are expected to be
+long.
 
 ### 6.1 The remote scan sidecar
 

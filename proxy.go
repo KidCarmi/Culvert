@@ -1828,7 +1828,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	case isWebSocketUpgrade(r):
 		handleWebSocket(w, r, match, proxyID)
 	default:
-		handleHTTP(w, r, proxyID)
+		handleHTTP(w, r, match, proxyID)
 	}
 
 	recordRequestTelemetry(r, start, sslAction, match, host, clientIP)
