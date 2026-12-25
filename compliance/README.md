@@ -20,6 +20,7 @@ claims that Culvert is compliant with any licence or regulation.
 | `qualification.yaml` | Engineering qualification of each incumbent and candidate: one recommendation, and the state the work actually reached (researched, built, tested, qualified, approved, migrated). Separate from legal eligibility; adoption needs both. Evidence is under `qualification/` |
 | `packages/container.txt` | Operating-system packages of the container image |
 | `notices/DATA-ATTRIBUTION.txt` | Attribution for bundled third-party data; shipped in the image |
+| `notices/GPL-2.0-only.txt` | Text of the GNU GPL version 2, shipped in the image for the GPL packages of its Alpine base. The image also records those packages itself: `/app/licenses/ALPINE-PACKAGES.txt`, written at build time by `scripts/apk-source-inventory.sh` |
 | `DASHBOARD.md` | Campaign status, release readiness and the owner decision register |
 
 ## What runs where

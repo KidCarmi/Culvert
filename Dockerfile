@@ -145,7 +145,8 @@ RUN mkdir /licenses && \
     go run ./cmd/compliancecheck verify-notices -binary /tmp/culvert-maint \
       -notices /licenses/THIRD_PARTY_NOTICES.culvert-maint.txt && \
     cp LICENSE /licenses/LICENSE && \
-    cp compliance/notices/DATA-ATTRIBUTION.txt /licenses/DATA-ATTRIBUTION.txt
+    cp compliance/notices/DATA-ATTRIBUTION.txt /licenses/DATA-ATTRIBUTION.txt && \
+    cp compliance/notices/GPL-2.0-only.txt /licenses/GPL-2.0-only.txt
 
 # ── GeoIP stage ───────────────────────────────────────────────────────────────
 # Downloads the DB-IP free country database (CC BY 4.0, ~6 MB) at image build
@@ -160,7 +161,7 @@ RUN mkdir /licenses && \
 #                     bundled, and at runtime Diagnostics names the country
 #                     rules that cannot match.
 # The logic lives in scripts/fetch-geoip.sh so it can be tested without Docker.
-FROM alpine:3.25 AS geoip
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS geoip
 ARG GEOIP_REQUIRED=0
 COPY scripts/fetch-geoip.sh /fetch-geoip.sh
 RUN apk add --no-cache wget && \
@@ -175,7 +176,12 @@ RUN apk add --no-cache wget && \
 #       (see deploy/seccomp.json)
 #   • Drop all Linux capabilities: --cap-drop=ALL
 #   • No new privileges: --security-opt no-new-privileges
-FROM alpine:3.25 AS runtime
+# The base is pinned by digest, like the builder: the tag alone can be repointed,
+# and then nothing records which Alpine an image was built from. Dependabot
+# (docker ecosystem) raises the digest. `apk upgrade` below still moves package
+# versions between builds, which is why the image records them itself
+# (licenses/ALPINE-PACKAGES.txt, written further down).
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 
 # /data and /backup are pre-created + chowned to proxy so that a FRESH named
 # volume mounted over them (proxy-data:/data, culvert-backups:/backup) inherits
@@ -203,6 +209,13 @@ COPY --from=notices --chown=proxy:proxy /licenses/ ./licenses/
 # Which monthly edition of the country database this image carries, or that it
 # carries none (see the geoip stage).
 COPY --from=geoip   --chown=proxy:proxy /GEOIP-DATABASE.txt ./licenses/GEOIP-DATABASE.txt
+# The Alpine packages actually in THIS image: exact version, licence, and the
+# aports commit each was built from. Read from the package database of this
+# stage, after `apk upgrade`, so it describes what is conveyed and not what a
+# list in the repository expected. The build fails if any package lacks one of
+# those fields (scripts/apk-source-inventory.sh).
+RUN --mount=type=bind,source=scripts/apk-source-inventory.sh,target=/tmp/apk-source-inventory.sh \
+    sh /tmp/apk-source-inventory.sh /lib/apk/db/installed /app/licenses/ALPINE-PACKAGES.txt
 
 # Default config (mount your own at /app/config.yaml)
 COPY --chown=proxy:proxy config.example.yaml ./config.example.yaml

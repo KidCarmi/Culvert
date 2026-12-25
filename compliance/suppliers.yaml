@@ -210,15 +210,19 @@ suppliers:
         Provide a GPL-2.0 source offer for BusyBox and apk-tools at the exact package versions
         shipped.
     evidence:
-      - Dockerfile (FROM alpine:3.25 AS runtime; tag, not digest)
+      - Dockerfile (FROM alpine:3.25@sha256:deacde40... AS runtime; pinned by digest)
+      - >-
+        /app/licenses/ALPINE-PACKAGES.txt in the image: version, licence and aports commit of every
+        installed package, written at build time; /app/licenses/GPL-2.0-only.txt
       - >-
         compliance/packages/container.txt: 18 packages read from a built image on 2026-12-23, unchanged on Alpine 3.25;
         8 are GPL-2.0-only (busybox, apk-tools, libapk, scanelf, ssl_client, alpine-baselayout)
     reviewed: '2026-12-23'
     owner: engineering
     note: >-
-      The package set is now declared and checked against the built image. Alpine installs
-      no per-package licence texts, and no source offer ships (finding F-006).
+      The package set is declared and checked against the built image, and the image records
+      the exact versions and source commits it carries. The GPL-2.0 text ships; the licence
+      texts of the other packages do not, and no source offer ships (finding F-006).
     uses:
       - component: Alpine runtime base of the Culvert image
         channel: container
