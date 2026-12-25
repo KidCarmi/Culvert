@@ -57,19 +57,25 @@ type mgmtInvariantField struct {
 	canary     mgmtCanary
 }
 
-// mgmtInvariantControlCap labels the detector control: a field that is NOT an
-// internal invariant and that an admin read is known to return
-// (snapshot_version: GET /api/cluster/convergence reports it as cp_version).
-// It is seeded and crawled like an invariant, and the crawl must find it, so
-// a manifest with no internal_invariant claim (or a broken seed, crawl or
-// match) cannot pass vacuously.
 const (
-	mgmtInvariantControlCap   = "detector control"
-	mgmtInvariantControlClaim = "surface:proxy:snapshot_version"
+	// mgmtInvariantControlCap labels a detector control (mgmtInvariantControls).
+	mgmtInvariantControlCap = "detector control"
 	// mgmtInvariantMinFetched is a floor under the crawl's size, beside the
 	// exact route-table count requireMgmtCrawlCoverage checks.
 	mgmtInvariantMinFetched = 150
 )
+
+// mgmtInvariantControls names one detector control per seeded owner struct: a
+// field that is NOT an internal invariant and that an admin read is known to
+// return. It is seeded and crawled like an invariant, and the crawl must find
+// it, so a manifest with no internal_invariant claim (or a broken resolution,
+// seed, crawl or match for that owner) cannot pass vacuously.
+var mgmtInvariantControls = map[string]string{
+	// GET /api/cluster/convergence reports it as cp_version.
+	"ConfigSnapshot": "surface:proxy:snapshot_version",
+	// GET /api/decryption/redaction and /api/traffic/redaction report it.
+	"AdminSettings": "surface:proxy:traffic_key_rotation_seq",
+}
 
 // mgmtInvariantSeeders writes each owner struct's seeded fields into the
 // owner and registers their restoration; mgmtInvariantReaders reads the
@@ -96,7 +102,7 @@ var (
 // contracts/management-surface.yaml.
 func TestInternalInvariantNonDisclosureCrawler(t *testing.T) {
 	claims, fields := mgmtInvariantFields(t)
-	fields = append(fields, mgmtInvariantControl(t, fields)...)
+	fields = append(fields, mgmtInvariantControlFields(t, fields)...)
 	s := newMgmtSession(t)
 	s.isolate(t)
 	mgmtSeedInvariants(t, fields)
@@ -107,22 +113,14 @@ func TestInternalInvariantNonDisclosureCrawler(t *testing.T) {
 		t.Errorf("crawled %d requests, at least %d expected: the crawl proves too little", len(run.fetched), mgmtInvariantMinFetched)
 	}
 	mgmtRequireInvariantsLive(t, fields, "after the crawl")
-	controlFound := false
 	for _, f := range run.findings {
-		// The control's claim is met by its own canary or, when the manifest
-		// classifies it, by that invariant's (a failure below).
-		if strings.Contains(f.what, " "+mgmtInvariantControlClaim+" (") {
-			controlFound = true
-		}
 		if strings.HasPrefix(f.what, mgmtInvariantControlCap+" ") {
 			t.Logf("detector control found, as expected: %s carries %s", f.where, f.what)
 			continue
 		}
 		t.Errorf("internal invariant disclosed: %s carries %s", f.where, f.what)
 	}
-	if !controlFound {
-		t.Errorf("the detector control %s was seeded but no crawled response carried it: the seed, the crawl or the match is broken (or no route returns it any more: choose another control)", mgmtInvariantControlClaim)
-	}
+	mgmtRequireControlsFound(t, run.findings)
 	t.Logf("crawled %d requests for %d internal_invariant surface claim(s) (%d seeded field(s) with the control); %d finding(s)",
 		len(run.fetched), claims, len(fields), len(run.findings))
 }
@@ -159,17 +157,50 @@ func mgmtInvariantFields(t *testing.T) (claims int, fields []*mgmtInvariantField
 	return claims, fields
 }
 
-// mgmtInvariantControl returns the detector control's field, unless the
-// manifest already classifies it (its finding is then a failure, and the
-// control is met by it).
-func mgmtInvariantControl(t *testing.T, fields []*mgmtInvariantField) []*mgmtInvariantField {
+// mgmtInvariantControlFields returns the detector controls' fields, leaving out
+// one the manifest already classifies (its finding is then a failure, and the
+// control is met by it). Every seeded owner struct must have a control.
+func mgmtInvariantControlFields(t *testing.T, fields []*mgmtInvariantField) []*mgmtInvariantField {
 	t.Helper()
+	classified := map[string]bool{}
 	for _, f := range fields {
-		if f.claim == mgmtInvariantControlClaim {
-			return nil
+		classified[f.claim] = true
+	}
+	var out []*mgmtInvariantField
+	for name := range mgmtInvariantSeeders {
+		claim := mgmtInvariantControls[name]
+		if claim == "" {
+			t.Errorf("%s has a seeder but no detector control: nothing proves its seeds reach the crawl", name)
+			continue
+		}
+		if classified[claim] {
+			continue
+		}
+		control := mgmtResolveInvariant(t, mgmtInvariantControlCap, claim)
+		for _, f := range control {
+			if f.structName != name {
+				t.Errorf("the detector control %s is bound to %s, not %s", claim, f.structName, name)
+			}
+		}
+		out = append(out, control...)
+	}
+	return out
+}
+
+// mgmtRequireControlsFound fails for a detector control no finding carries. A
+// control is met by its own canary or, when the manifest classifies it, by that
+// invariant's (a failure of its own).
+func mgmtRequireControlsFound(t *testing.T, findings []mgmtCrawlFinding) {
+	t.Helper()
+	for name, claim := range mgmtInvariantControls {
+		found := false
+		for _, f := range findings {
+			found = found || strings.Contains(f.what, " "+claim+" (")
+		}
+		if !found {
+			t.Errorf("the %s detector control %s was not found in any crawled response: its resolution, seed, crawl or match is broken (or no route returns it any more: choose another control)", name, claim)
 		}
 	}
-	return mgmtResolveInvariant(t, mgmtInvariantControlCap, mgmtInvariantControlClaim)
 }
 
 // mgmtResolveInvariant resolves one surface claim through its configSurfaces
@@ -243,11 +274,20 @@ type mgmtGoField struct {
 }
 
 // mgmtPkgSrc indexes this package's non-test source (go/parser; the harness
-// may not import reflect): struct declarations and top-level functions.
+// may not import reflect): struct declarations, top-level functions, and
+// aliases of a type another package declares.
 type mgmtPkgSrc struct {
 	structs map[string]*ast.StructType
 	funcs   map[string]*ast.FuncDecl
+	aliases map[string]mgmtTypeAlias
 }
+
+// mgmtTypeAlias is the target of `type X = pkg.Name`.
+type mgmtTypeAlias struct {
+	importPath, name string
+}
+
+const mgmtModulePath = "github.com/KidCarmi/Culvert/"
 
 var mgmtPkg *mgmtPkgSrc
 
@@ -255,11 +295,21 @@ func mgmtPackageSource() (*mgmtPkgSrc, error) {
 	if mgmtPkg != nil {
 		return mgmtPkg, nil
 	}
-	paths, err := filepath.Glob("*.go")
+	pkg, err := mgmtParsePackage(".")
 	if err != nil {
-		return nil, fmt.Errorf("list the package: %w", err)
+		return nil, err
 	}
-	pkg := &mgmtPkgSrc{structs: map[string]*ast.StructType{}, funcs: map[string]*ast.FuncDecl{}}
+	mgmtPkg = pkg
+	return pkg, nil
+}
+
+// mgmtParsePackage indexes the non-test source of the package in dir.
+func mgmtParsePackage(dir string) (*mgmtPkgSrc, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		return nil, fmt.Errorf("list the package in %s: %w", dir, err)
+	}
+	pkg := &mgmtPkgSrc{structs: map[string]*ast.StructType{}, funcs: map[string]*ast.FuncDecl{}, aliases: map[string]mgmtTypeAlias{}}
 	fset := token.NewFileSet()
 	for _, p := range paths {
 		if strings.HasSuffix(p, "_test.go") {
@@ -270,14 +320,13 @@ func mgmtPackageSource() (*mgmtPkgSrc, error) {
 			return nil, fmt.Errorf("parse %s: %w", p, err)
 		}
 		for _, d := range file.Decls {
-			mgmtIndexDecl(pkg, d)
+			mgmtIndexDecl(pkg, file, d)
 		}
 	}
-	mgmtPkg = pkg
 	return pkg, nil
 }
 
-func mgmtIndexDecl(pkg *mgmtPkgSrc, d ast.Decl) {
+func mgmtIndexDecl(pkg *mgmtPkgSrc, file *ast.File, d ast.Decl) {
 	switch x := d.(type) {
 	case *ast.FuncDecl:
 		if x.Recv == nil {
@@ -286,24 +335,69 @@ func mgmtIndexDecl(pkg *mgmtPkgSrc, d ast.Decl) {
 	case *ast.GenDecl:
 		for _, sp := range x.Specs {
 			if ts, ok := sp.(*ast.TypeSpec); ok {
-				if st, ok := ts.Type.(*ast.StructType); ok {
-					pkg.structs[ts.Name.Name] = st
-				}
+				mgmtIndexType(pkg, file, ts)
 			}
 		}
 	}
 }
 
-// mgmtStructDecl returns a root-package struct's fields, with each field's
-// JSON key as encoding/json computes it.
+func mgmtIndexType(pkg *mgmtPkgSrc, file *ast.File, ts *ast.TypeSpec) {
+	switch x := ts.Type.(type) {
+	case *ast.StructType:
+		pkg.structs[ts.Name.Name] = x
+	case *ast.SelectorExpr:
+		id, ok := x.X.(*ast.Ident)
+		if ok && ts.Assign.IsValid() {
+			pkg.aliases[ts.Name.Name] = mgmtTypeAlias{importPath: mgmtImportPath(file, id.Name), name: x.Sel.Name}
+		}
+	}
+}
+
+// mgmtImportPath is the import path file knows as name, "" when none is.
+func mgmtImportPath(file *ast.File, name string) string {
+	for _, im := range file.Imports {
+		path, err := strconv.Unquote(im.Path.Value)
+		if err != nil {
+			continue
+		}
+		local := path[strings.LastIndex(path, "/")+1:]
+		if im.Name != nil {
+			local = im.Name.Name
+		}
+		if local == name {
+			return path
+		}
+	}
+	return ""
+}
+
+// mgmtStructDecl returns the fields of a struct the root package declares, or
+// aliases from another package of this module (AdminSettings is
+// adminsettings.Settings), with each field's JSON key as encoding/json
+// computes it.
 func mgmtStructDecl(name string) (map[string]mgmtGoField, error) {
 	pkg, err := mgmtPackageSource()
 	if err != nil {
 		return nil, err
 	}
-	st, ok := pkg.structs[name]
+	if st, ok := pkg.structs[name]; ok {
+		return mgmtStructFieldsOf(st), nil
+	}
+	alias, ok := pkg.aliases[name]
 	if !ok {
 		return nil, fmt.Errorf("no declaration of struct %s in package main", name)
+	}
+	dir, ok := strings.CutPrefix(alias.importPath, mgmtModulePath)
+	if !ok {
+		return nil, fmt.Errorf("%s is %s.%s, which this module does not declare", name, alias.importPath, alias.name)
+	}
+	owner, err := mgmtParsePackage(filepath.FromSlash(dir))
+	if err != nil {
+		return nil, err
+	}
+	st, ok := owner.structs[alias.name]
+	if !ok {
+		return nil, fmt.Errorf("%s is %s.%s, and that package declares no such struct", name, alias.importPath, alias.name)
 	}
 	return mgmtStructFieldsOf(st), nil
 }

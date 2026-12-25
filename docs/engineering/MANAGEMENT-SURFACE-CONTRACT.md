@@ -902,13 +902,17 @@ Each step is independently mergeable and leaves main green.
    route can return that value from its source, or from a fresh capture as
    `POST /api/diagnose/config` does, without reading the snapshot. Positive
    controls read each seed back from its owner before and after the crawl, and
-   a detector control (`snapshot_version`, which `GET /api/cluster/convergence`
-   returns) must be found, so the seed, crawl and match are proven even on a
-   manifest with no invariant (main today). *Remains.* Copies of the owner held elsewhere are not
-   seeded: the HA preserved snapshot and the data-plane statements that
-   `GET /api/cluster/ha` reports (so `snapshot_lineage` classified would pass
-   on this single-node crawl although an HA node returns it there), and the
-   data-plane last-good file. The crawl runs as one standalone node.
+   each seeded owner struct has a detector control that must be found
+   (`snapshot_version`, which `GET /api/cluster/convergence` returns, and
+   `traffic_key_rotation_seq`, which `GET /api/decryption/redaction` returns),
+   so the resolution, seed, crawl and match are proven for both owners even on
+   a manifest with no invariant (main today). *Remains.* Claims of another
+   kind than `surface:` are logged, not seeded. Copies of the owner held
+   elsewhere are not seeded: the HA preserved snapshot and the data-plane
+   statements that `GET /api/cluster/ha` reports (so `snapshot_lineage`
+   classified would pass on this single-node crawl although an HA node returns
+   it there), and the data-plane last-good file. The crawl runs as one
+   standalone node.
 10. **External modules are declared, not analysed.** Since ASTRA r4, a module
     from outside the checkout that executes in the binary must be claimed by
     a signed `dependency` capability. A *version bump* of an existing
