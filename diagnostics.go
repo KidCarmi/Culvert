@@ -766,7 +766,7 @@ func checkRootCA() OperatorContractCheck {
 			Code:           "root_ca",
 			Status:         diagWarn,
 			Message:        "root CA initialised, but its private key is stored unencrypted on disk",
-			OperatorAction: "Set " + caPassphraseEnv + " and restart. A bundle that is already on disk stays unencrypted until it is next written: force a Root CA rotation (CA Management → Force Rotation) to rewrite it encrypted, then redistribute the new CA certificate to clients. Until then, restrict access to the data directory and its backups.",
+			OperatorAction: "Set " + caPassphraseEnv + " and restart. A bundle that is already on disk stays unencrypted until it is next written. If your own PKI issued this CA, upload the same certificate and key again (CA Management → Upload Custom Certificate): it is rewritten encrypted and clients keep trusting it. Otherwise force a Root CA rotation (CA Management → Force Rotation), then redistribute the new CA certificate to clients. Until then, restrict access to the data directory and its backups.",
 		}
 	}
 	return OperatorContractCheck{

@@ -131,3 +131,43 @@ func TestRC7_RootCARowOKWhenEncryptedOrInMemory(t *testing.T) {
 		t.Fatalf("root_ca status = %q for an in-memory CA, want %q (message %q)", row.Status, diagOK, row.Message)
 	}
 }
+
+// TestRC7_RootCARowAdviceKeepsAnImportedCA: the row's advice must work for a CA
+// the operator's own PKI issued. Rotating would replace that CA with a
+// self-signed one; uploading the same pair again rewrites the bundle encrypted
+// and leaves the certificate clients trust in place.
+func TestRC7_RootCARowAdviceKeepsAnImportedCA(t *testing.T) {
+	swapInspectionCA(t)
+	resetDiagVerdictGlobals(t)
+	path := filepath.Join(t.TempDir(), "ca.bundle")
+	seed := ca.New()
+	if err := seed.LoadOrInitCA(path, ""); err != nil {
+		t.Fatalf("seed CA: %v", err)
+	}
+	pair, err := os.ReadFile(path) // plain PEM: certificate and key blocks
+	if err != nil {
+		t.Fatalf("read seed bundle: %v", err)
+	}
+	caRuntime.path, caRuntime.passphrase = path, ""
+	if persisted, err := installAndPersistCustomMITMCA(pair, pair); err != nil || !persisted {
+		t.Fatalf("import CA: persisted=%v err=%v", persisted, err)
+	}
+	row := rc7RootCARow(t)
+	if row.Status != diagWarn || !strings.Contains(row.OperatorAction, "upload the same certificate and key again") {
+		t.Fatalf("root_ca row for a plaintext imported CA does not offer the upload that keeps it: %+v", row)
+	}
+
+	// The advised steps: set the passphrase, upload the same pair.
+	before := certMgr.CACertPEM()
+	caRuntime.passphrase = rc7CAPass
+	if persisted, err := installAndPersistCustomMITMCA(pair, pair); err != nil || !persisted {
+		t.Fatalf("upload the same CA: persisted=%v err=%v", persisted, err)
+	}
+	if row := rc7RootCARow(t); row.Status != diagOK {
+		t.Fatalf("root_ca status = %q after the same CA was uploaded with a passphrase set, want %q (message %q)", row.Status, diagOK, row.Message)
+	}
+	if string(certMgr.CACertPEM()) != string(before) || certMgr.Provenance() != ca.ProvenanceImported {
+		t.Fatal("uploading the same CA changed the certificate clients trust")
+	}
+	rc7AssertNoKeyMaterial(t, row, path)
+}
