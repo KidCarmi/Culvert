@@ -240,7 +240,7 @@ func (e *SpanExporter) Configure(endpoint string, headers map[string]string) {
 		return
 	}
 	go e.pushLoop(ctx)
-	obs.Printf("OTLP: exporting traces to %s every %s", obs.Sanitize(endpoint), e.interval)
+	obs.Printf("OTLP: exporting traces to %s every %s", obs.Sanitize(logOrigin(endpoint)), e.interval)
 }
 
 // Endpoint returns the current collector endpoint ("" when export is off).
@@ -553,7 +553,7 @@ func (e *SpanExporter) push(ctx context.Context) error {
 	// counts its own overflow) until a reconfigure makes delivery possible.
 	if !validEndpoint.MatchString(endpoint) {
 		e.mu.Unlock()
-		err := fmt.Errorf("invalid OTLP endpoint URL: %q", endpoint)
+		err := errInvalidEndpoint
 		e.recordPushFailure(err)
 		return err
 	}
@@ -608,7 +608,7 @@ func (e *SpanExporter) deliver(ctx context.Context, endpoint string, headers map
 		// go and attribute the loss to overflow instead of to the
 		// configuration that caused it.
 		e.discard(spans, "the endpoint cannot be used to build a request")
-		return fmt.Errorf("request: %w", err)
+		return fmt.Errorf("request: %w", withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
@@ -618,7 +618,7 @@ func (e *SpanExporter) deliver(ctx context.Context, endpoint string, headers map
 	resp, err := e.client.Do(req)
 	if err != nil {
 		e.requeue(spans, endpoint)
-		return fmt.Errorf("post: %w", err)
+		return fmt.Errorf("post: %w", withoutURL(err))
 	}
 	resp.Body.Close()
 	if resp.StatusCode >= 400 {

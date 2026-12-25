@@ -77,7 +77,7 @@ func (t *inspectionTrack) final() secscan.Outcome {
 }
 
 // unbufferedInspection names why the inspect path forwarded a body without
-// buffering it: the host is on the admin scan allowlist, or nothing that is
+// buffering it: the host is on the admin scan exclusions list, or nothing that is
 // enabled inspects this content type. bodyNeedsBuffering returned false for
 // the second case, which leaves exactly two possibilities — the content-pattern
 // engine is on but only reads text, or no engine is on at all.

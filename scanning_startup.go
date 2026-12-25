@@ -33,7 +33,7 @@ func loadScanning(cfg scanningStartupConfig, ctx context.Context) *ScanService {
 	return startScanServiceSidecar(ctx, cfg.SvcListenAddr)
 }
 
-// loadScanExclusions loads the admin-managed scan allowlist. It runs in BOTH
+// loadScanExclusions loads the admin-managed scan exclusions. It runs in BOTH
 // scanning modes, which is the CHAOS-53 fix: it used to run only on the local
 // branch, so a sidecar deployment never loaded the file — and, because
 // scanexcl.Store learns its path from Load, never had one to save to either.

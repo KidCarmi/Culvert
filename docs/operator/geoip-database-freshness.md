@@ -148,6 +148,7 @@ download is needed.
 | `geoip_database_age` | a database **is** loaded and is over the threshold, or its age cannot be measured at all |
 | `geoip_database_pending_restart` | a newer file is on disk; restart to pick it up |
 | `geoip_database_for_rules` | **no** database is loaded while enabled `destCountry` rules exist, so those rules match nothing |
+| `policy_inert_country` | a stored, enabled rule names a code no address has (`UK` instead of `GB`). The rule editor and API refuse such a code; a rule saved before that check existed keeps loading and never matches on it |
 
 The first two can appear together, and when they do both are true: the node is
 still serving the old database *until* it restarts.
