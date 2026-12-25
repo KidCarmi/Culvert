@@ -262,7 +262,7 @@ after the allow row of the same request:
 - `scanned_clean` and `not_applicable` are the ordinary case.
 - `skipped_disabled`, `skipped_type` and `skipped_excluded` are
   **configuration**, not events: body scanning is off, no enabled engine reads
-  that content type, or the host / content hash is on a scan allowlist. Those
+  that content type, or the host / content hash is on the scan exclusions list. Those
   are settings — visible in the scanning diagnostics and settings pages — and a
   row per request would double the traffic log for as long as the setting
   stands.
