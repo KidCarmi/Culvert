@@ -138,27 +138,33 @@ func (r *RecoveryPublisher) Kick() {
 	}
 }
 
-// Run publishes at once, on every Kick and every interval (the busy interval
-// while an operation holds the lock), until ctx ends. A temp file a crash left
-// between create and rename is swept first.
+// Run publishes at once, on every Kick, every interval, and every busy interval
+// while an operation holds the lock and once more after it, until ctx ends. The
+// lock is looked at every busy interval, so an operation that begins between
+// two regular publishes is covered (and one that ended needing an operator is
+// reported) without waiting for the next. A temp file a crash left between
+// create and rename is swept first.
 func (r *RecoveryPublisher) Run(ctx context.Context) {
 	sweepRecoveryTemps(r.stateDir)
 	r.Publish()
+	last, wasBusy := time.Now(), false
+	tick := time.NewTicker(min(r.busyEvery, r.every))
+	defer tick.Stop()
 	for {
-		wait := r.every
-		if r.busy() {
-			wait = r.busyEvery
-		}
-		t := time.NewTimer(wait)
+		kicked := false
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return
-		case <-t.C:
 		case <-r.kick:
-			t.Stop()
+			kicked = true
+		case <-tick.C:
 		}
-		r.Publish()
+		busy := r.busy()
+		if kicked || busy || wasBusy || time.Since(last) >= r.every {
+			r.Publish()
+			last = time.Now()
+		}
+		wasBusy = busy
 	}
 }
 

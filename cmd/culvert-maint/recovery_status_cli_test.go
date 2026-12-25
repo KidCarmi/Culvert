@@ -54,7 +54,9 @@ func TestPrintRecoveryStatus_ExitCodes(t *testing.T) {
 		// review of #2186, finding 6: an operation in flight is not an alarm
 		{"clear summary, operation began since, agent up", file(server.RecoveryClear), nil, []string{b}, nil, up, 1, "does not cover"},
 		{"clear summary, uncovered record, agent down", file(server.RecoveryClear), nil, []string{b}, nil, down, 2, "nobody will decide"},
-		{"covered in-flight record", file(server.RecoveryClear, b), nil, []string{b}, nil, down, 0, "clear"},
+		{"covered in-flight record, agent up", file(server.RecoveryClear, b), nil, []string{b}, nil, up, 0, "clear"},
+		{"covered in-flight record, agent down", file(server.RecoveryClear, b), nil, []string{b}, nil, down, 2, "nobody will decide"},
+		{"pending, agent down", file(server.RecoveryPending, a), nil, []string{a}, nil, down, 2, "nobody will decide"},
 		{"records gone since a required summary", file(server.RecoveryRequiredState, a), nil, []string{}, nil, down, 0, "nothing is left"},
 		{"journal unreadable", nil, missing, nil, errors.New("eperm"), up, 3, "unknown"},
 	} {

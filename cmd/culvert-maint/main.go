@@ -477,9 +477,11 @@ const (
 // must act on, read from state_dir alone. It needs neither Docker nor the main
 // application and writes nothing: the summary the agent last published, a
 // read-only listing of the journal's records, and whether the agent's socket
-// accepts a connection (no request is sent). A record the summary does not
-// cover is an operation that began since (agent running: pending) or a record
-// no running agent will decide (required). Exit 0 clear, 1 pending, 2
+// accepts a connection (no request is sent). While the agent runs, a record the
+// summary does not cover is an operation that began since (pending). With no
+// agent running, any record left in the journal is one nobody will decide
+// (required), whatever the last summary says: an agent killed inside an
+// operation leaves a summary that calls it clear. Exit 0 clear, 1 pending, 2
 // recovery required, 3 unknown.
 func recoveryStatusCLI(configPath string, out io.Writer) int {
 	cfg, err := config.Load(configPath)
@@ -534,6 +536,12 @@ func printRecoveryStatus(out io.Writer, f *status.RecoveryFile, ferr error, ids 
 	}
 	if n := uncovered(ids, f); n > 0 {
 		return uncoveredVerdict(out, n, "record(s) the summary does not cover", agentUp)
+	}
+	if !agentUp() {
+		// The summary left these out (or pending) because the agent that wrote
+		// it was still working on them. It is gone, so nobody is.
+		_, _ = fmt.Fprintf(out, "  the journal still holds %d record(s) and no agent accepts connections: nobody will decide them; start the agent or see the journal\n", len(ids))
+		return recoveryExitRequired
 	}
 	if f.State == server.RecoveryPending {
 		return recoveryExitPending
