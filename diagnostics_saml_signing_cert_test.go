@@ -135,4 +135,14 @@ func TestCheckSAMLIdPSigningCert(t *testing.T) {
 	if got[1].Status != diagFail || !strings.Contains(got[1].Message, "Old ADFS") {
 		t.Errorf("row 1 = %+v, want fail naming Old ADFS", got[1])
 	}
+
+	rows := 0
+	for _, c := range buildOperatorContract().Checks {
+		if c.Code == "saml_idp_signing_cert" {
+			rows++
+		}
+	}
+	if rows != 2 {
+		t.Errorf("Diagnostics shows %d signing-certificate rows, want 2", rows)
+	}
 }

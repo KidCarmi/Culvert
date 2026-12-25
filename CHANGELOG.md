@@ -9,6 +9,10 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Diagnostics names saved policy rules whose destination can never match.** A
+  `policy_inert_destination` row warns while an active rule's destination is not
+  a host pattern (for example `https://example.com` or `example.com:443`): such a
+  rule has no effect, whatever its action.
 - **Diagnostics warns before a SAML identity provider's signing certificate
   expires.** An assertion signed by a certificate past its expiry is rejected,
   so on that date every browser SSO sign-in through the provider, admin-console
@@ -72,6 +76,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A blocked file on an inspected HTTPS connection no longer has to finish
+  downloading before the block page appears.** On HTTP/1.1, Culvert read the
+  rest of the response from the origin before it answered, so a blocked large
+  file kept the user waiting for the whole transfer and a blocked endless stream
+  was never answered. The same happened, without anyone waiting, when a user
+  cancelled a download: the proxy went on fetching it. The origin connection is
+  now released at once in both cases. Responses that are delivered in full, and
+  connection reuse after them, are unchanged.
+- **A policy or authentication rule whose destination can never match is
+  refused.** The destination (`destFQDN`) is compared with the host name only,
+  but a URL, a host with a port, a network range, a list or a misplaced wildcard
+  was accepted: a Block rule written that way was listed as active and blocked
+  nothing. The policy and authentication rule API, the console and ruleset
+  import now answer `400` and say what to write (a merge import skips the rule
+  and reports it). Rules already saved keep loading unchanged; the log and
+  Diagnostics name them.
 - **More honestly labelled downloads are no longer refused as disguised files,
   and a label parameter no longer gets a disguised one through.** The polyglot
   block refused files under Amazon S3's default type (`binary/octet-stream`),

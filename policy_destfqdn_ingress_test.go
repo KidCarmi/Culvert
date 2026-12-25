@@ -216,3 +216,42 @@ func TestDestFQDNIngress_StoredRuleKeepsLoadingAndIsReported(t *testing.T) {
 		t.Errorf("warned about a valid rule; log was:\n%s", out)
 	}
 }
+
+// A rule saved before the doors refused such a value shows on Diagnostics; a
+// disabled one and rules that can match do not.
+func TestCheckPolicyInertDestinations(t *testing.T) {
+	off := false
+	rules := []PolicyRule{
+		{Name: "fine", Action: ActionDrop, DestFQDN: "*.evil.example"},
+		{Name: "any", Action: ActionAllow},
+		{Name: "disabled", Action: ActionDrop, DestFQDN: "https://evil.example", Enabled: &off},
+	}
+	if got := checkPolicyInertDestinations(rules); len(got) != 0 {
+		t.Fatalf("want no row, got %+v", got)
+	}
+	for range maxInertDestRulesShown + 2 {
+		rules = append(rules, PolicyRule{Name: "pasted-url", Action: ActionDrop, DestFQDN: "https://evil.example"})
+	}
+	got := checkPolicyInertDestinations(rules)
+	if len(got) != 1 || got[0].Status != diagWarn {
+		t.Fatalf("want one warning, got %+v", got)
+	}
+	for _, want := range []string{"7 active policy rule(s)", `"pasted-url"`, `"https://evil.example"`, "and 2 more"} {
+		if !strings.Contains(got[0].Message, want) {
+			t.Errorf("message lacks %q: %s", want, got[0].Message)
+		}
+	}
+}
+
+// The row reaches the page operators read.
+func TestDiagnostics_NamesAnInertDestinationRule(t *testing.T) {
+	setupProxyTest(t)
+	snapshotPolicyStoreForTest(t)
+	policyStore.ReplaceAll([]PolicyRule{{Priority: 1, Name: "inert-on-disk", Action: ActionDrop, DestFQDN: "evil.example:443"}})
+	for _, c := range buildOperatorContract().Checks {
+		if c.Code == "policy_inert_destination" && strings.Contains(c.Message, `"inert-on-disk"`) {
+			return
+		}
+	}
+	t.Error("Diagnostics does not name the stored rule that matches nothing")
+}

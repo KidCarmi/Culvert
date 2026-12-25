@@ -56,6 +56,7 @@ func dec2ebIsolate(t *testing.T) string {
 	swapAdminSettingsPath(t, path)
 	swapDecRedact(t, false)
 	swapTrafficKey(t, nil)
+	swapTrafficRotationState(t)
 	return path
 }
 

@@ -193,12 +193,13 @@ func midFileRange(req *http.Request, resp *http.Response) bool {
 // shapeReassembledBody is "the prefix this stage read, then the untouched
 // remainder", with the ORIGIN's Close preserved.
 //
-// The preservation is the point. Replacing resp.Body with io.NopCloser — which
-// is what the scanner's own full-window reassembly does — strands the handle
-// the caller closes, so the upstream body and its connection leak on every
-// clean pass. On the inspect leg that is not theoretical: it is what
+// The preservation is the point. Replacing resp.Body with io.NopCloser strands
+// the handle the caller closes, so an undelivered origin body is never
+// released. On the inspect leg that is not theoretical: it is what
 // TestRunInspectExchange_BodyClose caught when this stage was first wired in,
-// because the exchange seam closes exactly the handle it is left with.
+// because the exchange seam closes exactly the handle it is left with. The
+// inspect leg's full-window reassembly (scanInspectBody) uses this too. The
+// plain-HTTP one does not need it: that handler defers the origin's own Close.
 type shapeReassembledBody struct {
 	io.Reader
 	orig io.Closer
