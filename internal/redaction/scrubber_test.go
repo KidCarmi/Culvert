@@ -37,6 +37,16 @@ func liveSecretFixtures() []struct{ name, in, secret string } {
 		{"credential_assignment_env_quoted", `PASSWORD="hunter2secretval"`, "hunter2secretval"},
 		{"bearer_token", "authorization: bearer abc123def456ghi789", "abc123def456ghi789"},
 		{"basic_auth_slash_pw", "dial https://admin:s3cr/3tPWvalue@host", "s3cr/3tPWvalue"},
+		// ADR-0066 RC7 (ii): the key-wrapping and HA-join secrets in their env,
+		// compose, YAML and JSON forms. Before the fix none of these matched.
+		{"credential_assignment_env_kek", "CULVERT_KEK=" + rep("a1b2c3d4", 8), rep("a1b2c3d4", 8)},
+		{"credential_assignment_env_mcp_kek", "CULVERT_MCP_LIVE_CREDENTIAL_KEK=" + rep("e5", 32), rep("e5", 32)},
+		{"credential_assignment_json_kek", `{"kek":"` + rep("f6", 32) + `"}`, rep("f6", 32)},
+		{"credential_assignment_env_passphrase", "CULVERT_CA_PASSPHRASE=correct-horse-battery", "correct-horse-battery"},
+		{"credential_assignment_env_passphrase_quoted", `CULVERT_BACKUP_PASSPHRASE="staple-42"`, "staple-42"},
+		{"credential_assignment_yaml_passphrase", "backup:\n  passphrase: tr0ub4dor&3\n", "tr0ub4dor&3"},
+		{"credential_assignment_env_ha_token", "CULVERT_HA_TOKEN=" + rep("9f", 16) + " ./culvert", rep("9f", 16)},
+		{"credential_assignment_compose_ha_token", "  - HA_TOKEN=" + rep("7c", 16), rep("7c", 16)},
 	}
 }
 
@@ -84,6 +94,23 @@ func TestScrub_FalsePositivesPassThrough(t *testing.T) {
 		"PWD=/home/user/culvert",                   // working-dir env var (bare pwd dropped)
 		"OLDPWD=/srv/culvert",                      // ditto
 		"rejected: bearer authentication required", // 'bearer' followed by a prose word
+		// RC7 negative controls: names that mention a secret without carrying
+		// one, the diagnostics wording, and lowercase/camelCase token words.
+		"CULVERT_LOG_LEVEL=debug",
+		"passphrase_required: false",
+		"passphrase_ref: backup-passphrase",
+		"CULVERT_CA_PASSPHRASE_FILE=/run/secrets/ca",
+		"CULVERT_MAINT_PASSPHRASE_CMNDS=/usr/bin/age",
+		"CULVERT_TAC_TRUST_KEYS=/etc/culvert/tac.pub",
+		"key-at-rest encryption enabled for: cluster-ca; KEK source: env",
+		"CULVERT_KEK is set to an invalid value",
+		`{"nextPageToken":"CAESBggDEAEYAQ"}`,
+		`{"next_page_token":"CAESBggDEAEYAQ"}`, // lower-case _token is not the env shape
+		"max_tokens=4096",
+		"tokens: 512",
+		"token=abc123", // bare lowercase token stays out of scope (precision)
+		"use_passphrase=true",
+		"HA_TOKEN_FILE=/run/secrets/ha",
 	}
 	for _, s := range clean {
 		out, n := sc.Scrub(s)

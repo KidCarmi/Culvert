@@ -9,6 +9,18 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Diagnostics warns when the inspection CA's private key is stored
+  unencrypted.** The `root_ca` row was `ok` for a CA bundle written without
+  `CULVERT_CA_PASSPHRASE`; only a startup log line said so. It is now `warn`
+  until the bundle is rewritten encrypted. Setting the passphrase alone does
+  not rewrite it: upload the same certificate and key again if your own PKI
+  issued the CA, otherwise force a Root CA rotation and redistribute the new
+  certificate.
+- **The MCP Gateway's credential check recognises more secrets.** Tool calls
+  and results that carry `CULVERT_KEK=`, a `*_PASSPHRASE=` or `*_TOKEN=`
+  assignment, or a `passphrase` or `kek` field are now blocked by the default
+  profile, as `PASSWORD=` already was. Names such as `..._PASSPHRASE_FILE=`,
+  `next_page_token` and `max_tokens` still pass.
 - **Diagnostics names saved policy rules whose destination can never match.** A
   `policy_inert_destination` row warns while an active rule's destination is not
   a host pattern (for example `https://example.com` or `example.com:443`): such a
