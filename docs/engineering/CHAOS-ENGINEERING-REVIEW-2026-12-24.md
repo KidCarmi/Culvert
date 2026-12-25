@@ -1,5 +1,11 @@
 # Chaos engineering review — 2026-12-24
 
+> **Landed 2026-12-25 with these additions to the text below.** The refusal
+> lasted one boot: the corrupt file is moved aside, so the next start found no
+> file, or one written from defaults. The lost choice is now saved
+> (`threat_feed_choice_unknown`) until an admin chooses again. Manual sync
+> answers `409` meanwhile, and choosing again must name both lists.
+
 Reviewer: Culvert Chaos Engineer (automated round). Base revision `2697db1`
 (`origin/main`), clean worktree at branch point.
 [CHAOS-ENGINEERING-REVIEW.md](../../roadmap/CHAOS-ENGINEERING-REVIEW.md) stays

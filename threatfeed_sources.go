@@ -56,10 +56,7 @@ func apiSecFeedSources(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
-		// Absent fields keep their value, and while the saved choice is lost
-		// that value is a default nobody chose. Naming one list, or only the
-		// key, must not confirm the other (CHAOS-152).
-		if adminSettingsChoiceUnavailable.Load() && (body.URLhaus == nil || body.OpenPhish == nil) {
+		if feedChoiceIncomplete(body.URLhaus, body.OpenPhish) {
 			http.Error(w, "the saved choice of threat lists was lost; send both urlhaus and openphish to choose again", http.StatusConflict)
 			return
 		}
@@ -99,6 +96,14 @@ func apiSecFeedSources(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// feedChoiceIncomplete reports whether a request leaves a list unnamed on a
+// node whose saved choice was lost. Absent fields keep their value, and there
+// that value is a default nobody chose: naming one list, or only the key, must
+// not confirm the other (CHAOS-152).
+func feedChoiceIncomplete(urlhaus, openphish *bool) bool {
+	return adminSettingsChoiceUnavailable.Load() && (urlhaus == nil || openphish == nil)
 }
 
 // releaseThreatFeedSourceGate ends the startup hold on scheduled threat-list

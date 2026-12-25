@@ -209,9 +209,9 @@ func TestSourceGate_RefusedChoiceIsVisibleOnTheAdminSurface(t *testing.T) {
 
 // bootSourceGate replays one process start against settingsPath with a new
 // feed, up to the point where scheduled rounds may or may not run.
-func bootSourceGate(t *testing.T, settingsPath string) (*threatfeed.Feed, <-chan string) {
+func bootSourceGate(t *testing.T, settingsPath string) (tf *threatfeed.Feed, hits <-chan string) {
 	t.Helper()
-	tf, hits := feedGateProbe(t)
+	tf, hits = feedGateProbe(t)
 	tf.HoldSources()
 	LoadAdminSettings(settingsPath)
 	releaseThreatFeedSourceGate()
