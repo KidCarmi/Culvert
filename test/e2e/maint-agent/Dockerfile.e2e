@@ -59,7 +59,7 @@ RUN : "${BUILD_VARIANT}" \
 RUN want="$(sed -n 's/^toolchain //p' go.mod)" && go version culvert && \
     [ -n "${want}" ] && [ "$(go version culvert | cut -d' ' -f2)" = "${want}" ]
 
-FROM alpine:3.25
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 ARG BUILD_VARIANT=v1
 # The label + file make the two image variants differ in content, so their
 # registry digests differ. The label is applied LAST so the layer it adds is
