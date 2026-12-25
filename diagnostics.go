@@ -403,6 +403,9 @@ func buildOperatorContract() OperatorContract {
 	// OIDC counterpart of ldap_tls_unverified; nothing when every enabled OIDC
 	// profile verifies its IdP's certificate.
 	checks = append(checks, authOIDCProfileDiagnostics()...)
+	// A live SAML provider whose IdP signing certificate has expired or is about
+	// to; nothing while every provider has a certificate valid beyond the window.
+	checks = append(checks, checkSAMLIdPSigningCert()...)
 	// SSORequired risk diagnostics + auth-rule shadow/overlap diagnostics (Phase 3
 	// Slice 5). Report-only; contribute nothing when no SSO/auth rules apply.
 	checks = append(checks, authSSORequiredDiagnostics(policyStore.List())...)

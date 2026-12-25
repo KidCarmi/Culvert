@@ -9,6 +9,16 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Diagnostics warns before a SAML identity provider's signing certificate
+  expires.** An assertion signed by a certificate past its expiry is rejected,
+  so on that date every browser SSO sign-in through the provider, admin-console
+  SSO included, starts failing. The date is in the IdP metadata from the day the
+  provider is configured, but nothing reported it. Diagnostics now adds a
+  `saml_idp_signing_cert` row per affected live provider: `warn` when its
+  latest-expiring signing certificate is within 30 days, `fail` once all have
+  expired, with the provider's name, the date and what to do. An older
+  certificate published beside a newer one (an IdP mid-rotation) is not
+  reported. Assertion validation is unchanged.
 - **Diagnostics and the dashboard say when nothing is scanning.** Three
   additions, none of which changes scanning, blocking, failure behaviour or
   `/health` and `/ready`. A node that sends content to a remote scan service
