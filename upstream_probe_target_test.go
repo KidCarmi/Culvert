@@ -72,7 +72,7 @@ func TestUpstreamProbeTarget_RefusedValueIsReportedAndProbingStaysOnTheDefault(t
 	out := captureLogger(t, func() {
 		loadUpstreamPool(upstreamPoolStartupConfig{
 			CBThreshold: 5, CBTimeout: 60 * time.Second,
-			HealthProbeURL: "https://user:hunter2@health.corp.example/ok\nforged line",
+			HealthProbeURL: "https://health.corp.example/ok\nforged line",
 		}, ctx)
 	})
 	if !strings.Contains(out, "ERROR: upstream: health_probe_url") || !strings.Contains(out, "rejected") {
