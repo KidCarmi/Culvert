@@ -315,6 +315,23 @@ capabilities:
       persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
       invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
     rationale: "Cluster-synced per-IP requests-per-minute limit (0 = off). Classified advanced_admin while its legacy GUI control carries no data-capability binding; binding it moves it to customer_managed. The config.yaml seeds (security.rate_limit, security.rate_limit_rpm) stay in baseline.proxy.file.security."
+  - id: proxy.policy.default_action
+    class: advanced_admin
+    owner: security
+    owner_accessor: [defaultPolicyActionState]
+    claims:
+      - "surface:proxy:default_action"
+    surfaces:
+      api_read: "proxy:GET /api/default-action"
+      api_write: "proxy:POST /api/default-action"
+      effective_state: "proxy:GET /api/default-action"
+    tests:
+      applies: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      rbac: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      audit: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      persists: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+      invalid: {file: "mgmt_surface_bindings_test.go", name: "TestManagementSurfaceConformance"}
+    rationale: "What happens to a request no policy rule matches (allow or deny), cluster-synced and persisted in admin_settings.json. An empty configured value derives allow with no rule and deny with rules at start; an explicit value wins. Classified advanced_admin while its React control (DefaultActionControl) carries no data-capability binding and no registered GUI test; adding both moves it to customer_managed. The config.yaml seed (file:proxy:yaml:default_action) stays in the baseline: claiming it is a direct path the harness does not prove yet (Direct)."
   - id: baseline.maint.env
     class: unclassified
     owner: platform
@@ -893,7 +910,6 @@ capabilities:
     class: unclassified
     owner: platform
     claims:
-      - "surface:proxy:default_action"
       - "surface:proxy:default_auth_outcome"
   - id: baseline.proxy.persisted.exported
     class: unclassified

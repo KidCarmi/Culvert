@@ -143,6 +143,21 @@ func mgmtBindings() []binding {
 			Engine:     mgmtRateLimitRPMEngine(),
 		},
 		{
+			// advanced_admin, cluster-synced: allow or deny for a request no
+			// policy rule matches. Only the two canonical words are accepted;
+			// the legacy "block", a case variant and surrounding whitespace
+			// are refused.
+			Capability: "proxy.policy.default_action",
+			Method:     http.MethodPost,
+			Path:       "/api/default-action",
+			Valid:      []string{"allow", "deny"},
+			Invalid:    []string{"block", "Allow", " deny"},
+			Traffic:    true, // decides every request no rule matches
+			Writer:     RoleOperator,
+			Write:      mgmtWriteReplaces,
+			Engine:     mgmtDefaultActionEngine(),
+		},
+		{
 			// secret: the session HMAC key (env, live signing key, persisted
 			// GUI rotation). The GET /api/session-secret status route is the
 			// one most likely to be changed to echo it.
