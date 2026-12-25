@@ -152,16 +152,19 @@ RUN mkdir /licenses && \
 # time so no runtime network access or manual download is required.
 # Attribution: https://db-ip.com
 #
-# If the download fails (db-ip.com blocks some cloud/CI IPs), the build
-# continues without GeoIP — country-based policy rules will be silently
-# skipped until a valid .mmdb is mounted at runtime.
+# If the download fails (db-ip.com blocks some cloud/CI IPs):
+#   GEOIP_REQUIRED=1  the build fails. The release workflow sets this, so a
+#                     published image never carries an empty database.
+#   otherwise         the build continues with an empty file, the image's
+#                     /app/licenses/GEOIP-DATABASE.txt says no database is
+#                     bundled, and at runtime Diagnostics names the country
+#                     rules that cannot match.
+# The logic lives in scripts/fetch-geoip.sh so it can be tested without Docker.
 FROM alpine:3.25 AS geoip
+ARG GEOIP_REQUIRED=0
+COPY scripts/fetch-geoip.sh /fetch-geoip.sh
 RUN apk add --no-cache wget && \
-    (wget -qO- "https://download.db-ip.com/free/dbip-country-lite-$(date +%Y-%m).mmdb.gz" \
-      | gzip -d > /GeoLite2-Country.mmdb 2>/dev/null && \
-      test -s /GeoLite2-Country.mmdb) || \
-    (echo "WARN: GeoIP download failed — building without GeoIP database" >&2 && \
-     rm -f /GeoLite2-Country.mmdb && touch /GeoLite2-Country.mmdb)
+    GEOIP_REQUIRED="${GEOIP_REQUIRED}" sh /fetch-geoip.sh /GeoLite2-Country.mmdb /GEOIP-DATABASE.txt
 
 # ── Runtime stage ─────────────────────────────────────────────────────────────
 # Security hardening (shift-left):
@@ -197,6 +200,9 @@ COPY --from=geoip   --chown=proxy:proxy /GeoLite2-Country.mmdb ./GeoLite2-Countr
 # attribution for the bundled GeoIP data. Readable offline:
 #   docker run --rm --entrypoint cat <image> /app/licenses/THIRD_PARTY_NOTICES.culvert.txt
 COPY --from=notices --chown=proxy:proxy /licenses/ ./licenses/
+# Which monthly edition of the country database this image carries, or that it
+# carries none (see the geoip stage).
+COPY --from=geoip   --chown=proxy:proxy /GEOIP-DATABASE.txt ./licenses/GEOIP-DATABASE.txt
 
 # Default config (mount your own at /app/config.yaml)
 COPY --chown=proxy:proxy config.example.yaml ./config.example.yaml
