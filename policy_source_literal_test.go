@@ -75,8 +75,10 @@ func TestPolicyEvaluate_SourceIPZonedLiteralKeepsStringCompare(t *testing.T) {
 	if got := evalSourceLiteral(t, "fe80::1%eth0", "fe80::1"); got != "allow-all" {
 		t.Errorf("zoned rule vs unzoned client: matched %q, want allow-all", got)
 	}
-	if got := evalSourceLiteral(t, "FE80::1", "fe80::1%eth0"); got != "allow-all" {
-		t.Errorf("unzoned rule vs zoned client: matched %q, want allow-all", got)
+	// The rule names the address; the link-local client's zone only says which
+	// interface it is on (admission.ParseClientAddr).
+	if got := evalSourceLiteral(t, "FE80::1", "fe80::1%eth0"); got != "drop-client" {
+		t.Errorf("unzoned rule vs zoned client: matched %q, want drop-client", got)
 	}
 }
 

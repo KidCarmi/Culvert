@@ -7,6 +7,19 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ## [Unreleased]
 
+### Security
+
+- **IP blocklists and source rules now apply to link-local IPv6 clients.** A
+  client on the same network segment can connect from its link-local address,
+  which the system reports with the interface name (`fe80::1%eth0`). That form
+  matched no entry at all, not even `::/0`, so a blocklisted client was let in
+  and a Drop, CDR or sign-in rule for its address was skipped. The interface
+  name is now ignored for `fe80::/10` addresses. **This also applies to entries
+  that allow**: an IP allowlist, an Allow rule or a sign-in exemption that
+  covers link-local addresses, `::/0` included, now admits these clients. Check
+  such entries before upgrading. A rule written with an interface name still
+  matches only that interface. Rate-limit exemptions are unchanged.
+
 ### Added
 
 - **Diagnostics warns when the inspection CA's private key is stored

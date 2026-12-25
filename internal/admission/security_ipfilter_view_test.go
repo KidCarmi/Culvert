@@ -108,8 +108,10 @@ func TestIPFilterView_DifferentialAgainstLegacy(t *testing.T) {
 		// Parser-divergence probes. netip.ParseAddr and net.ParseIP are
 		// different parsers, and the view swaps one for the other, so every
 		// shape where they might disagree has to produce the same verdict.
-		// Zones are the known divergence: netip accepts them, net rejects
-		// them, and a rejected parse means "matches nothing".
+		// Zones are the known divergence: net rejects them. The filter drops
+		// the zone of a link-local peer on purpose (ParseClientAddr), so the
+		// oracle is asked about "fe80::1" there; every other zone matches
+		// nothing on both sides.
 		"fe80::1%eth0", "::ffff:10.0.0.1%eth0", "fe80::1%", "%eth0",
 		"0:0:0:0:0:ffff:10.0.0.1", // long-form IPv4-mapped
 		"::ffff:0:10.0.0.1",       // IPv4-compatible-ish, not 4-in-6
@@ -123,7 +125,11 @@ func TestIPFilterView_DifferentialAgainstLegacy(t *testing.T) {
 		for _, mode := range modes {
 			f, single, nets := buildFilter(t, mode, entries)
 			for _, probe := range probes {
-				want := legacyAllowed(mode, single, nets, probe)
+				oracleProbe := probe
+				if probe == "fe80::1%eth0" {
+					oracleProbe = "fe80::1"
+				}
+				want := legacyAllowed(mode, single, nets, oracleProbe)
 				got := f.Allowed(probe)
 				if got != want {
 					t.Errorf("Allowed(%q) = %v, legacy = %v (mode=%q entries=%v)",

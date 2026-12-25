@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/admission"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/hostutil"
 	"github.com/KidCarmi/Culvert/internal/sslbypass"
@@ -2528,9 +2529,8 @@ type clientSource struct {
 	// raw is the address verbatim, for a rule whose SourceIP is a literal
 	// rather than a CIDR (a plain string compare).
 	raw string
-	// addr is raw parsed and Unmapped; invalid exactly when raw is not a valid
-	// IP address — the condition the pre-change code spelled as
-	// net.ParseIP(clientIP) != nil. Valid only once parsed is true.
+	// addr is raw parsed by admission.ParseClientAddr; invalid when raw is not
+	// a client address that can match. Valid only once parsed is true.
 	//
 	// The Unmap mirrors net.IPNet.Contains, which folds a 4-in-6 address to
 	// IPv4 via To4 before comparing — the same pairing prefixFromIPNet applies
@@ -2551,14 +2551,11 @@ func newClientSource(clientIP string) clientSource {
 // netip.ParseAddr fills a value (26 ns, 0 allocs), and a slice field would
 // also make the struct's contents escape.
 //
-// The one place the two parsers disagree is a ZONED address: net.ParseIP
-// rejects "fe80::1%eth0" outright, netip.ParseAddr accepts it. Rejecting the
-// zone here restores net.ParseIP's verdict exactly, so a zoned address still
-// matches no source-scoped rule rather than newly matching one. This is the
-// same parser swap, with the same explicit zone rejection, that the IP filter
-// already makes (ipFilterView.contains, internal/admission); the equivalence is
-// pinned here by TestSrcPrefix_DifferentialAgainstLegacyMatcher, whose oracle
-// is still net.ParseIP.
+// The one place the two parsers disagree is a ZONED address, which net.ParseIP
+// rejects. admission.ParseClientAddr, shared with the IP filter, drops the zone
+// of a link-local peer ("fe80::1%eth0") so a source rule matches it, and refuses
+// any other zoned address. Every other verdict equals net.ParseIP's, pinned by
+// TestSrcPrefix_DifferentialAgainstLegacyMatcher.
 //
 // The parse itself is OUTLINED into parseAddr so that address() — which runs
 // once per source-scoped rule — stays inside the inliner's budget. Inlined,
@@ -2573,9 +2570,7 @@ func (s *clientSource) address() netip.Addr {
 
 func (s *clientSource) parseAddr() {
 	s.parsed = true
-	if addr, err := netip.ParseAddr(s.raw); err == nil && addr.Zone() == "" {
-		s.addr = addr.Unmap()
-	}
+	s.addr, _ = admission.ParseClientAddr(s.raw)
 }
 
 // matchSourceAddr is matchSource's core, taking the client address pre-parsed:
@@ -2669,7 +2664,7 @@ func matchIPOrCIDR(cidrOrIP, clientIP string) bool {
 		if err != nil {
 			return false
 		}
-		ip := net.ParseIP(clientIP)
+		ip := parseClientNetIP(clientIP)
 		return ip != nil && ipNet.Contains(ip)
 	}
 	if cidrOrIP == clientIP {
@@ -2682,8 +2677,20 @@ func matchIPOrCIDR(cidrOrIP, clientIP string) bool {
 	if !ok {
 		return false
 	}
-	addr, err := netip.ParseAddr(clientIP)
-	return err == nil && addr.Zone() == "" && p.Contains(addr.Unmap())
+	addr, ok := admission.ParseClientAddr(clientIP)
+	return ok && p.Contains(addr)
+}
+
+// parseClientNetIP is admission.ParseClientAddr for the callers that hold the
+// client address as a net.IP: nil when it can match nothing.
+func parseClientNetIP(clientIP string) net.IP {
+	if ip := net.ParseIP(clientIP); ip != nil {
+		return ip
+	}
+	if addr, ok := admission.ParseClientAddr(clientIP); ok {
+		return net.IP(addr.AsSlice())
+	}
+	return nil
 }
 
 // sourceLiteralPrefix returns the single-address prefix for a bare-IP SourceIP
@@ -2710,7 +2717,7 @@ func sourceLiteralPrefix(sourceIP string) (netip.Prefix, bool) {
 }
 
 // matchIPOrCIDRAddr is matchIPOrCIDR with the client IP pre-parsed. clientAddr
-// MUST be net.ParseIP(clientIP) (nil = unparseable, fails closed on the CIDR
+// MUST be parseClientNetIP(clientIP) (nil = unparseable, fails closed on the CIDR
 // branch); the Stage-1 auth resolver parses once per request instead of per
 // predicate value.
 func matchIPOrCIDRAddr(cidrOrIP, clientIP string, clientAddr net.IP) bool {
@@ -2731,14 +2738,14 @@ func matchIPOrCIDRAddr(cidrOrIP, clientIP string, clientAddr net.IP) bool {
 	// "2001:DB8::10" or "::ffff:10.0.0.5" was accepted on write and then never
 	// matched the client it names: resolveAuthOutcomeFrom fell through to the
 	// global default and the client was never challenged. A zoned literal keeps
-	// the exact-string comparison (see sourceLiteralPrefix) because a link-local
-	// peer address carries its zone in clientIP too.
+	// the exact-string comparison (see sourceLiteralPrefix): it names one
+	// interface, where an unzoned one matches the peer on any of them.
 	p, ok := sourceLiteralPrefix(cidrOrIP)
 	if !ok {
 		return false
 	}
-	addr, err := netip.ParseAddr(clientIP)
-	return err == nil && addr.Zone() == "" && p.Contains(addr.Unmap())
+	addr, ok := admission.ParseClientAddr(clientIP)
+	return ok && p.Contains(addr)
 }
 
 // ─── Destination matching ─────────────────────────────────────────────────────
