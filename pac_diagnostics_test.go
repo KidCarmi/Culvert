@@ -129,3 +129,50 @@ func TestLoadPAC_StaleLegacyRaisesDiagnosticsRow(t *testing.T) {
 		t.Fatalf("finding must clear when legacy is not newer, got %+v", got)
 	}
 }
+
+func TestLoadPAC_CorruptExceptionsStoreRaisesDiagnosticsRow(t *testing.T) {
+	resetPACStartupGlobals(t)
+	ensurePACStartupTestLogger(t)
+	origFlag := pacExceptionsLoadFailedAtBoot.Load()
+	origStore := pacExceptions.Snapshot()
+	t.Cleanup(func() {
+		pacExceptionsLoadFailedAtBoot.Store(origFlag)
+		pacExceptions.Restore(origStore)
+	})
+	pacExceptionsLoadFailedAtBoot.Store(false)
+	if got := checkPACExceptionsLoadFailed(); len(got) != 0 {
+		t.Fatalf("no boot finding must add no row, got %+v", got)
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "pac_config.json")
+	excPath := filepath.Join(dir, "pac_exceptions.json")
+	if err := os.WriteFile(excPath, []byte(`{not json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := loadPAC(pacStartupConfig{ConfigPath: cfgPath, ExceptionsPath: excPath, DefaultProxyPort: 8080}); err != nil {
+		t.Fatalf("a corrupt governance store must not fail startup: %v", err)
+	}
+	got := checkPACExceptionsLoadFailed()
+	if len(got) != 1 || got[0].Code != "pac_exceptions_load_failed" || got[0].Status != diagWarn || got[0].OperatorAction == "" {
+		t.Fatalf("want one warn row with an action, got %+v", got)
+	}
+	if strings.Contains(got[0].Message, dir) || strings.Contains(got[0].OperatorAction, dir) {
+		t.Errorf("row must not name file paths: %+v", got[0])
+	}
+	found := false
+	for _, c := range buildOperatorContract().Checks {
+		found = found || c.Code == "pac_exceptions_load_failed"
+	}
+	if !found {
+		t.Error("row missing from the aggregated operator contract")
+	}
+
+	// The corrupt file was quarantined; the next start loads cleanly and clears it.
+	if err := loadPAC(pacStartupConfig{ConfigPath: cfgPath, ExceptionsPath: excPath, DefaultProxyPort: 8080}); err != nil {
+		t.Fatal(err)
+	}
+	if got := checkPACExceptionsLoadFailed(); len(got) != 0 {
+		t.Fatalf("finding must clear after a clean load, got %+v", got)
+	}
+}

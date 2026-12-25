@@ -780,6 +780,51 @@ func shortFingerprint(fp string) string {
 
 // ─── /api/cdr/policies ──────────────────────────────────────────────────────
 
+// checkCDRRuleIngress is the state-independent validation of a CDR rule an
+// admin SUBMITS. Besides the name, it refuses a schedule the matcher would read
+// as something other than what is written. CDRPolicyStore.Evaluate calls the
+// same matchSchedule as access and auth rules, and nothing there is fail-closed
+// either: an unloadable timezone is evaluated in UTC, an unknown day name
+// matches no weekday (an ENFORCE rule never fires and the default mode
+// applies), and an unpadded bound is compared as text (a BYPASS_WITH_REPORT
+// window is open at the wrong hours). It also refuses a source, destination,
+// category or country the shared matchers can never match: an ENFORCE rule
+// holding one never fires. The checks are the ones validateRuleIngress runs for
+// the other two rule types.
+//
+// It is an ingress check only. CDRPolicyStore.Load and Replace keep accepting
+// stored rules as they are.
+func checkCDRRuleIngress(rule *CDRPolicyRule) error {
+	if strings.TrimSpace(rule.Name) == "" {
+		return errors.New("name is required")
+	}
+	if err := checkCDRRuleMatchable(rule); err != nil {
+		return err
+	}
+	if rule.Schedule == nil {
+		return nil
+	}
+	if tz := rule.Schedule.Timezone; tz != "" {
+		if err := checkScheduleTimezone(tz); err != nil {
+			return err
+		}
+	}
+	return checkScheduleWindow(rule.Schedule)
+}
+
+func checkCDRRuleMatchable(rule *CDRPolicyRule) error {
+	if err := validateRuleSourceIP(rule.SourceIP); err != nil {
+		return err
+	}
+	if err := validateRuleDestFQDN(rule.DestFQDN); err != nil {
+		return err
+	}
+	if err := validateDestCategoryNotReservedVariant(rule.DestCategory); err != nil {
+		return err
+	}
+	return validateRuleDestCountry(rule.DestCountry)
+}
+
 // apiCDRPolicies handles GET (list), POST (add), and DELETE (remove).
 func apiCDRPolicies(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -809,8 +854,8 @@ func apiCDRPolicies(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
-		if strings.TrimSpace(rule.Name) == "" {
-			http.Error(w, "name is required", http.StatusBadRequest)
+		if err := checkCDRRuleIngress(&rule); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		added, err := cdrPolicyStore.Add(rule)

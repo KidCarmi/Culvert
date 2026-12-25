@@ -159,7 +159,7 @@ proxy_repo = "ghcr.io/kidcarmi/culvert"
 # slice 7). Startup-only; see "Remote recovery policy" below. Accepted only with
 # reconcile_on_startup = "converge" (set or by default); true with "off" makes
 # the agent refuse to start.
-#   true  (default with converge) the next start runs that health check
+#   true  (default with converge) the next start runs that health gate
 #         itself, once: only when
 #         container, tag and the pinned upgrade reference are on one image
 #         that carries the pinned digest (and, if the restart recorded the

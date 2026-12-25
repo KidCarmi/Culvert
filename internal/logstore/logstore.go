@@ -77,6 +77,16 @@ type Entry struct {
 	BytesRecv   int64  `json:"bytesRecv,omitempty"`  // bytes received from upstream (response body / tunnel dest→client)
 	SSLAction   string `json:"sslAction,omitempty"`  // "inspect", "bypass", or empty (non-CONNECT)
 	DurationMs  int64  `json:"durationMs,omitempty"` // connection lifetime; set on TUNNEL_CLOSED accounting entries
+	// Inspection is what content inspection did with THIS row's response body:
+	// one value of the closed secscan.Outcome vocabulary (scanned_clean,
+	// scanned_partial, blocked, failed_closed, failed_open, skipped_size,
+	// skipped_type, skipped_disabled, skipped_excluded, not_applicable). It is a
+	// plain string so logstore stays dependency-free, and omitempty: a row
+	// written before the body was fetched (the allow decision), a row with no
+	// body stage at all, and every record older than the field carry no key, so
+	// absent means "not recorded on this row" — never "clean". It carries no
+	// destination, client or identity data.
+	Inspection string `json:"inspection,omitempty"`
 
 	// Normalized authentication-policy SIEM fields (Phase 0 seam, §1.8; the
 	// auth_* observability block is finalized in Phase 1 Slice 5). Declared as the
@@ -279,6 +289,20 @@ func Pruned() int64 { return atomic.LoadInt64(&statPruned) }
 type Store struct {
 	db *badger.DB
 
+	// dir is the store directory AS OPENED and mapDir is the same directory with
+	// symlinks resolved. Both are immutable after open and are the two halves of
+	// CHAOS-149's containment: mapDir is what ContainFault matches a faulting
+	// address against (the kernel reports resolved paths), and dir is where
+	// RecordFault leaves the marker, because that is the path the next start
+	// hands storeguard.Open. See faultguard.go.
+	dir    string
+	mapDir string
+
+	// fault is the runtime memory-fault accounting and the degraded latch
+	// (CHAOS-149). Every access to db goes through access/contain in
+	// faultguard.go, which maintains it.
+	fault storeFaultState
+
 	// ttlNanos (age limit) and maxBytes (size cap) are runtime-adjustable from
 	// the admin UI, so they are accessed atomically. 0 disables that dimension.
 	ttlNanos int64 // atomic
@@ -375,6 +399,8 @@ func OpenTTL(dir string, ttl time.Duration, maxBytes int64, encKey []byte, minim
 	}
 	s := &Store{
 		db:        db,
+		dir:       dir,
+		mapDir:    resolveStoreDir(dir),
 		ch:        make(chan Entry, 4096),
 		encrypted: len(encKey) > 0,
 		minimal:   minimal,
@@ -385,7 +411,27 @@ func OpenTTL(dir string, ttl time.Duration, maxBytes int64, encKey []byte, minim
 	s.maxBytes = maxBytes
 	// Reconcile the logical byte counter from any data already on disk so the
 	// size cap is correct immediately after a restart (bounded by the scan cap).
-	s.bytesUsed = s.scanLogicalBytes()
+	//
+	// This is the first read of the mapped tables, and it is contained
+	// (CHAOS-149). A memory FAULT here means the volume damaged a store badger
+	// was nonetheless willing to open, so the open FAILS rather than publishing
+	// a store that is already degraded: the caller's contract for this store is
+	// to degrade — run with history off — and latchFault has already left the
+	// marker that makes the next start quarantine the directory. The database
+	// handle is released on the way out, contained, so a fault while closing a
+	// damaged store does not kill the process either.
+	//
+	// Any OTHER error keeps the pre-CHAOS-149 behaviour and is swallowed: this
+	// scan is a best-effort reconciliation of a counter that the first flush
+	// and the first prune both correct, and failing an open over it would widen
+	// this change's blast radius past the failure mode it is about. Only the
+	// uncontainable one changes outcome.
+	used, err := s.scanLogicalBytes()
+	if storeguard.IsStoreFault(err) {
+		_ = s.contain(func() error { return db.Close() })
+		return nil, err
+	}
+	s.bytesUsed = used
 	s.wg.Add(1)
 	go s.writeLoop()
 	return s, nil
@@ -403,9 +449,9 @@ func itemLogicalSize(item *badger.Item) int64 {
 // scanLogicalBytes sums the key+value bytes of stored entries (bounded by the
 // scan cap) — no value fetch required. Called once at open before the store is
 // published, so it needs no close guard.
-func (s *Store) scanLogicalBytes() int64 {
+func (s *Store) scanLogicalBytes() (int64, error) {
 	var total int64
-	_ = s.db.View(func(txn *badger.Txn) error {
+	err := s.view(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
 		opts.PrefetchValues = false
 		it := txn.NewIterator(opts)
@@ -420,7 +466,7 @@ func (s *Store) scanLogicalBytes() int64 {
 		}
 		return nil
 	})
-	return total
+	return total, err
 }
 
 func storeKey(tsMs int64, seq uint32) []byte {
@@ -448,6 +494,14 @@ func (s *Store) Add(e Entry) {
 	// entries so the store stops growing under disk pressure; keep security
 	// (WARN/ERROR) events. The in-memory live feed still receives everything.
 	if s.minimal != nil && s.minimal() && LowPriority(e.Level) {
+		return
+	}
+	// A degraded store (CHAOS-149) persists nothing: the mappings are damaged
+	// and the write path would only re-enter badger. The entry is accounted as
+	// dropped, which is the counter the "dropped" health field already reports,
+	// so the loss is visible on a surface that exists rather than silent.
+	if s.fault.degraded.Load() {
+		atomic.AddInt64(&statDropped, 1)
 		return
 	}
 	s.closeMu.RLock()
@@ -520,28 +574,40 @@ func (s *Store) flushBatch(enc *batchEncoder, batch []Entry) []Entry {
 	}
 
 	// Pass 2: the buffer is final, so subslices are now stable.
-	wb := s.db.NewWriteBatch()
+	//
+	// The write goes through the containment choke point (CHAOS-149): badger's
+	// write batch reads the LSM tree, so it touches the same mappings a query
+	// does. A degraded store is refused here without touching badger, and the
+	// batch is dropped exactly as a failed Flush drops it.
 	var added int64
-	for i := range enc.recs {
-		val := enc.at(i)
-		key := storeKey(batch[enc.recs[i].entry].TS, atomic.AddUint32(&s.seq, 1))
-		ent := badger.NewEntry(key, val)
-		// Read per entry, exactly as the replaced loop did. Hoisting this out
-		// of the loop would make a runtime retention change apply to the whole
-		// in-flight batch instead of the entries after it — a different (if
-		// minor) semantic, and this change is only about the allocation.
-		if ttl := time.Duration(atomic.LoadInt64(&s.ttlNanos)); ttl > 0 {
-			ent = ent.WithTTL(ttl)
+	err := s.access(func() error {
+		wb := s.db.NewWriteBatch()
+		added = 0
+		for i := range enc.recs {
+			val := enc.at(i)
+			key := storeKey(batch[enc.recs[i].entry].TS, atomic.AddUint32(&s.seq, 1))
+			ent := badger.NewEntry(key, val)
+			// Read per entry, exactly as the replaced loop did. Hoisting this out
+			// of the loop would make a runtime retention change apply to the whole
+			// in-flight batch instead of the entries after it — a different (if
+			// minor) semantic, and this change is only about the allocation.
+			if ttl := time.Duration(atomic.LoadInt64(&s.ttlNanos)); ttl > 0 {
+				ent = ent.WithTTL(ttl)
+			}
+			_ = wb.SetEntry(ent)
+			added += int64(len(key) + len(val))
 		}
-		_ = wb.SetEntry(ent)
-		added += int64(len(key) + len(val))
-	}
 
-	// Flush waits for every pending write, and Badger copies values into the
-	// memtable arena, so no reference to enc.buf outlives this call — which is
-	// what makes the next reset() safe (invariant 2).
-	if err := wb.Flush(); err != nil {
-		obs.Printf("WARN logstore: batch flush: %v", err)
+		// Flush waits for every pending write, and Badger copies values into the
+		// memtable arena, so no reference to enc.buf outlives this call — which is
+		// what makes the next reset() safe (invariant 2).
+		return wb.Flush()
+	})
+	if err != nil {
+		if !errors.Is(err, ErrDegraded) {
+			obs.Printf("WARN logstore: batch flush: %v", err)
+		}
+		atomic.AddInt64(&statDropped, int64(len(enc.recs)))
 		return batch[:0]
 	}
 	atomic.AddInt64(&s.bytesUsed, added)
@@ -568,7 +634,11 @@ func (s *Store) Close() error {
 	// (it never takes closeMu), and any in-flight Add/retention pass released
 	// their read lock before Close acquired the write lock.
 	s.wg.Wait()
-	return s.db.Close()
+	// Contained but NOT refused on a degraded store: Close still has to release
+	// badger's resources and its directory lock, and a fault while flushing a
+	// damaged store is returned as an error instead of killing a process that is
+	// shutting down (CHAOS-149).
+	return s.contain(func() error { return s.db.Close() })
 }
 
 // PurgeAll deletes all stored history (Badger DropAll) and resets the byte
@@ -583,7 +653,7 @@ func (s *Store) PurgeAll() error {
 	if s.closed {
 		return nil
 	}
-	if err := s.db.DropAll(); err != nil {
+	if err := s.access(func() error { return s.db.DropAll() }); err != nil {
 		return err
 	}
 	atomic.StoreInt64(&s.bytesUsed, 0)
@@ -622,7 +692,7 @@ func (s *Store) Query(fromMs, toMs int64, offset, limit int, filter func(*Entry)
 	// by limit in the loop (CWE-770/789).
 	out := make([]Entry, 0, queryAllocHint)
 	total := 0
-	err := s.db.View(func(txn *badger.Txn) error {
+	err := s.view(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
 		opts.Reverse = true
 		it := txn.NewIterator(opts)
@@ -733,7 +803,7 @@ func (s *Store) QueryPageWithBudget(fromMs, toMs int64, afterTS int64, afterSeq 
 	}
 	toMs, limit, scanBudget = clampPageQuery(toMs, limit, scanBudget)
 	page.Entries = make([]Entry, 0, queryAllocHint)
-	err := s.db.View(func(txn *badger.Txn) error {
+	err := s.view(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
 		opts.Reverse = true
 		it := txn.NewIterator(opts)
@@ -855,7 +925,7 @@ func (s *Store) Stats() Stats {
 		return st
 	}
 	st.Bytes = atomic.LoadInt64(&s.bytesUsed)
-	_ = s.db.View(func(txn *badger.Txn) error {
+	_ = s.view(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
 		opts.PrefetchValues = false
 		it := txn.NewIterator(opts)
@@ -977,7 +1047,10 @@ func (s *Store) CleanupBytes(need int64) (freed, count int64, levels map[string]
 			}
 		}
 		atomic.AddInt64(&statPruned, count)
-		_ = s.db.RunValueLogGC(0.5) // reclaim disk; ErrNoRewrite expected/ignored
+		// Contained: value-log GC rewrites a mapped file (CHAOS-149).
+		// ErrNoRewrite is expected and ignored, as is a refusal from a store
+		// that has already latched degraded.
+		_ = s.access(func() error { return s.db.RunValueLogGC(0.5) })
 	}
 	return freed, count, levels
 }
@@ -1005,7 +1078,7 @@ func (s *Store) deletePass(need, maxKeys int64, lowOnly bool, levels map[string]
 	klevels := make([]string, 0, 1024)
 	var pending int64
 	scanned := 0
-	_ = s.db.View(func(txn *badger.Txn) error {
+	_ = s.view(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
 		opts.PrefetchValues = true // need the value to read Level
 		it := txn.NewIterator(opts)
@@ -1036,12 +1109,17 @@ func (s *Store) deletePass(need, maxKeys int64, lowOnly bool, levels map[string]
 	if len(keys) == 0 {
 		return 0, 0
 	}
-	wb := s.db.NewWriteBatch()
-	for _, k := range keys {
-		_ = wb.Delete(k)
-	}
-	if err := wb.Flush(); err != nil {
-		obs.Printf("WARN logstore: cleanup delete: %v", err)
+	err := s.access(func() error {
+		wb := s.db.NewWriteBatch()
+		for _, k := range keys {
+			_ = wb.Delete(k)
+		}
+		return wb.Flush()
+	})
+	if err != nil {
+		if !errors.Is(err, ErrDegraded) {
+			obs.Printf("WARN logstore: cleanup delete: %v", err)
+		}
 		return 0, 0
 	}
 	for _, lvl := range klevels {

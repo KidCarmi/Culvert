@@ -42,7 +42,7 @@ docker compose up -d          # a working proxy + admin UI, no config required
 | **Policy** | Priority-ordered, first-match rules across 8 condition types; default-deny (Zero Trust); Allow / Drop / Block Page / Redirect actions; per-rule TLS inspect-or-bypass |
 | **Identity** | Proxy users: OIDC (Auth-Code + PKCE, token introspection), SAML 2.0, LDAP/AD; multi-IdP with email-domain routing. Admin console: local (bcrypt) accounts, TOTP 2FA, admin RBAC (admin/operator/viewer). Admin-console accounts never authenticate proxy traffic |
 | **Content security** | ClamAV antivirus, pure-Go YARA engine, URLhaus + OpenPhish threat feeds, regex DPI on decrypted responses, file-type blocking, domain blocklists, UT1 URL categories, [CDR](docs/operator/cdr-content-disarm-reconstruction.md) (Content Disarm & Reconstruction via the Sluice sidecar) |
-| **Observability** | Prometheus metrics, live SSE dashboard, structured JSON logs, syslog forwarding (RFC 3164/5424), signed webhook alerts, tamper-evident audit trail |
+| **Observability** | Prometheus metrics, live SSE dashboard, structured JSON logs, syslog forwarding (RFC 3164/5424), signed webhook alerts, admin audit trail |
 | **Distributed** | gRPC Control Plane / Data Plane with mTLS, config-snapshot sync, node groups, per-group bandwidth/QoS, config versioning, rolling upgrades, optional etcd fencing lease for HA |
 | **Supply chain** | Signed release catalog (Ed25519 + Sigstore keyless), digest-pinned image dispatch, SLSA L3 provenance, Cosign-signed artifacts |
 
@@ -205,7 +205,7 @@ Less common flags (the full list is `culvert -h`). Unless noted, a non-empty / n
 
 | Variable | Purpose |
 |---|---|
-| `CULVERT_CA_PASSPHRASE` | CA private-key encryption passphrase (**required** for TLS inspection) |
+| `CULVERT_CA_PASSPHRASE` | Encrypts the inspection CA bundle (`-ca-path`) at rest. **Set it in production.** TLS inspection also runs without it, but the CA private key is then written to disk as plain PEM (meant for development and testing only), and `/api/diagnostics` warns on the `root_ca` row. Setting it later does not rewrite an existing plain bundle; the next write encrypts it: upload the same certificate and key again if your PKI issued the CA, otherwise force a Root CA rotation. The installer generates one for you. |
 | `CULVERT_CA_PROVENANCE` | Classifies an inspection-CA bundle that carries no provenance record (every bundle written before the record existed): `culvert-managed` (Culvert generated the root, so Culvert may renew it) or `imported` (your PKI issued it; never renewed automatically). Startup-only, and deliberately not an admin-API/UI setting: it asserts who owns a trust anchor. An unrecognised or unset value leaves the CA unclassified, which fails toward *not* renewing. See [root-ca-expiry](docs/operator/root-ca-expiry.md) §5. |
 | `CULVERT_LOG_PASSPHRASE` | Encryption-at-rest passphrase for the persistent log store. Falls back to `CULVERT_CA_PASSPHRASE` if unset; empty (both unset) = encryption off. |
 | `CULVERT_SESSION_SECRET` | Hex-encoded session-cookie HMAC key (≥ 64 hex chars). Set the same value on every node behind a load balancer so sessions are valid cluster-wide; takes priority over a key rotated from the admin GUI (persisted node-locally in `<dataDir>/.session_secret`, 0600, never exported or backed up) and over `session_secret` in the config file. The order is env > GUI rotation > `session_secret` > random. A persisted rotation file that is unreadable or corrupt never falls back to `session_secret`: the node uses a random key and reports `state_file_session_secret`, and keeps doing so on later starts until a rotation (or a key received from the leader) replaces it and deletes the `.session_secret.corrupt.*` copy. HA standbys and data planes keep the file on the leader's key; a GUI rotation there is refused (409). An invalid value here aborts startup. |
@@ -301,15 +301,15 @@ Culvert is built with the Go toolchain pinned in `go.mod` (`toolchain` line; cur
 
 ### OTLP export (metrics + traces)
 
-Optional push export to an OTLP/HTTP collector (e.g. the OpenTelemetry Collector, Grafana Alloy), independent of the pull-based `/metrics` endpoint above. Configure via `-otlp-endpoint <url>` / `otlp_endpoint` in `config.yaml`, or from the Admin UI's OpenTelemetry (OTLP) panel — cluster-synced and admin-durable, no restart required to change the endpoint. Unset by default (no export).
+Optional push export to an OTLP/HTTP collector (e.g. the OpenTelemetry Collector, Grafana Alloy), independent of the pull-based `/metrics` endpoint above. Configure via `-otlp-endpoint <url>` / `otlp_endpoint` in `config.yaml`, or from the Admin UI's OpenTelemetry (OTLP) panel — cluster-synced and admin-durable, no restart required to change the endpoint. Unset by default (no export). The collector must be reachable at a public address: a private address, including a Docker or Kubernetes service name, is refused. See the [OTLP export guide](docs/operator/otlp-export.md) for what is exported, the limits and troubleshooting.
 
 ### Logging & SIEM
 
 - **Structured logging** - text or JSON, with rotating files (configurable size thresholds).
 - **Syslog forwarding** - UDP/TCP, RFC 3164 and RFC 5424, for Splunk / Elastic / QRadar.
 - **Live SSE feed** - the Admin UI dashboard streams request activity in real time.
-- **Signed webhook alerts** - HMAC-SHA256 (`X-Culvert-Signature`) for threats, blocks, and lockouts.
-- **Tamper-evident audit trail** - JSONL of every admin action, enriched with the authenticated actor.
+- **Signed webhook alerts** - HMAC-SHA256 (`X-Culvert-Signature`) for security blocks and for node health conditions (scanning, feeds, certificates, HA, storage). The receiver must have a public address. See the [alert webhooks guide](docs/operator/alert-webhooks.md).
+- **Admin audit trail** - JSONL of every admin action, enriched with the authenticated actor. The file is append-only by convention, not cryptographically chained: forward it off-host (syslog) if you need tamper evidence.
 
 ---
 
@@ -364,7 +364,9 @@ go test -fuzz FuzzIsPrivateHost -fuzztime=30s  # fuzz the SSRF guard
 
 Pull requests are gated by two required checks - **Fast PR Gate** and **Deep PR Gate** - covering fmt/vet/build, diff-scoped `golangci-lint` (22 linters), the full `-race` suite with a 55% coverage floor, `govulncheck`, `gosec`, `gitleaks`, Trivy, and image/compose validation.
 
-The main/tag security-release gate adds **9 blocking checks** - gosec, govulncheck, Trivy (filesystem + image), gitleaks, staticcheck, hadolint, `-race` tests, the coverage floor, and license compliance (blocks GPL/AGPL/LGPL) - plus **CodeQL** SAST, an informational **CycloneDX SBOM** (Syft), **Cosign** keyless signing, and **SLSA L3** provenance on releases.
+The main/tag security-release gate adds **9 blocking checks** - gosec, govulncheck, Trivy (filesystem + image), gitleaks, staticcheck, hadolint, `-race` tests, the coverage floor, and a license denylist (`go-licenses` blocks GPL/AGPL/LGPL in the main module's Go dependencies only) - plus **CodeQL** SAST, an informational **CycloneDX SBOM** (Syft), **Cosign** keyless signing, and **SLSA L3** provenance on releases.
+
+Licensing beyond that denylist is checked by the legal compliance gate in [`compliance/`](compliance/README.md): every Go module of every shipped binary must be declared with an allowed licence, each release and the container image carry the matching third-party notices, and suppliers and outbound hosts are declared. It records open findings and does not, on its own, clear any artifact for commercial distribution - see [`compliance/DASHBOARD.md`](compliance/DASHBOARD.md).
 
 ---
 

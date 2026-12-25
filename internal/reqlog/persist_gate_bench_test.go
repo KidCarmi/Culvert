@@ -262,6 +262,66 @@ func TestGate_MirrorsPersistChAcrossLifecycle(t *testing.T) {
 	}
 }
 
+// TestGate_OpenGateOverNilChannelReturnsUncharged pins the "reverse skew" arm
+// TestGate_MirrorsPersistChAcrossLifecycle names as the safe direction: the
+// gate reads open but no drain channel is published. Production reaches it in
+// two windows — startPersist's pre-lock store, and a stopPersist landing
+// between enqueue's gate load and its lock — so before this test the arm was
+// covered only when a concurrent test happened to interleave a stop into that
+// window (once in six identical CI runs, CI-REDESIGN §28.1 / §29).
+//
+// Deterministic: the state is constructed directly rather than raced for. The
+// contract is that enqueue returns at once, registers nothing with enqueueWG
+// (stopPersist's sweep would otherwise wait on a sender that never sends), and
+// charges no counter; the entry still reaches the in-memory ring.
+func TestGate_OpenGateOverNilChannelReturnsUncharged(t *testing.T) {
+	restoreRing := SwapRingForTest()
+	defer restoreRing()
+	restoreW := SwapPersistenceForTest()
+	defer restoreW()
+	oldHistory := history
+	history = nil
+	defer func() { history = oldHistory }()
+
+	persistMu.Lock()
+	nilCh := persistCh == nil
+	persistMu.Unlock()
+	if !nilCh || persistRunning.Load() {
+		t.Fatal("precondition: SwapPersistenceForTest must leave no drain channel and a closed gate")
+	}
+	persistRunning.Store(true) // the skewed state: gate open, nothing published
+	defer persistRunning.Store(false)
+
+	bp, we := Backpressure(), WriteErrors()
+	// Add and the enqueueWG sweep run off the test goroutine so a regression is
+	// a named failure rather than a hang to the package timeout (the watchdog
+	// pattern TestGate_DisabledAddNeverTakesPersistMu uses). A correct enqueue
+	// returns at once, so the pass condition does not depend on the bound:
+	// falling through to the send would block on the nil channel, and a leaked
+	// enqueueWG registration would block the Wait (a Done without its Add panics).
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Add(benchEntry(1))
+		enqueueWG.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("REGRESSION: enqueue did not return with the gate open over a nil drain channel — " +
+			"it must take persistMu, read the nil and return, not wait on a sink that does not exist")
+	}
+	if got := Backpressure(); got != bp {
+		t.Fatalf("Backpressure moved %d -> %d: a send to no sink must not count as saturation", bp, got)
+	}
+	if got := WriteErrors(); got != we {
+		t.Fatalf("WriteErrors moved %d -> %d: the pre-change path returned uncharged on a nil channel", we, got)
+	}
+	if got := Get(); len(got) != 1 {
+		t.Fatalf("ring holds %d entries, want 1 — the skewed gate must skip only the JSONL queue", len(got))
+	}
+}
+
 // TestBenchGate_PersistGateBeatsLegacy is the timing half, expressed as a
 // RATIO measured in ONE run so it is machine-independent and needs no
 // re-baselining. The bound is deliberately loose (the measured saving is far

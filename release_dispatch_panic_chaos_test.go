@@ -34,6 +34,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -468,6 +469,9 @@ func TestCHAOS75_ResumeWorkerPanic_ContainedAndDoesNotClobber(t *testing.T) {
 	resetCrashPlaneForGate(t)
 	agent := &panicAgent{panicAt: "wait", opID: "op-live"}
 	rm := newPanicReleaseFixture(t, agent)
+	// Registered after the fixture so it runs before the fixture's cleanup
+	// (LIFO): the worker still holds rm.
+	t.Cleanup(func() { joinResumeWorkers(t) })
 	before := crashCount(crashComponentReleaseResume)
 
 	incumbent := rm.newID()
@@ -496,5 +500,46 @@ func TestCHAOS75_ResumeWorkerPanic_ContainedAndDoesNotClobber(t *testing.T) {
 	}
 	if got.DispatchID != incumbent || got.OpID != "op-incumbent" || got.Phase != phaseDispatched {
 		t.Fatalf("a panicking resume clobbered the incumbent record: %+v", got)
+	}
+}
+
+// TestCHAOS75_ResumeWorkerDoesNotOutliveItsTest pins the join above: once the
+// resume-panic gate has returned, no resume worker may still be running.
+// Without the join this fails deterministically when the worker is slowed
+// between recording the panic and logging it (checked with a 200 ms delay
+// injected there: 1, 2 and 3 workers outlived the test in three runs; 0 with
+// the join).
+func TestCHAOS75_ResumeWorkerDoesNotOutliveItsTest(t *testing.T) {
+	t.Run("resume panic gate", TestCHAOS75_ResumeWorkerPanic_ContainedAndDoesNotClobber)
+	if n := goroutinesInFrame("(*releaseManager).runResumeWorker"); n != 0 {
+		t.Fatalf("%d release resume worker goroutine(s) outlived the test that started them; "+
+			"they read the package logger a later test swaps", n)
+	}
+}
+
+// joinResumeWorkers waits until no release resume worker goroutine is alive.
+//
+// The worker is fire-and-forget, and the crash counter the test waits for is
+// bumped inside runGuarded, BEFORE the worker logs its panic line through the
+// package logger. Returning at that point left the worker reading `logger`
+// while a later test swapped it: a data race under
+// -race -shuffle=1797513759357554958, with
+// TestPolicyDecisionLine_IdentityCannotForgeJSONFields next. The stack is the
+// exact signal; the test binary has many other goroutines.
+func joinResumeWorkers(t *testing.T) {
+	t.Helper()
+	waitFor(t, func() bool { return goroutinesInFrame("(*releaseManager).runResumeWorker") == 0 },
+		"the detached release resume worker to exit")
+}
+
+// goroutinesInFrame counts live goroutines whose stack contains frame.
+func goroutinesInFrame(frame string) int {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return strings.Count(string(buf[:n]), frame)
+		}
+		buf = make([]byte, 2*len(buf))
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/KidCarmi/Culvert/internal/alerts"
 	"github.com/KidCarmi/Culvert/internal/scanexcl"
@@ -67,6 +68,12 @@ func (m yaraRuleSetMatcher) Loaded() bool               { return m.rs.Enabled() 
 func (m yaraRuleSetMatcher) Enabled() bool              { return yaraGetEnabled() && m.rs.Enabled() }
 func (m yaraRuleSetMatcher) Match(data []byte) []string { return m.rs.Match(data) }
 
+// MatchDegraded lets the scan report a rule engine that admitted the body
+// without finishing (secscan's optional degradedMatcher).
+func (m yaraRuleSetMatcher) MatchDegraded(data []byte) ([]string, bool) {
+	return m.rs.MatchDegraded(data)
+}
+
 // ── ScanExclusionStore (moved to internal/scanexcl, ADR-0002) ──────────────────
 
 // ScanExclusionStore is the package-main alias for the relocated admin-managed
@@ -93,32 +100,11 @@ var globalSecScanner = secscan.New(secscan.Deps{
 
 // safeScanBody wraps globalSecScanner.ScanBody with panic recovery.
 // When a remote scan service is configured, it delegates to the sidecar instead.
-func safeScanBody(data []byte) (result *SecurityScanResult) {
-	defer func() {
-		if r := recover(); r != nil {
-			logErrorf("SecurityScan: panic in ScanBody recovered: %v", r)
-			result = nil
-		}
-	}()
-	if globalRemoteScanner.Enabled() {
-		return globalRemoteScanner.ScanBody(data, "")
-	}
-	return globalSecScanner.ScanBody(data)
-}
-
-// safeScanBodyWithCT is like safeScanBody but passes a content type hint
-// to the remote scanner so it can also apply DPI checks.
-func safeScanBodyWithCT(data []byte, contentType string) (result *SecurityScanResult) {
-	defer func() {
-		if r := recover(); r != nil {
-			logErrorf("SecurityScan: panic in ScanBody recovered: %v", r)
-			result = nil
-		}
-	}()
-	if globalRemoteScanner.Enabled() {
-		return globalRemoteScanner.ScanBody(data, contentType)
-	}
-	return globalSecScanner.ScanBody(data)
+// The request path uses safeScanBodyOutcome, which also reports what the scan
+// did with the body and passes the content-type hint.
+func safeScanBody(data []byte) *SecurityScanResult {
+	result, _ := safeScanBodyOutcome(data, "")
+	return result
 }
 
 // safeDPIScan wraps dpiScanner.Scan with panic recovery.
@@ -138,7 +124,7 @@ func safeDPIScan(data []byte) (pattern string, matched bool) {
 
 // scanBlock sends a 403 Forbidden response to a plain http.ResponseWriter.
 func scanBlock(w http.ResponseWriter, host, reason, source string) {
-	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", sanitizeLog(host), source, reason)
+	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", logDestHost(host), source, reason)
 	body := fmt.Sprintf("Blocked by %s scan: %s", strings.ToUpper(source), reason)
 	http.Error(w, body, http.StatusForbidden)
 }
@@ -146,7 +132,7 @@ func scanBlock(w http.ResponseWriter, host, reason, source string) {
 // scanBlockConn sends a 403 Forbidden HTTP/1.1 response to a raw connection
 // (used inside SSL-inspect tunnels where http.ResponseWriter is not available).
 func scanBlockConn(br blockResponder, host, reason, source string) {
-	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", sanitizeLog(host), source, reason)
+	logger.Printf("SecurityScan: blocked host=%q source=%s reason=%q", logDestHost(host), source, reason)
 	body := fmt.Sprintf("Blocked by %s scan: %s\r\n", strings.ToUpper(source), reason)
 	br.blockBeforeResponse("text/plain; charset=utf-8", body)
 }
@@ -246,7 +232,7 @@ func (o *overflowSignalReader) Read(p []byte) (int, error) {
 func logScanLimitExceeded(host, clientIP string, maxBytes int64) {
 	secscan.AddScanSkipped()
 	if logger != nil {
-		logger.Printf("SCAN: response from %s exceeds scan limit (%d bytes), forwarded unscanned", sanitizeLog(host), maxBytes)
+		logger.Printf("SCAN: response from %s exceeds scan limit (%d bytes), forwarded unscanned", logDestHost(host), maxBytes)
 	}
 	// HasSubscriber gate: unlike scan_timeout — whose rate is bounded by
 	// construction, since every fire costs a multi-second scan budget — this
@@ -297,7 +283,13 @@ func secScanStatusMapRemote(counters secscan.CounterSnapshot) map[string]interfa
 		"scan_svc_mode": "remote",
 		"scan_svc_url":  redactURLUserinfo(globalRemoteScanner.URL()),
 	}
-	if status, err := globalRemoteScanner.Status(); err == nil {
+	status, err := globalRemoteScanner.Status()
+	// F-019: this node's own summary of engine readiness, computed from the
+	// reply BEFORE the merge below and set after it, so the far end's
+	// engines_ready (which describes the scan service, not this node) never
+	// stands in for it.
+	enginesReady := summarizeRemoteEngines(remoteEngineStates(status, err == nil)).statusValue()
+	if err == nil {
 		for k, v := range status {
 			m[k] = v
 		}
@@ -319,6 +311,7 @@ func secScanStatusMapRemote(counters secscan.CounterSnapshot) map[string]interfa
 		logger.Printf("ScanSvc: status probe failed for %q: reason=%s",
 			sanitizeLog(redactURLUserinfo(globalRemoteScanner.URL())), sanitizeLog(reason))
 	}
+	m["engines_ready"] = enginesReady
 	// Always include local threat feed stats (feeds run locally even with remote scanning).
 	feedTotal, feedLastSync, feedInterval := globalThreatFeed.Stats()
 	m["threat_feed_entries"] = feedTotal
@@ -326,6 +319,9 @@ func secScanStatusMapRemote(counters secscan.CounterSnapshot) map[string]interfa
 	m["threat_feed_interval"] = feedInterval.String()
 	feedOK, feedLastSuccess, feedErr := globalThreatFeed.SyncStatus()
 	m["threat_feed_sync_ok"] = feedOK
+	// Per list: on or off, and healthy / stale / refused / failing. No URL
+	// and no error text, so nothing here can carry the supplier credential.
+	m["threat_feed_sources"] = globalThreatFeed.SourceStatuses(time.Now())
 	m["threat_feed_last_success"] = feedLastSuccess
 	if feedErr != "" {
 		m["threat_feed_sync_error"] = feedErr
@@ -373,6 +369,14 @@ func secScanStatusMap() map[string]interface{} {
 		"yara_inflight_max":     yaraGetMaxInflight(),       // Tier 1.3
 		"yara_match_panics":     yaraMatchPanicsLoad(),      // CHAOS-25: a match panicked (crashed) and was contained; distinct from a timeout
 		"yara_saturation_skips": yaraSaturationSkipsLoad(),  // matches skipped at the in-flight cap; the rate-limited log no longer repeats the magnitude
+		// CHAOS-136: the third way a YARA verdict can come from the posture
+		// instead of the rule, and the only CONTENT-driven one. Until this row
+		// existed the sole timeout signal was the yara_inflight GAUGE above,
+		// which is given back as soon as the runaway match returns — so an
+		// operator reading this surface after the episode saw zero, while the
+		// DPI engine beside it had been counting its own timeouts as
+		// dpi_abandoned_workers all along.
+		"yara_timeouts": yaraTimeoutsLoad(),
 		// CHAOS-137: capacity decisions made against a NEGATIVE in-flight gauge
 		// (clamped to zero at the decision). Must stay 0 — non-zero means the
 		// gauge that is this cap's only backstop has been written by something
@@ -403,6 +407,7 @@ func secScanStatusMap() map[string]interface{} {
 		"threat_feed_last_sync":    feedLastSync,
 		"threat_feed_interval":     feedInterval.String(),
 		"threat_feed_sync_ok":      feedOK,
+		"threat_feed_sources":      globalThreatFeed.SourceStatuses(time.Now()),
 		"threat_feed_last_success": feedLastSuccess,
 		"cache_size":               cacheSize,
 		"cache_hits":               hits,
@@ -442,5 +447,9 @@ func secScanStatusMap() map[string]interface{} {
 	if feedErr != "" {
 		m["threat_feed_sync_error"] = feedErr
 	}
+	// F-019: one summary of whether any body scan engine can give a verdict,
+	// so a consumer does not have to infer it from yara_rules and
+	// clamav_status. Additive; every key above is unchanged.
+	m["engines_ready"] = summarizeEngines(localEngineStates()).statusValue()
 	return m
 }

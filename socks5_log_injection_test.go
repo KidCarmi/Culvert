@@ -401,6 +401,14 @@ func assertLogArgsSanitised(t *testing.T, fset *token.FileSet, call *ast.CallExp
 		if id, ok := arg.(*ast.Ident); ok && safeBare[id.Name] {
 			continue
 		}
+		// logDestHost is sanitizeLog applied to the destination in its
+		// privacy-posture form (traffic_redaction.go); that it sanitises under
+		// either posture is pinned by TestF020_Helpers_LogDestHostIsALogSanitiser.
+		if c, ok := arg.(*ast.CallExpr); ok {
+			if fn, ok := c.Fun.(*ast.Ident); ok && fn.Name == "logDestHost" {
+				continue
+			}
+		}
 		expr := renderExpr(t, fset, arg)
 		if !strings.Contains(expr, "sanitizeLog") {
 			t.Errorf("handleSOCKS5 (%s): log argument %s is neither clientIP nor sanitised.\n"+
@@ -444,6 +452,8 @@ var destinationSinks = map[string]string{
 	"JoinHostPort":         "net; string construction only",
 	"DialContext":          "net.Dialer; the error it returns is sanitised at the log site",
 	"sanitizeLog":          "the sanitiser itself",
+	"logDestHost":          "traffic_redaction.go: sanitizeLog over the destination in its privacy-posture form (plaintext, keyed token or sentinel); logs nothing itself",
+	"logDestErr":           "traffic_redaction.go: receives the destination only to scrub it OUT of the error text; returns a string and logs nothing — the result is wrapped in sanitizeLog at the log site, which the first wall checks",
 	// SWG-901 (Stage-2 policy, threat feed). The hooks and their log lines are
 	// walled themselves; the evaluator is the Stage-2 matcher, which logs nothing.
 	"socks5ContentBlocked":      "walled itself: it is in socks5WalledFuncs, so both walls inspect its log sites and its own destination sinks",

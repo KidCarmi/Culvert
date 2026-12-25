@@ -962,6 +962,15 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
     <span>Some console accounts are held at the viewer role because the saved user file names a role this version does not recognise (for example after restoring a backup from a newer version). If your account should have more access, ask an administrator to choose its role. If no administrator can sign in, recover from the host shell with --reset-password username:newpassword, which restores the admin role (and removes that account's two-factor enrollment).</span>
   </div>
 
+  <!-- Managed data plane (CFG-001): the control plane governs most policy and
+       security settings here and the server answers a local change with 409.
+       Said before an admin fills in a form, not only when the save fails.
+       Driven by /api/stats managedDataPlane; text per view in managedDPViews. -->
+  <div id="managed-dp-banner" class="banner info" role="status" style="display:none;margin:14px 28px 0">
+    <svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg>
+    <span id="managed-dp-msg"></span>
+  </div>
+
   <div class="content">
 
     <!-- ── DASHBOARD ─────────────────────────────────────────────────────── -->
@@ -980,7 +989,7 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
           <div style="min-width:0"><div class="posture-label">Traffic</div><div class="posture-state" id="po-traffic">Checking…</div></div>
         </div>
         <div class="posture-item" data-state="unknown" data-click="switchView" data-arg="security" role="button" tabindex="0"
-             title="Scan-engine counters reporting (ClamAV / YARA / DPI / feeds) - from /api/dashboard/threats">
+             title="Whether the body scan engines (ClamAV / YARA / content patterns, or the remote scan service) can scan - from /api/security-scan/status">
           <span class="posture-dot"></span>
           <div style="min-width:0"><div class="posture-label">Engines</div><div class="posture-state" id="po-engines">Checking…</div></div>
         </div>
@@ -1220,6 +1229,7 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
           <option value="THREAT_BLOCKED">Threat Feed</option>
           <option value="FILE_BLOCKED">File Block</option>
           <option value="SCAN_BLOCKED">Scan Block</option>
+          <option value="SCAN_INCOMPLETE">Scan Incomplete</option>
           <option value="RATE_LIMITED">Rate Limited</option>
           <option value="IP_BLOCKED">IP Blocked</option>
           <option value="POLICY_DEFAULT_DENY">Policy Deny</option>
@@ -1639,6 +1649,10 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
               <div id="sec-yara-match-panics" style="font-weight:600;font-size:.85rem">0</div>
             </div>
             <div style="background:var(--surface2);border-radius:8px;padding:10px">
+              <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="A YARA regex match did not finish inside the per-string timeout. The verdict was decided by the configured on-timeout posture, not by the rule: with fail_closed that content was blocked without being shown to be bad, with fail_open_with_alert it was allowed without being shown to be good. Counts every overrun for the life of the process, so it stays readable after the episode — unlike 'YARA regex in flight', which is a live gauge. Rising means a specific rule's regex is too slow for the bodies being scanned: fix that rule, or raise the timeout. Unlike match panics, raising the timeout can help.">YARA rule timeouts</div>
+              <div id="sec-yara-timeouts" style="font-weight:600;font-size:.85rem">0</div>
+            </div>
+            <div style="background:var(--surface2);border-radius:8px;padding:10px">
               <div style="font-size:.7rem;color:var(--muted);margin-bottom:2px" title="In-flight capacity decisions that had to correct a NEGATIVE 'YARA in flight' gauge. This must stay at zero: the gauge is the only backstop on the in-flight cap, so a negative value is concurrency allowed past the cap you configured. Non-zero means something wrote the counter without owning a match — a bug to report, not a tuning knob. The decision itself already fails safe (the negative is read as zero).">YARA in-flight underflows</div>
               <div id="sec-yara-inflight-underflows" style="font-weight:600;font-size:.85rem">0</div>
             </div>
@@ -1650,6 +1664,30 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
             <button class="btn ghost sm" data-click="reloadYARA"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg> Reload YARA Rules</button>
           </div>
           <div id="sec-scan-action-status" style="display:none;margin-top:10px;font-size:.8rem"></div>
+
+          <!-- Threat list sources: which third-party lists this node downloads -->
+          <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:16px">
+            <div style="font-weight:600;font-size:.9rem;margin-bottom:4px">Threat list sources</div>
+            <div style="font-size:.75rem;color:var(--muted);margin-bottom:10px;max-width:760px">
+              Lists this node downloads from third parties. Each supplier sets its own terms of use, and some
+              restrict commercial use or require an account: confirm that your organisation's use is permitted.
+              Turning a list off stops the downloads and removes that list's entries at once. A list that fails
+              to update keeps enforcing its last good copy and is shown as not healthy.
+            </div>
+            <div id="sec-feed-sources" style="display:grid;gap:8px;max-width:760px"></div>
+            <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <input type="password" class="input" id="sec-feed-urlhaus-key" autocomplete="new-password" style="width:300px"
+                     placeholder="abuse.ch Auth-Key for URLhaus" aria-label="abuse.ch Auth-Key for URLhaus">
+              <button class="btn ghost sm" data-click="saveFeedAuthKey">Save key</button>
+              <button class="btn ghost sm" data-click="clearFeedAuthKey">Remove key</button>
+              <span id="sec-feed-key-state" style="font-size:.75rem;color:var(--muted)"></span>
+            </div>
+            <div style="font-size:.72rem;color:var(--muted);margin-top:6px;max-width:760px">
+              The key is your own abuse.ch account credential. It is stored on this node only and is never shown again.
+              With a key the node downloads the authenticated URLhaus export, which lists recent entries.
+            </div>
+            <div id="sec-feed-sources-status" style="display:none;margin-top:8px;font-size:.8rem"></div>
+          </div>
 
           <!-- YARA rule editor (Tier 3.1 + 3.2) -->
           <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:16px">
@@ -2000,7 +2038,6 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
           <div id="idp-oidc-fields" style="display:none">
             <input type="hidden" id="idp-oidc-required-scope">
             <input type="hidden" id="idp-oidc-required-audience">
-            <input type="hidden" id="idp-oidc-tls-skip">
             <div style="border-top:1px solid var(--border);margin:18px 0 16px;position:relative">
               <span style="position:absolute;top:-9px;left:0;font-size:.7rem;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;background:var(--surface1);padding-right:8px">OIDC Configuration</span>
             </div>
@@ -2038,6 +2075,10 @@ table.mcpx-cat-tbl td{padding:6px 10px;border-bottom:1px solid var(--border)}
                 <input id="idp-groups-claim" class="input" placeholder="groups" style="width:100%">
               </div>
             </div>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:.82rem;margin-top:12px">
+              <input type="checkbox" id="idp-oidc-tls-skip" style="width:auto">
+              <span>Skip TLS certificate verification <span style="color:#f87171;font-weight:600">(unsafe: discovery, token and signing-key fetches can be intercepted; test IdPs only)</span></span>
+            </label>
           </div>
 
           <!-- SAML fields -->
@@ -2898,7 +2939,10 @@ Firefox (all platforms):
         <div class="panel-header"><span class="panel-title">GeoIP Database</span></div>
         <div class="panel-body">
           <p class="hint">
-            MaxMind GeoLite2-Country database for country-level policy rules and traffic analytics.
+            Country database (MMDB format) for country-level policy rules and traffic analytics.
+            The database bundled in the Culvert container image is IP to Country Lite by
+            DB-IP (db-ip.com), licensed CC BY 4.0.
+            If you supply your own file, its supplier's terms apply.
             Configure via <code>-geoip-db</code> flag or <code>proxy.geoip_db</code> in config YAML.
           </p>
           <div style="display:flex;gap:16px;flex-wrap:wrap">
@@ -3151,6 +3195,14 @@ Firefox (all platforms):
               <label class="form-label">Rule Name</label>
               <input type="text" class="input" style="width:100%" id="pol-name" placeholder="Descriptive name">
               <input type="hidden" id="pol-priority">
+              <!-- Shown only while editing a rule that shares its priority with
+                   another rule (policy_priority_ties): drag and move refuse a
+                   tied rule, so this field is the GUI path to resolve the tie. -->
+              <div id="pol-tie-row" style="display:none;margin-top:10px">
+                <label class="form-label" for="pol-tie-priority">Priority</label>
+                <input type="number" class="input" style="width:140px" id="pol-tie-priority" step="1">
+                <div id="pol-tie-hint" class="form-hint" style="font-size:.74rem;color:var(--warn);margin-top:4px"></div>
+              </div>
             </div>
             <div>
               <label class="form-label">Action</label>
@@ -3534,6 +3586,11 @@ Firefox (all platforms):
       <p style="color:var(--text-muted);margin-bottom:20px;font-size:13px">
         Manage host lists for each URL category. Built-in categories are seeded automatically.
         Categories are matched by hostname suffix (e.g. adding <code>example.com</code> also matches <code>www.example.com</code>).
+      </p>
+      <p class="hint" style="margin-bottom:12px">
+        When the community feed is enabled, its category data is the UT1 blacklist collection
+        maintained by Fabrice Prigent, Universit&eacute; Toulouse Capitole (dsi.ut-capitole.fr/blacklists),
+        licensed CC BY-SA 4.0. Culvert downloads it unmodified to this node.
       </p>
       <div id="urlcat-feed-status" style="display:none;margin-bottom:16px;font-size:.78rem"></div>
 
@@ -4321,6 +4378,27 @@ Firefox (all platforms):
           </div>
         </div>
 
+        <!-- Enrollments whose outcome is not settled. Hidden while there are none. -->
+        <div class="panel" id="cdr-receipts-panel" style="display:none;border-color:#f59e0b">
+          <div class="panel-header"><span class="panel-title">Enrollments that need attention</span></div>
+          <div class="panel-body">
+            <p class="muted" style="font-size:.8rem;margin:0 0 10px">
+              An enrollment listed here was sent to Sluice, but this node could not confirm or keep the result.
+              Sluice may have issued a credential that this node does not hold, and it stays trusted until revoked.
+              Check each one with Sluice before enrolling that instance again.
+            </p>
+            <div id="cdr-receipts-degraded" class="muted" style="display:none;font-size:.8rem;margin:0 0 10px;color:#f59e0b"></div>
+            <table class="table">
+              <thead><tr>
+                <th>Name</th><th>Endpoint</th><th>Started</th><th>Status</th>
+                <th data-min-role="admin">Actions</th>
+              </tr></thead>
+              <tbody id="cdr-receipts-tbody"></tbody>
+            </table>
+            <div id="cdr-receipts-result" role="status" style="display:none;font-size:.82rem;margin-top:10px;padding:8px 10px;border:1px solid var(--border);border-radius:6px"></div>
+          </div>
+        </div>
+
         <div class="panel">
           <div class="panel-header"><span class="panel-title">Enrolled instances</span>
             <button class="btn sm ghost" data-click="cdrRefreshInstances">Refresh</button>
@@ -4864,6 +4942,7 @@ Firefox (all platforms):
           <div style="background:var(--bg);border-radius:8px;height:8px;overflow:hidden;margin-bottom:12px">
             <div id="crot-bar" style="height:100%;background:var(--accent);transition:width .3s;width:0%"></div>
           </div>
+          <div id="crot-stranded" class="banner crit" role="alert" style="display:none;margin-bottom:12px"></div>
           <div id="crot-pending-list" style="font-size:.8rem;color:var(--muted)"></div>
         </div>
       </div>
@@ -5701,6 +5780,10 @@ document.addEventListener('click', e => {
 
     // ── Threat feeds / YARA / scanning ──
     case 'syncThreatFeeds':   syncThreatFeeds(); break;
+    case 'toggleFeedSource':  toggleFeedSource(arg, arg2); break;
+    case 'saveFeedChoice':    saveFeedChoice(); break;
+    case 'saveFeedAuthKey':   saveFeedAuthKey(); break;
+    case 'clearFeedAuthKey':  clearFeedAuthKey(); break;
     case 'reloadYARA':        reloadYARA(); break;
     case 'newYARARule':       newYARARule(); break;
     case 'validateYARARule':  validateYARARule(); break;
@@ -5820,7 +5903,7 @@ document.addEventListener('click', e => {
     // ── Policy ──
     case 'submitPolicyRule':  submitPolicyRule(); break;
     case 'cancelPolicyEdit':  cancelPolicyEdit(); break;
-    case 'editPolicy':        editPolicy(+arg); break;
+    case 'editPolicy':        editPolicy(+arg, arg2); break;
     case 'deletePolicy':      deletePolicy(+arg); break;
     case 'togglePolActions':  e.stopPropagation(); togglePolActions(e, +arg); break;
     case 'movePolicy':        movePolicy(+arg, arg2); break;
@@ -5968,6 +6051,8 @@ document.addEventListener('click', e => {
     case 'cdrEnrollInstance':  cdrEnrollInstance(); break;
     case 'cdrRevokeInstance':  cdrRevokeInstance(arg); break;
     case 'cdrRevokeInstanceRPC': cdrRevokeInstanceRPC(arg); break;
+    case 'cdrResolveEnrollment': cdrResolveEnrollment(arg); break;
+    case 'cdrRevokeOrphanCredential': cdrRevokeOrphanCredential(arg); break;
     case 'cdrSubmitPolicy':    cdrSubmitPolicy(); break;
     case 'cdrDeletePolicy':    cdrDeletePolicy(arg); break;
     case 'cdrTestPickFile':    cdrTestPickFile(); break;
@@ -6245,7 +6330,7 @@ const viewMeta = {
   'mcp-decisions':  { title: 'MCP Activity', meta: 'Historical decisions as a story: evaluated to effective action, with an evidence drawer (not re-evaluated)' },
   'mcp-policies':   { title: 'MCP Policies & Simulator', meta: 'Current policy + validate/simulate/compare a candidate (publishes nothing)' },
   'mcp-approvals':  { title: 'MCP Approvals', meta: 'Four-eyes operational approvals — never executes' },
-  'mcp-health':     { title: 'MCP Health & Durability', meta: 'Capability-isolated runtime & PR-8 durability health' },
+  'mcp-health':     { title: 'MCP Health & Durability', meta: 'Capability-isolated runtime & event-durability health' },
   'mcp-management': { title: 'Management MCP Access', meta: 'Fixed read-only tool catalog & access status (no mutation tools)' },
   'mcp-settings':   { title: 'MCP Listener Settings', meta: 'Node-local Gateway/Management config (disabled by default, local_only)' },
   dashboard:    { title: 'Dashboard',     meta: 'Security posture and real-time proxy overview' },
@@ -6335,6 +6420,41 @@ const viewLeaveGuards = {
   },
 };
 
+// Managed data plane (CFG-001): per view, what the control plane governs and
+// what stays this node's own. The server decides (dp_ownership_gate.go); this
+// only explains it. TestManagedDPBanner_* fail when a governed setting's view
+// has no entry here.
+let _managedDP = false;
+const managedDPViews = {
+  policy:      { governed: 'The policy rules and the default action' },
+  authpolicy:  { governed: 'The authentication rules', local: 'The emergency switch for exempt rules is still this node\'s own.' },
+  policylearn: { governed: 'The policy rules', local: 'Accepting a recommendation only creates a draft on this node, and committing that draft is refused.' },
+  urlcat:      { governed: 'The URL categories, the SaaS feed settings and the category overrides' },
+  catgroups:   { governed: 'The category groups' },
+  decprofiles: { governed: 'The decryption profiles' },
+  rewrite:     { governed: 'The header rewrite rules' },
+  fileblock:   { governed: 'The blocked file extensions and the file profiles' },
+  certificates:{ governed: 'The SSL bypass patterns', local: 'Certificates on this page are not covered by this notice.' },
+  idproviders: { governed: 'The identity provider profiles' },
+  blocklist:   { governed: 'The blocklist mode, the exceptions and the entries the control plane sends', local: 'In block mode you can still add this node\'s own blocks and feeds.' },
+  security:    { governed: 'The IP filter, rate limits and their exemptions, DPI bypass hosts, the threat domain allowlist and the per-IP connection cap', local: 'Other settings on this page are still this node\'s own.' },
+  pac:         { governed: 'The PAC profiles, proxy pools and exclusions', local: 'The PAC proxy host and port are still this node\'s own.' },
+  settings:    { governed: 'The external base URL, forwarded-header trust, the OTLP endpoint and the session signing key', local: 'An import that would change a control plane setting is refused whole, and a rollback leaves those settings as they are. Other settings on this page are still this node\'s own.' },
+  cluster:     { governed: 'The node groups, bandwidth policies and seeded lists' },
+};
+function renderManagedDPBanner() {
+  const b = document.getElementById('managed-dp-banner');
+  if (!b) return;
+  const v = _managedDP ? managedDPViews[currentView] : null;
+  b.style.display = v ? '' : 'none';
+  if (!v) return;
+  const text = 'This node is a data plane managed by a control plane. ' + v.governed +
+    ' can only be changed on the control plane; a change made here is refused.' + (v.local ? ' ' + v.local : '');
+  // Written only when it changes: the poll must not re-announce a live region.
+  const m = document.getElementById('managed-dp-msg');
+  if (m.textContent !== text) m.textContent = text;
+}
+
 function switchView(name) {
   var mcpxPrevView = currentView;   // PR-UX-8: for MCP route push/replace decision
   // PR-UX-8: a READ-ONLY route restore (Back/Forward/deep link) is navigation the
@@ -6363,6 +6483,7 @@ function switchView(name) {
   const m = viewMeta[name] || {};
   document.getElementById('topbar-title').textContent = m.title || name;
   document.getElementById('topbar-meta').textContent  = m.meta  || '';
+  renderManagedDPBanner();
   if (name === 'idproviders')    loadIdPList();
   if (name === 'audit')          loadAuditLog();
   if (name === 'blocklist')      fetchBlocklistFeed();
@@ -8559,24 +8680,78 @@ async function rollbackConfigVersion(version) {
   } else {
     scopeNote = '';
   }
-  if (!await confirmAction('Rollback Configuration', `Roll back to config version v${version}? Rollback replaces only the settings captured in the v${version} snapshot; settings listed below the version table are not restored.${scopeNote} A new version will be created to record this rollback.`, 'Rollback')) return;
+  // Preview first (dry_run applies nothing): what this rollback changes
+  // against the RUNNING configuration, and what the server will skip.
+  let preview = null, previewErr = '';
   try {
-    const data = await api('/api/config/versions', {
+    preview = await api('/api/config/versions', {method: 'POST', body: {version, dry_run: true}});
+  } catch (err) {
+    if (err.message === 'Unauthorized') return;
+    previewErr = String(err.message || err).trim().slice(0, 300);
+  }
+  if (!await confirmAction('Rollback Configuration', `Roll back to config version v${version}? Rollback replaces only the settings captured in the v${version} snapshot; settings listed below the version table are not restored.${scopeNote} A new version will be created to record this rollback.`, 'Rollback', {impact: rollbackPreviewImpact(preview, previewErr)})) return;
+  let r, data = null, text = '';
+  try {
+    r = await apiFetch('/api/config/versions', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({version})
     });
-    toast(`Rolled back to v${version} successfully.`, 'ok');
-    // A rollback still applies with warnings (e.g. a stored default action
-    // that is not "allow"/"deny" is applied as deny) — never hide them.
-    if (data && Array.isArray(data.warnings) && data.warnings.length) {
-      toast(`Rollback to v${version} warnings: ${data.warnings.join('; ')}`, 'error');
-    }
-    loadConfigVersions();
-    fetchBlocklist(); loadBlocklistMode(); fetchPolicy(); loadSecurity();
+    text = await r.text();
+    try { data = JSON.parse(text); } catch (_) { /* plain-text refusal */ }
   } catch (err) {
-    toast('Rollback failed: ' + err.message, 'error');
+    showRollbackOutcome('error', `Rollback to v${version}: no answer from the server (${err.message}). It may or may not have been applied — reload this page and check the version list and the audit log before retrying.`, []);
+    return;
   }
+  if (r.status === 401) return;
+  const applied = !!(data && data.applied);
+  const warnings = (data && Array.isArray(data.warnings)) ? data.warnings : [];
+  if (r.ok && applied) {
+    showRollbackOutcome(warnings.length ? 'warn' : 'ok',
+      warnings.length ? `Rolled back to v${version}, with ${warnings.length} warning${warnings.length === 1 ? '' : 's'} — review below.` : `Rolled back to v${version}.`, warnings);
+  } else if (applied) {
+    // 500 rolled_back_not_durable: the running configuration HAS changed.
+    showRollbackOutcome('error', `Rolled back to v${version} in the running configuration, but it could NOT be saved to disk — it will be lost on restart. Retrying the rollback is not the fix: resolve the storage problem (Health report, storage row), then save the affected settings again.`,
+      warnings.concat(data.persist_errors ? ['Not saved: ' + data.persist_errors] : []));
+  } else {
+    showRollbackOutcome('error', `Rollback to v${version} was refused — nothing was changed. ${text.trim().slice(0, 500)}`, []);
+    return;
+  }
+  loadConfigVersions();
+  fetchBlocklist(); loadBlocklistMode(); fetchPolicy(); loadSecurity();
+}
+
+// rollbackPreviewImpact turns the dry-run answer into the confirm dialog's
+// Impact line (assigned via textContent - plain text, no markup).
+function rollbackPreviewImpact(preview, previewErr) {
+  if (!preview) {
+    return `no preview is available (${previewErr || 'the server did not answer'}). The rollback can still be applied, but what it changes has not been shown to you.`;
+  }
+  const changes = Array.isArray(preview.changes) ? preview.changes : [];
+  const warnings = Array.isArray(preview.warnings) ? preview.warnings : [];
+  const part = c => {
+    // diffConfigs carries removed/changed on `from` and added on `to`.
+    const n = k => [c.from, c.to].reduce((t, v) => t + ((v && Array.isArray(v[k])) ? v[k].length : 0), 0);
+    const bits = [n('added') && `+${n('added')}`, n('removed') && `−${n('removed')}`, n('changed') && `~${n('changed')}`].filter(Boolean);
+    return bits.length ? `${c.field} (${bits.join(' ')})` : c.field;
+  };
+  let out = changes.length
+    ? `changes ${changes.length} setting${changes.length === 1 ? '' : 's'} of the running configuration: ${changes.map(part).join(', ')}.`
+    : 'no captured setting differs from the running configuration.';
+  if (warnings.length) out += ` Warnings: ${warnings.join('; ')}.`;
+  return out;
+}
+
+// showRollbackOutcome leaves the result of a rollback on the panel (a toast
+// disappears after 3s; skipped rules and a non-durable apply must not).
+function showRollbackOutcome(kind, msg, details) {
+  const el = document.getElementById('config-diff-result');
+  const color = kind === 'ok' ? 'var(--green)' : kind === 'warn' ? 'var(--yellow)' : 'var(--red)';
+  el.style.display = 'block';
+  el.innerHTML = `<div role="status" style="padding:10px;background:var(--surface);border-left:3px solid ${color};border-radius:6px;font-size:.82rem">` +
+    `<strong>${escHtml(msg)}</strong>` +
+    (details.length ? `<ul style="margin:6px 0 0 18px">${details.map(d => `<li>${escHtml(d)}</li>`).join('')}</ul>` : '') + '</div>';
+  toast(msg, kind === 'error' ? 'error' : 'success');
 }
 
 // ── Schedule helpers ─────────────────────────────────────────────────────
@@ -8682,6 +8857,8 @@ function describeLogPersistence(s) {
 async function fetchStats() {
   try {
     const s = await api('/api/stats');
+    _managedDP = s.managedDataPlane === true;
+    renderManagedDPBanner();
     document.getElementById('d-total').textContent   = fmt(s.total);
     document.getElementById('d-allowed').textContent = fmt(s.allowed);
     document.getElementById('d-blocked').textContent = fmt(s.blocked);
@@ -8933,6 +9110,7 @@ function badgeHTML(status) {
   if (status === 'THREAT_BLOCKED')  return '<span class="badge blocked" title="Threat Intelligence">THREAT</span>';
   if (status === 'FILE_BLOCKED')    return '<span class="badge blocked" title="File Extension Blocked">FILE BLOCK</span>';
   if (status === 'SCAN_BLOCKED')    return '<span class="badge blocked" title="ClamAV/YARA Scan">SCAN BLOCK</span>';
+  if (status === 'SCAN_INCOMPLETE') return '<span class="badge auth" title="Forwarded without a completed content inspection - follow-up to the allow row of the same request; the line below says why">SCAN INCOMPLETE</span>';
   if (status === 'RATE_LIMITED')    return '<span class="badge auth" title="Rate Limit Exceeded">RATE LIMIT</span>';
   if (status === 'IP_BLOCKED')      return '<span class="badge blocked" title="IP Filter">IP BLOCK</span>';
   if (status === 'POLICY_DEFAULT_DENY') return '<span class="badge blocked" title="No matching policy rule">POLICY DENY</span>';
@@ -8959,6 +9137,30 @@ function levelBadge(level) {
   return '';
 }
 
+// Content-inspection outcome recorded on a request-log row (the row's
+// `inspection` field). Absent means the row records none - it is never shown
+// as clean. An unknown value is shown verbatim.
+const INSPECTION_TEXT = {
+  scanned_clean:    'scanned, clean',
+  scanned_partial:  'partly scanned (rest forwarded unscanned)',
+  blocked:          'blocked by inspection',
+  failed_closed:    'refused: scan did not finish',
+  failed_open:      'UNSCANNED: engine unavailable (fail-open)',
+  skipped_size:     'unscanned: over the scan window',
+  skipped_type:     'unscanned: content type not inspected',
+  skipped_disabled: 'unscanned: body scanning off',
+  skipped_excluded: 'unscanned: scan exclusion',
+  not_applicable:   'no body to inspect',
+};
+const INSPECTION_OK = { scanned_clean: 1, blocked: 1, failed_closed: 1, not_applicable: 1 };
+
+function inspectionHTML(v) {
+  if (!v) return '';
+  const text = Object.prototype.hasOwnProperty.call(INSPECTION_TEXT, v) ? INSPECTION_TEXT[v] : v;
+  const color = Object.prototype.hasOwnProperty.call(INSPECTION_OK, v) ? 'var(--muted)' : 'var(--yellow)';
+  return `<div style="font-size:.68rem;color:${color};margin-top:2px" title="Content inspection: ${escHtml(v)}">${escHtml(text)}</div>`;
+}
+
 function rowHTML(e) {
   const identityCell = e.identity
     ? `<td style="font-size:.75rem;color:var(--accent);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(e.identity)}">${escHtml(e.identity)}</td>`
@@ -8969,7 +9171,7 @@ function rowHTML(e) {
     ${identityCell}
     <td><code style="font-size:.78rem">${escHtml(e.method)}</code></td>
     <td style="font-family:monospace;font-size:.8rem">${escHtml(e.host)}${e.uri ? `<div style="font-size:.7rem;color:var(--accent2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px" title="${escHtml(e.uri)}">${escHtml(e.uri)}</div>` : ''}${(e.bytesSent || e.bytesRecv || e.durationMs) ? `<div style="font-size:.7rem;color:var(--muted)">&#8593;${fmtBytes(e.bytesSent)} &#8595;${fmtBytes(e.bytesRecv)}${e.durationMs ? ' &middot; ' + (e.durationMs >= 1000 ? (e.durationMs/1000).toFixed(1)+'s' : e.durationMs+'ms') : ''}</div>` : ''}</td>
-    <td>${badgeHTML(e.status)}</td>
+    <td>${badgeHTML(e.status)}${inspectionHTML(e.inspection)}</td>
     <td style="font-size:.72rem;color:var(--muted);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(e.ruleMatched||'')}${e.ruleId ? ' ('+escHtml(e.ruleId)+')' : ''}">${e.ruleMatched ? `<a href="#" data-click="trafficGotoRule" data-arg="${escHtml(e.ruleMatched)}" data-arg2="${escHtml(e.ruleId||'')}" style="color:var(--accent2);text-decoration:none" title="${escHtml(e.ruleMatched)}">${escHtml(e.ruleMatched)}</a>` : ''}</td>
     <td>${levelBadge(e.level)}</td>
   </tr>`;
@@ -9752,13 +9954,18 @@ async function addException() {
   const host = input.value.trim();
   if (!host) return;
   try {
-    await api('/api/blocklist/exceptions', {
+    const d = await api('/api/blocklist/exceptions', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({host})
     });
     input.value = '';
-    toast('Exception added for ' + host, 'success');
+    // Report what the server stored, not what was sent: a skipped entry, or one
+    // saved but inert or unusually broad, would otherwise look like a success.
+    const skip = d && d.skipped && d.skipped[0], warn = d && d.warnings && d.warnings[0];
+    if (skip) toast('Exception not saved: ' + skip.reason, 'error');
+    else if (warn) toast('Exception saved as ' + warn.host + ', but it ' + warn.reason, 'warning');
+    else toast('Exception added for ' + host, 'success');
     fetchExceptions(); fetchStats();
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
@@ -9850,7 +10057,12 @@ async function secRemoveIP(ip) {
 }
 
 async function saveSecurity() {
-  const mode = document.querySelector('input[name="ip-mode"]:checked')?.value ?? '';
+  // The Off radio's value is "", the API's disabled mode. With no radio
+  // selected (an unrecognised stored mode) there is no choice to save, and
+  // posting "" would silently turn the filter off.
+  const sel = document.querySelector('input[name="ip-mode"]:checked');
+  if (!sel) { toast('Select an IP filter mode first', 'error'); return; }
+  const mode = sel.value;
   try {
     await api('/api/security', {
       method: 'POST',
@@ -10018,6 +10230,7 @@ async function loadSecScanStatus() {
         fs.textContent = s.threat_feed_last_sync ? 'Last sync: ' + new Date(s.threat_feed_last_sync).toLocaleTimeString() : '';
       }
     }
+    loadFeedSources();
     const fb = document.getElementById('sec-feed-blocked');
     if (fb) fb.textContent = s.stat_feed_blocked ? s.stat_feed_blocked + ' blocked' : '';
 
@@ -10059,12 +10272,136 @@ async function loadSecScanStatus() {
     setMetric('sec-clam-saturated', s.stat_clam_saturated, 1, 10);
     setMetric('sec-scan-inflight', s.scan_inflight, 4, 16);
     setMetric('sec-yara-match-panics', s.yara_match_panics, 1, 10);
+    setMetric('sec-yara-timeouts', s.yara_timeouts, 1, 10);
     // CHAOS-137: an invariant, not a capacity reading — the in-flight gauge is
     // the cap's only backstop, so any correction at all is critical, not a warning.
     setMetric('sec-yara-inflight-underflows', s.yara_inflight_underflows, 1, 1);
     setMetric('sec-scan-late-discard', s.stat_scan_late_discard, 1, 10);
     setMetric('sec-decompress-bombs', s.stat_decompress_bombs, 1, 10);
   } catch(e) { console.error(e); }
+}
+
+// ── Threat list sources (which third-party lists this node downloads) ──────
+const FEED_STATE_LABEL = {
+  disabled: ['Off', 'var(--muted)'],
+  never_synced: ['Not downloaded yet', 'var(--yellow)'],
+  healthy: ['Up to date', 'var(--green)'],
+  stale: ['Out of date', 'var(--yellow)'],
+  access_refused: ['Refused by the supplier', 'var(--red)'],
+  failing: ['Update failing', 'var(--red)'],
+};
+
+const FEED_REASON_TEXT = {
+  access_refused: 'The supplier refused the request. It may require an account key, or the saved key is wrong or expired.',
+  rate_limited: 'The supplier is limiting requests from this address.',
+  http_error: 'The supplier answered with an error.',
+  network: 'This node could not reach the supplier.',
+  empty: 'The supplier returned an empty list, so the previous copy was kept.',
+  invalid: 'The supplier returned something that is not a list, so the previous copy was kept.',
+};
+
+function renderFeedSources(view) {
+  const box = document.getElementById('sec-feed-sources');
+  if (!box || !view) return;
+  const isAdmin = window.currentRole === 'admin';
+  const lost = !!view.choice_unknown;
+  box.innerHTML = (view.sources || []).map(src => {
+    const [label, color] = FEED_STATE_LABEL[src.state] || [src.state, 'var(--muted)'];
+    const last = src.last_success && !String(src.last_success).startsWith('0001-')
+      ? 'last good download ' + new Date(src.last_success).toLocaleString() : 'no successful download recorded';
+    const detail = [
+      (src.entries || 0).toLocaleString() + ' domains enforced',
+      src.enabled || lost ? last : '',
+      src.http_status ? 'HTTP ' + src.http_status : '',
+      src.authenticated ? 'using your key' : '',
+    ].filter(Boolean).join(' · ');
+    const btn = isAdmin && lost
+      ? '<label style="font-size:.8rem;display:flex;gap:6px;align-items:center"><input type="checkbox" id="sec-feed-choice-' + escHtml(src.id) + '"> Download this list</label>'
+      : isAdmin
+      ? '<button class="btn ghost sm" data-click="toggleFeedSource" data-arg="' + escHtml(src.id) + '" data-arg2="' + (src.enabled ? 'off' : 'on') + '">' + (src.enabled ? 'Turn off' : 'Turn on') + '</button>'
+      : '';
+    return '<div style="background:var(--surface2);border-radius:8px;padding:10px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap">'
+      + '<div><div style="font-weight:600;font-size:.85rem">' + escHtml(src.name) + ' <span style="font-weight:500;color:' + color + '">· ' + escHtml(label) + '</span></div>'
+      + '<div style="font-size:.75rem;color:var(--muted);margin-top:2px">' + escHtml(detail) + '</div>'
+      + (src.reason ? '<div style="font-size:.75rem;color:var(--muted);margin-top:2px">' + escHtml(FEED_REASON_TEXT[src.reason] || src.reason) + '</div>' : '')
+      + '</div>' + btn + '</div>';
+  }).join('') + (isAdmin && lost ? '<div><button class="btn sm" data-click="saveFeedChoice">Save list choice</button></div>' : '');
+  const ks = document.getElementById('sec-feed-key-state');
+  if (ks) ks.textContent = view.urlhaus_auth_key_set ? 'A key is saved.'
+    : lost ? 'No key saved. If you use one, enter it here first: it is saved together with the list choice.' : 'No key saved.';
+}
+
+async function loadFeedSources() {
+  try {
+    renderFeedSources(await api('/api/security-scan/feeds/sources'));
+  } catch (e) { /* the status tiles above already report a load failure */ }
+}
+
+async function postFeedSources(body, okText) {
+  const st = document.getElementById('sec-feed-sources-status');
+  st.style.display = 'block';
+  st.style.color = 'var(--muted)';
+  st.textContent = 'Saving…';
+  try {
+    const view = await api('/api/security-scan/feeds/sources', { method: 'POST', body: body });
+    renderFeedSources(view);
+    st.style.color = 'var(--green)';
+    st.textContent = okText + (view.removed_domains ? ' ' + view.removed_domains.toLocaleString() + ' domains removed.' : '');
+    loadSecScanStatus();
+  } catch (e) {
+    st.style.color = 'var(--red)';
+    st.textContent = 'Not saved: ' + e.message;
+  }
+}
+
+async function toggleFeedSource(id, to) {
+  if (id !== 'urlhaus' && id !== 'openphish') return;
+  const on = to === 'on';
+  if (!on) {
+    const ok = await confirmAction('Turn this list off?',
+      'This node stops downloading the list and removes its entries now. Destinations only this list covered will no longer be blocked by it.',
+      'Turn off');
+    if (!ok) return;
+  }
+  const body = {};
+  body[id] = on;
+  postFeedSources(body, on ? 'List turned on. It downloads at the next refresh.' : 'List turned off.');
+}
+
+// The saved choice was lost: both lists are named at once, and nothing is
+// pre-selected because the server's values are defaults nobody chose.
+async function saveFeedChoice() {
+  const body = {};
+  for (const id of ['urlhaus', 'openphish']) body[id] = document.getElementById('sec-feed-choice-' + id).checked;
+  if (!body.urlhaus || !body.openphish) {
+    const ok = await confirmAction('Leave a list off?',
+      'This node does not download a list that is not ticked and removes its entries now. Destinations only that list covered will no longer be blocked by it.',
+      'Save choice');
+    if (!ok) return;
+  }
+  // The first download can start as soon as the choice is saved, so an entered
+  // key goes with it: saved later, that request would go out without the key.
+  const el = document.getElementById('sec-feed-urlhaus-key');
+  const key = (el.value || '').trim();
+  if (key) body.urlhaus_auth_key = key;
+  el.value = '';
+  postFeedSources(body, 'List choice saved.');
+}
+
+function saveFeedAuthKey() {
+  const el = document.getElementById('sec-feed-urlhaus-key');
+  const key = (el.value || '').trim();
+  if (!key) return;
+  el.value = '';
+  postFeedSources({ urlhaus_auth_key: key }, 'Key saved. It is used at the next refresh.');
+}
+
+async function clearFeedAuthKey() {
+  const ok = await confirmAction('Remove the saved key?',
+    'The abuse.ch key is deleted from this node. URLhaus downloads go back to the credential-less address, which the supplier may refuse.',
+    'Remove key');
+  if (!ok) return;
+  postFeedSources({ urlhaus_auth_key: '' }, 'Key removed.');
 }
 
 async function syncThreatFeeds() {
@@ -11042,6 +11379,7 @@ async function clonePolicy(pri) {
   _polEditId = null; // a clone is a NEW rule, not an edit of the source
   _polEditVersion = _polVersion; // bind the clone to the version we cloned from
   document.getElementById('pol-priority').value  = '';
+  polRenderTieFix(null);
   document.getElementById('pol-name').value       = r.name + ' (copy)';
   document.getElementById('pol-action').value     = r.action;
   document.getElementById('pol-src-ip').value     = r.sourceIP || '';
@@ -11280,10 +11618,22 @@ async function loadSessionSecret() {
     const el = document.getElementById('s-session-key-status');
     if (d.shared) {
       el.innerHTML = '<span style="color:var(--green)">Shared signing key from CULVERT_SESSION_SECRET is active (multi-node ready)</span>';
-    } else if (d.persisted) {
+    } else if (d.key_source === 'persisted' || (d.persisted && !d.key_source)) {
       el.innerHTML = '<span style="color:var(--green)">Signing key rotated from this console is persisted on this node (survives restart)</span>';
+    } else if (d.key_source === 'config') {
+      el.innerHTML = '<span style="color:var(--green)">Signing key from session_secret in config.yaml is active (survives restart)</span>';
+    } else if (d.key_source === 'random') {
+      el.innerHTML = '<span style="color:var(--orange)">A random signing key was generated at this start - every admin session is lost when Culvert restarts. Apply a key below to persist one on this node.</span>';
+    } else if (d.key_source === 'runtime') {
+      el.innerHTML = '<span style="color:var(--orange)">The active signing key is not in this node\'s key file: it was installed after start (received from the cluster leader, or a rotation here that failed to save), or the key file was removed or replaced since. Admin sessions may not survive a restart.</span>';
     } else {
       el.innerHTML = '<span style="color:var(--orange)">No rotated key persisted - the key comes from session_secret in config.yaml, or is random per start (single-node only - sessions lost on restart)</span>';
+    }
+    if (!d.shared && d.key_source === 'random' && d.config_secret_rejected) {
+      el.innerHTML += '<br><span style="color:var(--red)">session_secret in config.yaml was rejected at startup (it must be at least 64 hex characters) and is not in use.</span>';
+    }
+    if (d.persisted_key_unusable) {
+      el.innerHTML += '<br><span style="color:var(--red)">The key file persisted on this node is corrupt or unreadable and was not used. Applying a key below replaces it.</span>';
     }
   } catch(_) {}
 }
@@ -11362,10 +11712,10 @@ async function saveUIAllowIPs() {
       ? 'Allowed: ' + _uiAllowIPList.join(', ')
       : 'The allowlist will be emptied.',
     impact: _uiAllowIPList.length
-      ? 'Requests from any other IP get 403 - starting with your NEXT request. If your current IP (or your proxy/VPN egress) is not on the list, you lock yourself out.'
+      ? 'Requests from any other IP get 403, starting with your NEXT request. A list that leaves out your own current IP (as seen behind any trusted proxy) is refused, so you cannot lock yourself out from this page; other admins on addresses outside the list lose access.'
       : 'The admin console becomes reachable from ALL IPs again (authentication still required).',
     rollback: _uiAllowIPList.length
-      ? 'From an allowed IP: edit this list. If fully locked out: restart with the -ui-allow-ip flag or edit the persisted settings on the host.'
+      ? 'From an allowed IP: edit this list. If fully locked out: edit ui_allow_ips in admin_settings.json on the host and restart (a saved list replaces the -ui-allow-ip flag and YAML at start).'
       : 'Re-add CIDRs here at any time.',
     confirmWord: _uiAllowIPList.length ? 'RESTRICT' : 'OPEN',
     okLabel: _uiAllowIPList.length ? 'Apply allowlist' : 'Remove restriction',
@@ -11548,10 +11898,22 @@ async function loadGeoIPStatus() {
     setText('geoip-path', g.dbPath || '(not configured)');
     const ageEl = document.getElementById('geoip-age');
     if (typeof g.dbAgeDays === 'number') {
-      // MaxMind GeoLite2 country data degrades in accuracy as IP allocations
+      // Country data degrades in accuracy as IP allocations
       // shift; Culvert never auto-refreshes the file, so flag a stale build.
+      //
+      // CHAOS-127: the threshold below is NOT independent. The same judgement
+      // is made in the process (geoipDBStaleAfterDays in
+      // geoip_database_freshness.go), which is what /metrics and
+      // /api/diagnostics report, and TestCHAOS127GUIThresholdMatchesBackend
+      // reads this line and fails if the two diverge. Change both.
+      //
+      // The advice says "and restart" because replacing the file alone does
+      // nothing: a loaded database is never re-read (InitGeoDB is
+      // startup-only and TryDeferredLoad publishes only while no reader is
+      // loaded). Saying "consider updating" without that was advice an
+      // operator could follow in full and observe no change from.
       const stale = g.dbAgeDays > 90;
-      ageEl.textContent = g.dbAgeDays + ' day(s) (built ' + g.dbBuildDate.slice(0, 10) + ')' + (stale ? ' - stale, consider updating' : '');
+      ageEl.textContent = g.dbAgeDays + ' day(s) (built ' + g.dbBuildDate.slice(0, 10) + ')' + (stale ? ' - stale: replace the .mmdb and restart to pick it up' : '');
       ageEl.style.color = stale ? 'var(--warn,#f59e0b)' : 'var(--muted)';
     } else {
       ageEl.textContent = '-';
@@ -12217,6 +12579,7 @@ async function cdrLoadInstances() {
     cdrState.instances = inst.instances || [];
     if (cfg) cdrState.config = cfg;
     cdrRenderInstances();
+    cdrLoadEnrollReceipts();
     const banner = document.getElementById('cdr-enroll-autoenable-banner');
     if (banner) {
       banner.style.display = (cdrState.config && !cdrState.config.enabled) ? '' : 'none';
@@ -12305,7 +12668,134 @@ async function cdrEnrollInstance() {
     document.getElementById('cdr-enroll-token').value = '';
     document.getElementById('cdr-enroll-fingerprint').value = '';
     cdrLoadInstances();
-  } catch (e) { toast('Enrollment failed: ' + e.message, 'error'); }
+  } catch (e) {
+    toast('Enrollment failed: ' + e.message, 'error');
+    cdrLoadEnrollReceipts(); // the attempt may have left an unsettled enrollment
+  }
+}
+
+// ── Enrollments that need attention ──────────────────────────────────────
+// Sluice consumes the one-time token and issues the credential in a single
+// exchange. When the answer is lost, or the credential cannot be saved here,
+// the node keeps a record of the operation. This panel lists the records that
+// are not settled and lets an admin settle them without leaving the console.
+
+async function cdrLoadEnrollReceipts() {
+  const panel = document.getElementById('cdr-receipts-panel');
+  if (!panel) return;
+  let d;
+  try { d = await api('/api/cdr/instances/enroll/receipts'); } catch (e) { return; }
+  const open = (d.receipts || []).filter(r => r.state === 'dispatched' || r.state === 'issued_not_stored');
+  const damaged = !!(d.integrity && d.integrity.ok === false);
+  // The answer to the last action stays readable through the reload that
+  // follows it, even when that action settled the last entry.
+  const keep = cdrEnrollResultFresh;
+  cdrEnrollResultFresh = false;
+  panel.style.display = (open.length || damaged || keep) ? '' : 'none';
+  const note = document.getElementById('cdr-receipts-degraded');
+  note.style.display = damaged ? '' : 'none';
+  note.textContent = damaged
+    ? 'The file that records enrollments on this node is damaged, so new enrollments are refused. ' +
+      'Removing the damaged records is done with DELETE /api/cdr/instances/enroll/receipts (see the CDR operator guide).'
+    : '';
+  const isAdmin = (typeof uiRole !== 'undefined' && uiRole === 'admin');
+  const tbody = document.getElementById('cdr-receipts-tbody');
+  tbody.innerHTML = open.map(r => {
+    const issued = r.state === 'issued_not_stored';
+    const status = issued
+      ? '<span class="badge drop">Credential issued, not stored here</span>' +
+        (r.fingerprint ? '<br><code style="font-size:.72rem">' + escHtml(r.fingerprint) + '</code>' : '')
+      : '<span class="badge warn">Outcome unknown</span>';
+    let actions = '';
+    if (isAdmin) {
+      actions = `<button class="btn sm" data-click="cdrResolveEnrollment" data-arg="${escHtml(r.operationId)}"
+                   title="Asks Sluice what happened to this enrollment">Check with Sluice</button>`;
+      if (issued && r.fingerprint) {
+        actions += ` <button class="btn sm danger" data-click="cdrRevokeOrphanCredential" data-arg="${escHtml(r.fingerprint)}"
+                   title="Tells Sluice to stop trusting this credential">Revoke on Sluice</button>`;
+      }
+    }
+    const started = r.startedAt ? new Date(r.startedAt).toLocaleString() : '-';
+    return `<tr>
+      <td><strong>${escHtml(r.name)}</strong></td>
+      <td><code>${escHtml(r.endpoint)}</code></td>
+      <td>${escHtml(started)}${r.actor ? '<br><span class="muted" style="font-size:.72rem">by ' + escHtml(r.actor) + '</span>' : ''}</td>
+      <td>${status}</td>
+      <td>${actions}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="5" class="muted">No enrollment is waiting to be settled</td></tr>';
+}
+
+let cdrEnrollResultFresh = false;
+
+function cdrShowEnrollResult(msg) {
+  const el = document.getElementById('cdr-receipts-result');
+  if (!el) return;
+  cdrEnrollResultFresh = !!msg;
+  el.textContent = msg; // plain text: the message can carry server-supplied values
+  el.style.display = msg ? '' : 'none';
+}
+
+// cdrEnrollOutcomeText turns the answer of POST …/enroll/recover into a
+// sentence that says what happened and what to do next.
+function cdrEnrollOutcomeText(d) {
+  const name = d.name ? '"' + d.name + '"' : 'this instance';
+  let msg;
+  switch (d.classification) {
+    case 'LANDED_AND_STORED':
+      msg = 'The enrollment of ' + name + ' succeeded and its credential is stored on this node. Nothing more to do.';
+      break;
+    case 'NOT_ISSUED':
+      msg = 'Sluice issued no credential for ' + name + '. Enroll it again with a new one-time token.';
+      break;
+    case 'ISSUED_BUT_NOT_STORED': {
+      const fp = d.fingerprint || 'unknown';
+      if (d.revoked) {
+        msg = 'Sluice issued credential ' + fp + ' for ' + name + ' and has already revoked it. Enroll it again with a new one-time token.';
+      } else if (d.revocation && d.revocation.apiAvailable) {
+        msg = 'Sluice issued credential ' + fp + ' for ' + name + ', but this node does not hold it. Sluice trusts it until it is revoked: use "Revoke on Sluice" in this row.';
+      } else {
+        msg = 'Sluice issued credential ' + fp + ' for ' + name + ', but this node does not hold it. Sluice trusts it until it is revoked. ' +
+          'No other enrolled instance can send the revocation from here, so run this on the Sluice host: ' +
+          ((d.revocation && d.revocation.cli) || ('sluice node revoke ' + fp));
+      }
+      break;
+    }
+    default:
+      msg = d.retryable
+        ? 'Sluice could not be asked (' + (d.error || 'no answer') + '). The enrollment is still unsettled: try again when Sluice is reachable.'
+        : 'The outcome could not be determined: ' + (d.error || 'no answer') + '.';
+  }
+  if (d.receiptUpdated === false) {
+    msg += ' This node could not save that result (' + (d.receiptError || 'write failed') + '), so the entry stays listed; check again.';
+  }
+  return msg;
+}
+
+async function cdrResolveEnrollment(operationId) {
+  cdrShowEnrollResult('Asking Sluice…');
+  try {
+    const d = await api('/api/cdr/instances/enroll/recover', { method: 'POST', body: { operationId } });
+    cdrShowEnrollResult(cdrEnrollOutcomeText(d));
+  } catch (e) { cdrShowEnrollResult('The check failed: ' + e.message); }
+  cdrLoadInstances();
+}
+
+async function cdrRevokeOrphanCredential(fingerprint) {
+  if (!await confirmAction('Revoke this credential on Sluice?',
+    `Sluice issued credential ${fingerprint} during an enrollment that this node could not complete. ` +
+    `Revoking it makes Sluice refuse it from now on. This node does not hold that credential, so its enrolled instances keep working.`,
+    'Revoke on Sluice')) return;
+  try {
+    const d = await api('/api/cdr/instances/revoke', { method: 'POST', body: { fingerprint, reason: 'orphaned enrollment (admin GUI)' } });
+    // Sluice can revoke while this node fails to save that fact: the entry then
+    // stays unsettled and still counts against the limit on open enrollments.
+    const unsaved = (d && d.receiptsUnrecorded && d.receiptsUnrecorded.length) || (d && d.localPruned === false);
+    cdrShowEnrollResult('Sluice revoked credential ' + fingerprint + '. ' + (unsaved
+      ? 'This node could not save that result, so the entry stays listed. Once the node can write to its data directory again, use "Check with Sluice" on the entry to settle it.'
+      : 'Enroll the instance again with a new one-time token.'));
+  } catch (e) { cdrShowEnrollResult('The revocation failed: ' + e.message); }
+  cdrLoadInstances();
 }
 
 async function cdrRevokeInstance(name) {
@@ -12464,12 +12954,35 @@ async function cdrRunTest(file) {
 
 // ── Audit tab ────────────────────────────────────────────────────────────
 
+// CDR outcomes are request-log rows (cdr_proxy.go records CDR_SANITIZED,
+// CDR_BLOCKED and CDR_ERROR), served by GET /api/logs. The status filter runs
+// server-side so ordinary traffic cannot push CDR rows out of the page; "All"
+// asks once per CDR status and merges newest-first.
+const CDR_AUDIT_STATUSES = ['CDR_SANITIZED', 'CDR_BLOCKED', 'CDR_ERROR'];
+// Each load fetches only the selected status, so responses to superseded
+// selections can arrive after the current one; only the newest load renders.
+let cdrAuditLoadSeq = 0;
+
 async function cdrLoadAudit() {
+  const seq = ++cdrAuditLoadSeq;
+  const want = cdrState.auditFilter || 'all';
+  const statuses = want === 'all' ? CDR_AUDIT_STATUSES : [want];
   try {
-    const d = await api('/api/requests?limit=200').catch(() => ({ entries: [] }));
-    const all = (d.entries || []).filter(e => (e.status || '').startsWith('CDR_'));
+    const pages = await Promise.all(statuses.map(s =>
+      api('/api/logs?status=' + encodeURIComponent(s) + '&limit=200')));
+    const all = pages.flatMap(d => (d && d.logs) || [])
+      .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    if (seq !== cdrAuditLoadSeq) return;
     cdrRenderAudit(all);
-  } catch (e) { toast('Audit load failed: ' + e.message, 'error'); }
+  } catch (e) {
+    if (seq !== cdrAuditLoadSeq) return;
+    // A failed load must not read as "no CDR events".
+    const tbody = document.getElementById('cdr-audit-tbody');
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="color:var(--red)">Could not load CDR events: ${escHtml(e.message || String(e))}</td></tr>`;
+    }
+    toast('Audit load failed: ' + (e.message || String(e)), 'error');
+  }
 }
 
 function cdrAuditFilter(which) {
@@ -13034,7 +13547,34 @@ async function fetchDashboardThreats() {
     setText('d-yara', fmt(t.yara || 0));
     setText('d-dpi',  fmt(t.dpi || 0));
     setText('d-feed', fmt(t.threatFeed || 0));
-    setPosture('engines', 'ok', 'Reporting');
+  } catch(_) {}
+  fetchEnginePosture();
+}
+
+// Engines tile (F-019). The tile used to turn green whenever the block
+// counters above could be fetched, which says the API answered, not that any
+// engine can scan. It now reads engines_ready from /api/security-scan/status:
+// green only when that says "ok", amber for zero YARA rules, an unreachable
+// ClamAV daemon or scan service, or no engine at all. The short text names the
+// first problem; the tooltip carries the full sentence from the server.
+function enginePostureText(er) {
+  const e = er.engines || {};
+  if (e.remote_scanner === 'unreachable') return 'Scan service unreachable';
+  if (e.clamav === 'unreachable') return 'ClamAV unreachable';
+  if (e.yara === 'no_rules') return 'YARA has no rules';
+  if (e.clamav === 'starting' || e.remote_scanner === 'starting') return 'Starting';
+  const ready = Object.keys(e).filter(k => k !== 'remote_scanner' && e[k] === 'ready').length;
+  if (er.state === 'ok') return e.remote_scanner === 'ready' ? 'Remote scanning active' : ready + (ready === 1 ? ' engine active' : ' engines active');
+  return 'No engine active';
+}
+async function fetchEnginePosture() {
+  try {
+    const s = await api('/api/security-scan/status');
+    const er = s && s.engines_ready;
+    if (!er || typeof er !== 'object') { setPosture('engines', 'unknown', 'Unknown'); return; }
+    setPosture('engines', er.state === 'ok' ? 'ok' : 'warn', enginePostureText(er));
+    const el = document.getElementById('po-engines');
+    if (el && er.summary) el.title = er.summary;
   } catch(_) { setPosture('engines', 'unknown', 'Unavailable'); }
 }
 
@@ -13174,8 +13714,10 @@ function renderCountryChart(countries) {
 // Policy: Country & FileProfile support
 // ═══════════════════════════════════════════════════════════════════════════
 // Extend editPolicy to handle new fields
-async function editPolicy(priority) {
-  const r = polRules.find(x => x.priority === priority);
+async function editPolicy(priority, id) {
+  // Resolve by stable id first: rules that share a priority would otherwise
+  // all open the FIRST rule stored at that priority.
+  const r = (id && polRules.find(x => x.id === id)) || polRules.find(x => x.priority === priority);
   if (!r) return;
   // Loading a rule overwrites the whole form - same data loss the
   // cross-view guard protects against, so ask before clobbering edits.
@@ -13203,6 +13745,7 @@ async function editPolicy(priority) {
   document.getElementById('pol-log-traffic').checked = r.logTraffic !== false;
   document.getElementById('pol-comment').value = r.comment || '';
   polRenderProvenance(r);
+  polRenderTieFix(r);
   // Group chip picker
   clearGroupSelection();
   if (r.sourceGroup) selectGroup(r.sourceGroup);
@@ -13229,6 +13772,66 @@ async function editPolicy(priority) {
   polRenderSummary();
 }
 
+// ── Priority-tie resolution (policy_priority_ties diagnostics row) ──
+// Rules that share a priority evaluate in stored order, and drag/move refuse
+// them, so the editor exposes the priority for a tied rule. An id-addressed
+// edit always keeps the stored priority (UpdateByID), so a priority change is
+// saved through the documented ?priority= address, which resolves to the FIRST
+// rule stored at that priority: the field is therefore editable only on that
+// rule, and the save carries the version the rule was loaded at, so a changed
+// rulebase is refused instead of editing a different rule. The server still
+// refuses any new tie (POL-006).
+function polIsEditedRule(r) {
+  if (polEditPriority === null) return false;
+  return _polEditId ? r.id === _polEditId : r.priority === polEditPriority;
+}
+
+function polTieFixVisible() {
+  const row = document.getElementById('pol-tie-row');
+  const inp = document.getElementById('pol-tie-priority');
+  return polEditPriority !== null && !!row && row.style.display !== 'none' && !!inp && !inp.disabled;
+}
+
+function polTieFixPriority(fallback) {
+  if (!polTieFixVisible()) return fallback;
+  const raw = document.getElementById('pol-tie-priority').value.trim();
+  return raw === '' ? fallback : Number(raw);
+}
+
+// polTieFixAddress returns the PUT address for the current edit: ?priority=
+// only when the operator changed the priority of the first tied rule.
+function polTieFixAddress(rule) {
+  if (polTieFixVisible() && rule.priority !== polEditPriority) return 'priority=' + polEditPriority;
+  return _polEditId ? 'id=' + encodeURIComponent(_polEditId) : 'priority=' + polEditPriority;
+}
+
+function polRenderTieFix(r) {
+  const row = document.getElementById('pol-tie-row');
+  if (!row) return;
+  const tied = r ? polRules.filter(x => x.priority === r.priority) : [];
+  if (tied.length < 2) { row.style.display = 'none'; return; }
+  const p = r.priority;
+  const inp = document.getElementById('pol-tie-priority');
+  const hint = document.getElementById('pol-tie-hint');
+  const others = tied.filter(x => x !== r).map(x => '"' + x.name + '"').join(', ');
+  const lead = 'This rule shares priority ' + p + ' with ' + others +
+    '. Rules that share a priority are evaluated in the order the table lists them and cannot be dragged or moved. ';
+  inp.value = p;
+  row.style.display = '';
+  if (tied[0] !== r) {
+    inp.disabled = true;
+    hint.textContent = lead + 'Resolve the tie from the first rule listed at this priority: edit "' + tied[0].name + '" and give it an unused priority.';
+    return;
+  }
+  inp.disabled = false;
+  const prev = polRules.map(x => x.priority).filter(q => q < p).sort((a, b) => b - a)[0];
+  const lo = prev === undefined ? 1 : prev + 1;
+  const free = lo <= p - 1
+    ? (lo === p - 1 ? 'priority ' + lo : 'a priority from ' + lo + ' to ' + (p - 1)) + ' keeps the current evaluation order.'
+    : 'no priority is free just below ' + p + ', so an unused higher priority will evaluate this rule after ' + others + '.';
+  hint.textContent = lead + 'Give this rule an unused priority and save: ' + free;
+}
+
 function clearPolicyForm() {
   _polEditVersion = _polVersion; // a fresh new-rule form is bound to the current version
   _polEditId = null; // and carries no edit-id binding (new-rule mode)
@@ -13236,6 +13839,7 @@ function clearPolicyForm() {
     const el = document.getElementById(id); if (el) el.value = '';
   });
   document.getElementById('pol-priority').value = '';
+  polRenderTieFix(null);
   const pSel = document.getElementById('pol-src-provider');
   if (pSel) pSel.value = '';
   document.getElementById('pol-action').value        = 'Allow';
@@ -13295,7 +13899,7 @@ function fmtProvTime(iso) {
 function polReadForm() {
   const countryStr = document.getElementById('pol-dest-country').value.trim();
   return {
-    priority: polEditPriority !== null ? polEditPriority : nextAutoPriority(),
+    priority: polEditPriority !== null ? polTieFixPriority(polEditPriority) : nextAutoPriority(),
     name:   document.getElementById('pol-name').value.trim(),
     action: document.getElementById('pol-action').value,
     sourceIP:       document.getElementById('pol-src-ip').value.trim(),
@@ -13329,9 +13933,15 @@ function polValidateClient(rule) {
   // polRules carries BOTH stages (/api/policy returns the unified store), so
   // this also flags collisions with Stage-1 auth-rule names - matching the
   // server, which EqualFold-checks all rules.
-  else if (polRules.some(r => r.priority !== rule.priority &&
+  else if (polRules.some(r => !polIsEditedRule(r) && r.priority !== rule.priority &&
       r.name.toLowerCase() === rule.name.toLowerCase())) {
     errs.push(`A rule named "${rule.name}" already exists.`);
+  }
+  if (polTieFixVisible()) {
+    if (!Number.isInteger(rule.priority) || rule.priority < 1) errs.push('Priority must be a whole number of 1 or more.');
+    else if (rule.priority !== polEditPriority && polRules.some(r => r.priority === rule.priority)) {
+      errs.push(`Priority ${rule.priority} is already used by another rule - choose an unused priority.`);
+    }
   }
   if (rule.action === 'Redirect') {
     if (!rule.redirectURL) errs.push('Redirect action requires a redirect URL.');
@@ -13715,6 +14325,19 @@ async function polTestRule(priority) {
   }
 }
 
+// polTieAddressIsMine - a ?priority= save lands on the FIRST rule stored at that
+// priority. After a version conflict the form is re-bound to the new version, so
+// the version check alone no longer proves that rule is still the one loaded
+// here (another admin may have deleted or moved it). Judge it against a rule
+// list at least as new as the version the save will carry; a list newer than
+// that is refused by the server.
+async function polTieAddressIsMine() {
+  if (_polEditVersion > _polVersion) await fetchPolicy();
+  if (_polEditVersion > _polVersion) return false;
+  const first = polRules.find(x => x.priority === polEditPriority);
+  return !!first && first.id === _polEditId;
+}
+
 async function submitPolicyRule() {
   if (polBlockWhileStaged()) return;
   const rule = polReadForm();
@@ -13731,7 +14354,13 @@ async function submitPolicyRule() {
       // Address by stable ULID when the loaded rule has one (reorder-safe:
       // the edit lands on the rule we loaded even if priorities shifted);
       // fall back to priority for legacy rules without an id.
-      const addr = _polEditId ? 'id=' + encodeURIComponent(_polEditId) : 'priority=' + polEditPriority;
+      // polTieFixAddress: id unless the operator changed a tied rule's priority.
+      const addr = polTieFixAddress(rule);
+      if (_polEditId && addr.startsWith('priority=') && !await polTieAddressIsMine()) {
+        polShowFormErrors(['The rulebase changed: "' + rule.name + '" is no longer the first rule at priority ' + polEditPriority +
+          '. Nothing was saved. Cancel, then open the rule again.']);
+        return;
+      }
       await api(polVForEdit('/api/policy?' + addr), {
         method: 'PUT',
         headers: {'Content-Type':'application/json'},
@@ -13998,7 +14627,7 @@ function renderPolicy() {
       <td>${actionBadge(r.action)}</td>
       <td data-hits title="${escHtml(polHitsTitle(r))}" style="text-align:right;font-family:var(--font-mono);font-weight:700;color:var(--accent2)">${fmt(r.hitCount || 0)}</td>
       <td style="text-align:right;white-space:nowrap;position:relative">
-        <button class="btn ghost sm" data-click="editPolicy" data-arg="${r.priority}" style="margin-right:4px">Edit</button>
+        <button class="btn ghost sm" data-click="editPolicy" data-arg="${r.priority}" data-arg2="${escHtml(r.id || '')}" style="margin-right:4px">Edit</button>
         <button class="btn ghost sm" data-click="togglePolActions" data-arg="${r.priority}" title="Actions">⋮</button>
         <div class="pol-actions-menu" id="pol-actions-${r.priority}" style="display:none;background:var(--surface2, #1a2235);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);z-index:9999;min-width:200px;padding:6px 0;font-size:.82rem">
           <div class="pol-act-item" data-click="movePolicy" data-arg="${r.priority}" data-arg2="first">Move to first</div>
@@ -14377,7 +15006,7 @@ async function loadIdPList() {
     const metaLine = p.type === 'ldap' && p.ldap
       ? `<div style="font-size:.77rem;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(p.ldap.url || '')}">Server: <span style="color:var(--text)">${escHtml((p.ldap.url || '').replace(/^ldaps?:\/\//i,''))}</span> · Base DN: <span style="color:var(--text)">${escHtml(p.ldap.baseDn || '')}</span> · <span style="color:${ldapSecurity === 'Plain LDAP' ? '#f87171' : (ldapSecurity === 'LDAPS' ? '#22c55e' : 'var(--text)')}">${ldapSecurity}${p.ldap.tlsSkipVerify ? ' (unverified!)' : ''}</span></div>`
       : p.type === 'oidc' && p.oidc
-      ? `<div style="font-size:.77rem;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(p.oidc.issuer)}">Issuer: <span style="color:var(--text)">${escHtml(p.oidc.issuer)}</span></div>`
+      ? `<div style="font-size:.77rem;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(p.oidc.issuer)}">Issuer: <span style="color:var(--text)">${escHtml(p.oidc.issuer)}</span>${p.oidc.tlsSkipVerify ? ' · <span style="color:#f87171">TLS unverified!</span>' : ''}</div>`
       : p.type === 'saml' && p.saml && p.saml.metadataUrl
         ? `<div style="font-size:.77rem;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Metadata URL configured</div>`
         : p.type === 'saml' && p.saml && !p.saml.metadataUrl
@@ -14645,7 +15274,7 @@ function openIdPModal(p) {
     document.getElementById('idp-groups-claim').value = oidc.groupsClaim  || '';
     document.getElementById('idp-oidc-required-scope').value = oidc.requiredScope || '';
     document.getElementById('idp-oidc-required-audience').value = oidc.requiredAudience || '';
-    document.getElementById('idp-oidc-tls-skip').value = oidc.tlsSkipVerify ? 'true' : '';
+    document.getElementById('idp-oidc-tls-skip').checked = !!oidc.tlsSkipVerify;
     const saml = p.saml || {};
     document.getElementById('idp-meta-url').value    = saml.metadataUrl    || '';
     document.getElementById('idp-meta-xml').value    = saml.metadataXml    || '';
@@ -14699,8 +15328,9 @@ function openIdPModal(p) {
     document.getElementById('idp-modal-title').textContent = 'Add Identity Provider';
     document.getElementById('idp-sp-info').style.display = 'none';
     // Reset form
-    ['idp-name','idp-domains','idp-issuer','idp-client-id','idp-client-secret','idp-scopes','idp-groups-claim','idp-oidc-required-scope','idp-oidc-required-audience','idp-oidc-tls-skip','idp-meta-url','idp-meta-xml','idp-saml-groups','idp-saml-email','idp-saml-nameid-format','idp-saml-name-attr','idp-ldap-server','idp-ldap-port','idp-ldap-basedn','idp-ldap-binddn','idp-ldap-bindpw','idp-ldap-filter','idp-ldap-email-attr','idp-ldap-name-attr','idp-ldap-group-attr','idp-ldap-required-group','idp-ldap-cachettl'].forEach(id => document.getElementById(id).value = '');
+    ['idp-name','idp-domains','idp-issuer','idp-client-id','idp-client-secret','idp-scopes','idp-groups-claim','idp-oidc-required-scope','idp-oidc-required-audience','idp-meta-url','idp-meta-xml','idp-saml-groups','idp-saml-email','idp-saml-nameid-format','idp-saml-name-attr','idp-ldap-server','idp-ldap-port','idp-ldap-basedn','idp-ldap-binddn','idp-ldap-bindpw','idp-ldap-filter','idp-ldap-email-attr','idp-ldap-name-attr','idp-ldap-group-attr','idp-ldap-required-group','idp-ldap-cachettl'].forEach(id => document.getElementById(id).value = '');
     document.getElementById('idp-ldap-skipverify').checked = false;
+    document.getElementById('idp-oidc-tls-skip').checked = false;
     document.getElementById('idp-ldap-sec-ldaps').checked = true;
     document.getElementById('idp-ldap-advanced').open = false;
     document.querySelectorAll('.idp-provider-card').forEach(c => c.classList.remove('selected'));
@@ -14967,7 +15597,7 @@ async function saveIdP() {
       groupsClaim:  document.getElementById('idp-groups-claim').value.trim(),
       requiredScope: document.getElementById('idp-oidc-required-scope').value.trim(),
       requiredAudience: document.getElementById('idp-oidc-required-audience').value.trim(),
-      tlsSkipVerify: document.getElementById('idp-oidc-tls-skip').value === 'true',
+      tlsSkipVerify: document.getElementById('idp-oidc-tls-skip').checked,
     };
     if (clearClientSecret) body.oidc.clientSecret = '';
     else if (clientSecret) body.oidc.clientSecret = clientSecret;
@@ -16853,6 +17483,18 @@ const MAINT_AGENT_POLICY_CHOICES = {
   runtime_recovery: ['off', 'restore_last_gated'],
 };
 
+// The capability each editor control writes (ADR-0066 data-capability
+// binding, read by the legacy GUI extractor): the select for a key sends that
+// key in the PUT /api/maintenance-agent/policy body (submitMaintAgentPolicy,
+// set[key] or unset). One literal per key, so every binding is a string the
+// extractor can read; runtime_recovery claims both runtime keys.
+function maintAgentPolicyBindCapability(sel, key) {
+  if (key === 'reconcile_on_startup') sel.setAttribute('data-capability', 'maint.recovery.reconcile_on_startup');
+  else if (key === 'resume_interrupted_gate') sel.setAttribute('data-capability', 'maint.recovery.resume_interrupted_gate');
+  else if (key === 'runtime_recovery') sel.setAttribute('data-capability', 'maint.recovery.runtime_recovery');
+  else if (key === 'runtime_health_interval') sel.setAttribute('data-capability', 'maint.recovery.runtime_recovery');
+}
+
 // The admin's editor (owner decision D3, milestone 2;
 // docs/engineering/MAINT-RECOVERY-POLICY-WRITE-PATH.md §3.3). A key that
 // config.toml sets is pinned by the host and is not editable; under the
@@ -16894,6 +17536,7 @@ function renderMaintAgentPolicyEditor(policy, data) {
     }
     const sel = document.createElement('select');
     sel.setAttribute('aria-label', label);
+    maintAgentPolicyBindCapability(sel, key);
     const keep = document.createElement('option');
     keep.value = '';
     keep.textContent = 'no change';
@@ -17202,7 +17845,11 @@ function renderTacTrust(d) {
     return '<tr><td>' + escHtml(String(k.key_id)) + active + '</td><td>' + escHtml(String(k.source || '')) +
       '</td><td style="font-family:monospace;font-size:.72rem">' + escHtml(String(k.fingerprint || '')) + '</td></tr>';
   }).join('');
-  el.innerHTML = '<table class="tbl"><thead><tr><th>Key id</th><th>Source</th><th>SHA-256 fingerprint (verify out-of-band)</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  const unresolved = d.active_key_unresolved
+    ? '<p class="hint" role="alert" style="color:var(--red)">No key is active: CULVERT_TAC_ACTIVE_KEY_ID=' + escHtml(JSON.stringify(String(d.active_key_unresolved))) +
+      ' names none of the keys below, so Upload to TAC is refused. Set it to one of these key ids, or unset it to use the first key, then restart.</p>'
+    : '';
+  el.innerHTML = unresolved + '<table class="tbl"><thead><tr><th>Key id</th><th>Source</th><th>SHA-256 fingerprint (verify out-of-band)</th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
 
 async function loadUploads() {
@@ -19525,6 +20172,22 @@ async function loadCARotation() {
       badge.textContent = 'In Progress';
       badge.style.background = 'var(--accent)';
     }
+    // The previous CA is no longer trusted here, so these nodes cannot renew:
+    // the rotation will not finish on its own however long the operator waits.
+    const stranded = r.stranded_nodes || [];
+    const strandedEl = document.getElementById('crot-stranded');
+    strandedEl.style.display = stranded.length ? '' : 'none';
+    strandedEl.textContent = stranded.length
+      ? stranded.length + ' node(s) are locked out: ' + stranded.join(', ') +
+        '. This control plane no longer trusts the previous cluster CA, so they receive no configuration updates and cannot renew. ' +
+        'For each one: Revoke it in the node list, use Enroll Node to generate a token, then run the enrollment command on the node. ' +
+        'A new token is denied until the node is revoked.'
+      : '';
+    if (stranded.length) {
+      badge.textContent = 'Nodes locked out';
+      badge.style.background = 'var(--danger)';
+      document.getElementById('crot-overlap').textContent = 'Not in effect';
+    }
     const pending = r.pending_nodes || [];
     document.getElementById('crot-pending-list').innerHTML = pending.length > 0
       ? 'Pending: ' + pending.map(n => `<code>${escHtml(n)}</code>`).join(', ')
@@ -20206,11 +20869,14 @@ async function loadHA(isCP) {
         // Not failover-ready: an automatic promotion would be refused because
         // this standby holds no fresh copy of the leader's configuration.
         const blocked = r.auto_promote_blocked ? `<br><span style="font-size:.65rem;color:#ef4444">auto-failover blocked: ${escHtml(String(r.auto_promote_blocked))}</span>` : '';
+        // Lease mode: this node's own Control Plane listener is dark, so an
+        // automatic promotion is refused even when the sync is fresh.
+        const listenerBlocked = r.auto_promote_listener_blocked ? `<br><span style="font-size:.65rem;color:#ef4444">auto-failover blocked: ${escHtml(String(r.auto_promote_listener_blocked))}</span>` : '';
         // Leader reachable but its bundles are not being applied: the failure
         // streak stays at 0 by design, so this is the only sign of the stall.
         const refused = r.sync_refused ? `<br><span style="font-size:.65rem;color:#ef4444">leader answers, ${escHtml(String(r.sync_refused))} bundle(s) not applied - replication stalled</span>` : '';
         document.getElementById('ha-sync-val').innerHTML =
-          `<span style="color:${syncColor}">${escHtml(String(failCount))}/${escHtml(String(r.sync_max_fail))} failed</span>${lastOk}${refused}${blocked}`;
+          `<span style="color:${syncColor}">${escHtml(String(failCount))}/${escHtml(String(r.sync_max_fail))} failed</span>${lastOk}${refused}${blocked}${listenerBlocked}`;
       } else {
         syncCard.style.display = 'none';
         syncNote.style.display = 'none';
@@ -20496,6 +21162,32 @@ async function loadClusterMetrics(show) {
   } catch(e) { panel.style.display = 'none'; }
 }
 
+// convRestartState - what a data plane would come back on if it restarted
+// now, from the durability fields its heartbeat reports (PR6). Display only:
+// it never changes "converged". A build that predates the fields reports
+// durability_reported=false; its zero/false values mean unknown, not lost.
+function convRestartState(n) {
+  if (!n || !n.reporting || !n.durability_reported) {
+    return { text: 'Unknown', color: 'var(--muted)',
+      hint: 'This node does not report restart durability (older build or no telemetry).' };
+  }
+  if (!n.stores_durable) {
+    return { text: 'Not durable', color: '#ef4444',
+      hint: 'A configuration store write on this node has not landed on disk. Check its config_store_durability diagnostics row.' };
+  }
+  const lg = Number(n.last_good_version) || 0, cv = Number(n.config_version) || 0;
+  if (lg < cv) {
+    return { text: 'Would revert to v' + lg, color: '#f59e0b',
+      hint: 'Enforcing v' + cv + ' but its last-known-good file holds v' + lg + '. Check its dp_last_known_good_config diagnostics row.' };
+  }
+  return { text: 'Durable (v' + lg + ')', color: '#22c55e',
+    hint: 'A restart re-applies the version this node enforces.' };
+}
+
+function convRestartCellHTML(st) {
+  return '<td style="color:' + st.color + '" title="' + escHtml(st.hint) + '">' + escHtml(st.text) + '</td>';
+}
+
 // Config-sync fleet convergence (T3 P1). Read-only: which DPs are current,
 // which lag, which drifted (at the CP version but a different blocklist
 // fingerprint). CP-only panel.
@@ -20518,7 +21210,8 @@ async function loadClusterConvergence(show) {
       return;
     }
     nodes.sort((a,b) => (a.converged === b.converged) ? (b.versions_behind - a.versions_behind) : (a.converged ? 1 : -1));
-    let html = '<table class="table" style="font-size:.82rem"><thead><tr><th>Node</th><th>Version</th><th>Behind</th><th>Status</th></tr></thead><tbody>';
+    let html = '<table class="table" style="font-size:.82rem"><thead><tr><th>Node</th><th>Version</th><th>Behind</th><th>Status</th>'
+      + '<th title="What this node would enforce if it restarted now">Restart</th></tr></thead><tbody>';
     nodes.forEach(n => {
       let status, color;
       if (!n.reporting) { status = 'No telemetry'; color = 'var(--muted)'; }
@@ -20528,7 +21221,8 @@ async function loadClusterConvergence(show) {
       html += '<tr><td>' + escHtml(n.node_id) + '</td>'
         + '<td>v' + (n.config_version || 0) + '</td>'
         + '<td>' + (n.versions_behind || 0) + '</td>'
-        + '<td style="color:' + color + '">' + status + '</td></tr>';
+        + '<td style="color:' + color + '">' + status + '</td>'
+        + convRestartCellHTML(convRestartState(n)) + '</tr>';
     });
     html += '</tbody></table>';
     el.innerHTML = html;

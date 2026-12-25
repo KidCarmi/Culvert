@@ -33,7 +33,7 @@ func loadScanning(cfg scanningStartupConfig, ctx context.Context) *ScanService {
 	return startScanServiceSidecar(ctx, cfg.SvcListenAddr)
 }
 
-// loadScanExclusions loads the admin-managed scan allowlist. It runs in BOTH
+// loadScanExclusions loads the admin-managed scan exclusions. It runs in BOTH
 // scanning modes, which is the CHAOS-53 fix: it used to run only on the local
 // branch, so a sidecar deployment never loaded the file — and, because
 // scanexcl.Store learns its path from Load, never had one to save to either.
@@ -65,6 +65,11 @@ func startThreatFeedIfEnabled(cfg scanningStartupConfig, ctx context.Context) {
 	// a failure leaves the node enforcing with no threat intelligence at all —
 	// is exactly the one the observer must not miss.
 	noteThreatFeedConfigured()
+	// The operator's saved choice of lists is restored later in startup
+	// (LoadAdminSettings). Scheduled rounds wait for it, so a node restarting
+	// with a list turned off sends that supplier nothing from the defaults.
+	// Released in loadPersistentAdminState.
+	globalThreatFeed.HoldSources()
 	globalThreatFeed.Start(ctx)
 	logger.Printf("ThreatFeed: sync every %s, db=%q", cfg.SyncInterval, cfg.FeedDB)
 }

@@ -23,5 +23,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "vite.config.ts", "e2e"]
+  "include": ["src", "vite.config.ts", "vite-bundle-inventory.ts", "e2e"]
 }

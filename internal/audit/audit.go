@@ -173,23 +173,44 @@ func countWriteErrorsN(path string, n int, err error) {
 	if n <= 0 {
 		return
 	}
-	atomic.AddInt64(&writeErrors, int64(n))
-	if writeErrLogged.CompareAndSwap(false, true) {
-		// CWE-117: the error text embeds the operator-configured path and, for
-		// a wrapped syscall error, arbitrary OS-supplied bytes. Sanitise it
-		// before it reaches the log line, per the project logging convention.
-		detail := ""
-		if err != nil {
-			detail = obs.Sanitize(err.Error())
-		}
-		obs.Printf("ERROR audit log: persistent write failed — the durable audit trail is incomplete (further failures counted silently): %q", detail)
+	chargeWriteErrors(n)
+	logFirstWriteFailure(err)
+	notifyWriteFailure(path, err)
+}
+
+// chargeWriteErrors adds n entries to the durable-write loss counter. It is the
+// only writer of that counter, so every loss in this package is one call here.
+func chargeWriteErrors(n int) { atomic.AddInt64(&writeErrors, int64(n)) }
+
+// logFirstWriteFailure emits the generic failing-sink line for the FIRST write
+// failure of the process and nothing afterwards (see the counter's contract
+// above: a failing disk fails every write, and the counter carries the
+// magnitude). A loss that is its own one-off event and would be SILENCED by
+// this gate must not come through here — see chargeDiscardedBacklog.
+func logFirstWriteFailure(err error) {
+	if !writeErrLogged.CompareAndSwap(false, true) {
+		return
 	}
-	if p := writeFailObserver.Load(); p != nil {
-		func() {
-			defer func() { _ = recover() }()
-			(*p)(path, err)
-		}()
+	// CWE-117: the error text embeds the operator-configured path and, for
+	// a wrapped syscall error, arbitrary OS-supplied bytes. Sanitise it
+	// before it reaches the log line, per the project logging convention.
+	detail := ""
+	if err != nil {
+		detail = obs.Sanitize(err.Error())
 	}
+	obs.Printf("ERROR audit log: persistent write failed — the durable audit trail is incomplete (further failures counted silently): %q", detail)
+}
+
+// notifyWriteFailure latches the failing-sink state in the storage-health
+// plane. Never panics on a panicking observer: audit loss must not take down
+// the admin plane it is recording.
+func notifyWriteFailure(path string, err error) {
+	p := writeFailObserver.Load()
+	if p == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	(*p)(path, err)
 }
 
 // siem is the SIEM-forwarding hook (nil = disabled). Set once at main's init;
@@ -248,12 +269,23 @@ func Init(path string) error {
 //
 // It also ends any pending deferred open (deferred.go): after the shutdown
 // hook has run, no later attempt may publish a file that nothing would close.
+// Ending it DESTROYS the backlog that open was keeping, so this is the exit
+// where a gap in the durable trail becomes permanent, and it is charged and
+// logged (CHAOS-134). Before that it was the one uncounted exit in a package
+// whose contract is "count EVERY failure": a node whose configured audit log
+// was still unopenable at exit lost up to MaxRing admin-action records while
+// WriteErrors read 0 and nothing was written anywhere. The log closer runs
+// AFTER this hook (main_shutdown.go), so the line reaches the operator's log
+// file and outlives the process.
 func Close() error {
 	mu.Lock()
 	closed = true
-	deferredPath, backlog, backlogDropped = "", nil, 0
+	lostPath, lost := discardBacklogLocked()
 	c := persistC
 	mu.Unlock()
+	// Charged outside mu, and BEFORE the sink is closed: the charge only
+	// counts and logs, and it must not be ordered behind a Close that blocks.
+	chargeDiscardedBacklog(lostPath, lost)
 	if c == nil {
 		return nil
 	}

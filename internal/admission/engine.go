@@ -134,12 +134,9 @@ func (s *prefixSet) empty() bool {
 }
 
 // contains reports whether any CIDR in the set covers addr, which MUST already
-// be Unmap()ped (see ipFilterView.contains for why). Allocation-free on the
-// reachable path.
-//
-// ipStr is the probe's original textual form and is used ONLY by the
-// unreachable oddNets fallback, which needs a net.IP to call Contains.
-func (s *prefixSet) contains(addr netip.Addr, ipStr string) bool {
+// be Unmap()ped and carry no zone (see ParseClientAddr for why).
+// Allocation-free on the reachable path.
+func (s *prefixSet) contains(addr netip.Addr) bool {
 	lens := s.v4Lens
 	if !addr.Is4() {
 		lens = s.v6Lens
@@ -155,10 +152,7 @@ func (s *prefixSet) contains(addr netip.Addr, ipStr string) bool {
 	}
 
 	if len(s.oddNets) > 0 {
-		ip := net.ParseIP(ipStr)
-		if ip == nil {
-			return false
-		}
+		ip := net.IP(addr.AsSlice())
 		for _, n := range s.oddNets {
 			if n.Contains(ip) {
 				return true
@@ -276,26 +270,15 @@ func (v *ipFilterView) contains(ipStr string) bool {
 	if len(v.singles) == 0 && v.nets.empty() {
 		return false
 	}
-	addr, err := netip.ParseAddr(ipStr)
-	if err != nil {
+	addr, ok := ParseClientAddr(ipStr)
+	if !ok {
 		return false
 	}
-	// net.ParseIP — what this path used before — rejects a zoned address
-	// outright, and a rejected parse means "matches nothing". netip.ParseAddr
-	// accepts zones, so drop them here to keep the previous verdict.
-	if addr.Zone() != "" {
-		return false
-	}
-	// An IPv4-mapped IPv6 address ("::ffff:10.0.0.1") is an IPv4 address to
-	// net.IP.String() and to net.IPNet.Contains (both go through To4). Unmap
-	// so it keeps matching v4 entries and keeps NOT matching v6 ones.
-	addr = addr.Unmap()
-
 	if _, ok := v.singles[addr]; ok {
 		return true
 	}
 
-	return v.nets.contains(addr, ipStr)
+	return v.nets.contains(addr)
 }
 
 // SetMode sets the IP-filter mode. Valid values are "allow" (allowlist),
@@ -378,15 +361,64 @@ func (f *IPFilter) AddAll(entries []string) []InvalidIPEntry {
 	return invalid
 }
 
+// SavedIPFilter is the IP filter as admin_settings.json stores it. Main decodes
+// the file (internal/adminsettings) and hands the fields over; the restore
+// DECISION — what a stored value does to a live filter — is ApplySaved's, so
+// the boot path and a test that reloads the file make the same one.
+type SavedIPFilter struct {
+	// Saved marks a mode and list an admin saved (ip_filter_saved): they are
+	// authoritative, an off mode or an empty list included. False is a file
+	// written before the marker existed.
+	Saved   bool
+	Mode    string
+	Entries []string
+}
+
+// ApplySaved restores s onto the filter:
+//
+//   - Saved: the stored mode and entries REPLACE the start-up ones, so "" (off)
+//     or an empty list an admin saved wins over the config.yaml seed;
+//   - not Saved, empty Mode: nothing is restored. The filter keeps its start-up
+//     mode and entries, and s.Entries are ignored;
+//   - not Saved, non-empty Mode: the mode is installed verbatim (an unknown one
+//     fails closed in Allowed) and s.Entries are APPENDED to the entries
+//     already present.
+//
+// Invalid entries are skipped and returned, as AddAll reports them. Mode and
+// entries are always installed under ONE lock with ONE view publish. The
+// legacy branch used to be SetMode then AddAll in main, which published twice
+// and briefly exposed the new mode with the old entry list.
+func (f *IPFilter) ApplySaved(s SavedIPFilter) []InvalidIPEntry {
+	if s.Saved {
+		return f.Replace(s.Mode, s.Entries)
+	}
+	if s.Mode == "" {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mode = s.Mode
+	var invalid []InvalidIPEntry
+	for _, entry := range s.Entries {
+		if err := f.addLocked(entry); err != nil {
+			invalid = append(invalid, InvalidIPEntry{Entry: entry, Err: err})
+		}
+	}
+	f.publishView()
+	return invalid
+}
+
 // addLocked inserts entry into the authoritative write-side state WITHOUT
 // publishing. Callers must hold mu for writing and MUST publishView before
 // releasing it.
 func (f *IPFilter) addLocked(entry string) error {
-	if _, cidr, err := net.ParseCIDR(entry); err == nil {
+	cidr, single, err := parseIPEntry(entry)
+	switch {
+	case err != nil:
+		return err
+	case cidr != nil:
 		f.nets = append(f.nets, cidr)
-		return nil
-	}
-	if ip := net.ParseIP(entry); ip != nil {
+	default:
 		// Lazy init, exactly as addExemptionLocked does: a bare IPFilter{}
 		// composite literal compiles anywhere (its fields are unexported, so
 		// it is the only literal form outside this package), and a nil map here
@@ -396,10 +428,34 @@ func (f *IPFilter) addLocked(entry string) error {
 		if f.single == nil {
 			f.single = map[string]bool{}
 		}
-		f.single[ip.String()] = true
-		return nil
+		f.single[single] = true
 	}
-	return &net.AddrError{Err: "invalid IP or CIDR", Addr: entry}
+	return nil
+}
+
+// parseIPEntry is the ONE parse rule for a filter or exemption entry: a CIDR
+// ("10.0.0.0/8") yields its network, a plain IP ("1.2.3.4") its canonical
+// text, anything else the *net.AddrError Add and AddExemption have always
+// returned. Pure: it touches no filter state.
+func parseIPEntry(entry string) (cidr *net.IPNet, single string, err error) {
+	if _, n, perr := net.ParseCIDR(entry); perr == nil {
+		return n, "", nil
+	}
+	if ip := net.ParseIP(entry); ip != nil {
+		return nil, ip.String(), nil
+	}
+	return nil, "", &net.AddrError{Err: "invalid IP or CIDR", Addr: entry}
+}
+
+// ValidateIPEntry reports whether entry is an IP or CIDR that IPFilter.Add,
+// AddAll, Replace, ReplaceEntries and RateLimiter.AddExemption accept, with
+// exactly the error they would return. It is the same parse rule, not a copy,
+// so a caller that must refuse a whole request before applying ANY of it (POST
+// /api/security) can validate every entry first and know the mutators that
+// follow will reject none of them.
+func ValidateIPEntry(entry string) error {
+	_, _, err := parseIPEntry(entry)
+	return err
 }
 
 // canonicalEntry maps an entry spelling to the key Add stores it under: a CIDR
@@ -461,6 +517,31 @@ func (f *IPFilter) Replace(mode string, entries []string) []InvalidIPEntry {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mode = mode
+	return f.replaceEntriesLocked(entries)
+}
+
+// ReplaceEntries installs entries as the filter's ENTIRE entry set, keeping
+// its mode, under ONE writer lock with ONE publish. Every previous entry is
+// discarded; a nil or empty slice clears the list (an emptied allowlist denies
+// everything, an emptied blocklist admits everything). Invalid entries are
+// skipped and returned, as Replace reports them.
+//
+// This is the primitive behind POST /api/security {"ipList": [...]} when the
+// request does not also set the mode. Reading Mode() and then calling
+// Replace(mode, ...) from the caller would lose a concurrent SetMode between
+// the two; ClearAll followed by AddAll would publish an empty list in between
+// (deny-all for an allowlist, admit-all for a blocklist) for as long as AddAll
+// takes to parse the new list. Readers observe the previous entry set or the
+// new one, never an intermediate.
+func (f *IPFilter) ReplaceEntries(entries []string) []InvalidIPEntry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.replaceEntriesLocked(entries)
+}
+
+// replaceEntriesLocked discards every entry, adds entries and publishes once.
+// Callers must hold mu for writing.
+func (f *IPFilter) replaceEntriesLocked(entries []string) []InvalidIPEntry {
 	f.nets = nil
 	f.single = map[string]bool{}
 	var invalid []InvalidIPEntry
@@ -816,7 +897,9 @@ func (r *RateLimiter) IsExempt(ip string) bool {
 	}
 	// net.ParseIP — what this path used before — rejects a zoned address
 	// outright, and a rejected parse means "exempt nothing". netip.ParseAddr
-	// accepts zones, so drop them here to keep the previous verdict.
+	// accepts zones, so drop them here to keep the previous verdict. The IP
+	// filter does match a link-local peer (ParseClientAddr); widening an
+	// exemption is a separate decision.
 	addr, err := netip.ParseAddr(ip)
 	if err != nil || addr.Zone() != "" {
 		return false
@@ -824,7 +907,7 @@ func (r *RateLimiter) IsExempt(ip string) bool {
 	// An IPv4-mapped IPv6 address is an IPv4 address to net.IPNet.Contains
 	// (which goes through To4). Unmap so it keeps matching v4 CIDRs and keeps
 	// NOT matching v6 ones.
-	return v.nets.contains(addr.Unmap(), ip)
+	return v.nets.contains(addr.Unmap())
 }
 
 // AddExemption adds an IP or CIDR to the rate-limit exempt list.
@@ -874,18 +957,19 @@ func (r *RateLimiter) AddExemptions(entries []string) []InvalidIPEntry {
 // WITHOUT publishing. Callers must hold exemptMu for writing and MUST
 // publishExemptViewLocked before releasing it.
 func (r *RateLimiter) addExemptionLocked(entry string) error {
-	if _, cidr, err := net.ParseCIDR(entry); err == nil {
+	cidr, single, err := parseIPEntry(entry)
+	switch {
+	case err != nil:
+		return err
+	case cidr != nil:
 		r.exemptNets = append(r.exemptNets, cidr)
-		return nil
-	}
-	if ip := net.ParseIP(entry); ip != nil {
+	default:
 		if r.exemptIPs == nil {
 			r.exemptIPs = map[string]bool{}
 		}
-		r.exemptIPs[ip.String()] = true
-		return nil
+		r.exemptIPs[single] = true
 	}
-	return &net.AddrError{Err: "invalid IP or CIDR", Addr: entry}
+	return nil
 }
 
 // RemoveExemption removes an IP or CIDR from the rate-limit exempt list.
@@ -959,6 +1043,50 @@ func (r *RateLimiter) Configure(limit int, window time.Duration) {
 	r.limit.Store(int64(limit))
 	r.window.Store(int64(window))
 	r.enabled.Store(limit > 0)
+}
+
+// SavedRateLimit is the per-IP rate limit as admin_settings.json stores it:
+// RPM requests per minute (0 = off) and the exempt list. As with SavedIPFilter,
+// main decodes and the owner decides.
+type SavedRateLimit struct {
+	// Saved marks a limit an admin saved (rate_limit_saved): a stored 0 is an
+	// explicit off. It covers RPM only; the exemptions have no saved marker.
+	Saved      bool
+	RPM        int
+	Exemptions []string
+}
+
+// Refused reports whether ApplySaved keeps the start-up limit because the
+// stored one is invalid: an admin-saved negative value. No door can save one,
+// so it comes from a hand-edited file, which must not disable the limiter.
+func (s SavedRateLimit) Refused() bool { return s.Saved && s.RPM < 0 }
+
+// ApplySaved restores s onto the limiter:
+//
+//   - RPM > 0 configures RPM requests per minute (retained counts are kept, as
+//     Configure always does);
+//   - Saved with RPM 0 turns the limiter off, even when config.yaml or a flag
+//     set a limit;
+//   - otherwise (a Refused value, or a file without the marker holding 0 or
+//     less) the start-up limit stays.
+//
+// The exemptions are APPENDED to those already present whatever the limit.
+// Every save writes them, so one added while rate limiting was off must come
+// back too: gating it on a positive limit dropped it at start, let the next
+// save write the empty list over it and, on a control plane, published that
+// empty list to every data plane (CLU-010; the exemptions have no per-list
+// saved marker, so a missing or quarantined settings file leaves them empty).
+//
+// Invalid exemptions are skipped and returned, as AddExemptions reports them.
+func (r *RateLimiter) ApplySaved(s SavedRateLimit) []InvalidIPEntry {
+	switch {
+	case s.Refused():
+	case s.RPM > 0:
+		r.Configure(s.RPM, time.Minute)
+	case s.Saved:
+		r.Configure(0, time.Minute)
+	}
+	return r.AddExemptions(s.Exemptions)
 }
 
 // Enabled reports whether local rate limiting is configured.

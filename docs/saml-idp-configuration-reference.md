@@ -78,6 +78,7 @@ The Diagnostics page (`/api/diagnostics`, or **Infrastructure -> Diagnostics**) 
 |---|---|
 | `saml_base_url` | Warns when an enabled SAML IdP has no explicit `proxy.base_url`, uses localhost, or uses non-HTTPS; fails when the configured value is not an absolute URL or carries a query, fragment, or userinfo component |
 | `saml_state_posture` | Warns when SAML is enabled on a clustered/load-balanced node because RelayState is node-local |
+| `saml_idp_signing_cert` | Warns when the last usable signing certificate in a provider's IdP metadata expires within 30 days; fails once it has expired, because sign-in through that provider is then rejected |
 
 Reverse proxy checklist:
 

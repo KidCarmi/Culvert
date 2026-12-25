@@ -21,6 +21,11 @@
 //     anything changed in between, the sample is discarded: a probe result is
 //     evidence only about the container it was taken against.
 //
+// A failed gate whose every failing critical row is scoped to the environment
+// is recorded unhealthy with its own reason (not_ready_environment): the node
+// is not serving, and nothing in that answer is evidence against the image, so
+// the runtime recovery's trigger does not count it (CHAOS-132).
+//
 // A gate that passed with identity unchanged is `gated` and, when the image
 // has a validated allow-listed reference, becomes last_good.json. Nothing else
 // writes that file, so an unhealthy, unknown or stale observation never
@@ -77,6 +82,7 @@ const (
 	obsReasonNotRunning           = "container_not_running"
 	obsReasonProbeError           = "probe_error"
 	obsReasonNotReady             = "not_ready"
+	obsReasonNotReadyEnv          = "not_ready_environment"
 	obsReasonGateOK               = "gate_passed"
 	obsReasonGateOKNoRef          = "gate_passed_no_validated_ref"
 	obsReasonGateOKGoodUnwritable = "gate_passed_last_good_unwritable"
@@ -200,6 +206,14 @@ func (s *Server) observeOnce(ctx context.Context) string {
 	switch {
 	case perr != nil || hr == nil:
 		return s.keep(before.sample(runtimehealth.StateUnknown, obsReasonProbeError, ""))
+	case hr.EnvironmentOnly():
+		// The node is unhealthy — the state says so, and the operator's
+		// signal is unchanged — but every critical row that failed is
+		// outside this image (CHAOS-132), so this sample is not evidence
+		// against it. The recovery's trigger counts only obsReasonNotReady,
+		// so a clamd outage no longer puts back an older proxy that cannot
+		// fix a daemon in another container.
+		return s.keep(before.sample(runtimehealth.StateUnhealthy, obsReasonNotReadyEnv, hr.ReadyDetail))
 	case !hr.ReadyOK:
 		return s.keep(before.sample(runtimehealth.StateUnhealthy, obsReasonNotReady, hr.ReadyDetail))
 	}

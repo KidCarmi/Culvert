@@ -39,10 +39,10 @@ M = [
   'idOK := rule.SourceIdentity == "" || strings.EqualFold(rule.SourceIdentity, identity)', 'idOK := rule.SourceIdentity == "" || rule.SourceIdentity == identity'),
  ("M12", "invalid-host refusal removed on enforcement", "proxy.go",
   "\tnormHost, ok := destNormHost, destNormOK\n\tif !ok {", "\tnormHost, ok := destNormHost, destNormOK\n\tif false && !ok {"),
- ("M13a", "source CIDR match no longer unmaps the client (first site)", "policy.go",
-  ("FIRST", 'return err == nil && addr.Zone() == "" && p.Contains(addr.Unmap())'), 'return err == nil && addr.Zone() == "" && p.Contains(addr)'),
- ("M13b", "source CIDR match no longer unmaps the client (second site)", "policy.go",
-  ("LAST", 'return err == nil && addr.Zone() == "" && p.Contains(addr.Unmap())'), 'return err == nil && addr.Zone() == "" && p.Contains(addr)'),
+ # M13a and M13b in RESULTS.md mutated two copies of this parse; both sites now
+ # call the one shared parser.
+ ("M13", "source match no longer unmaps the client", "internal/admission/clientaddr.go",
+  "return addr.Unmap(), true", "return addr, true"),
  ("M14", "group names no longer trimmed before comparison", "policy.go",
   "strings.EqualFold(strings.TrimSpace(g), name)", "strings.EqualFold(g, name)"),
  # M15-M17 each undo one of the three fixes this verifier led to (#2055, #2053, #2050).

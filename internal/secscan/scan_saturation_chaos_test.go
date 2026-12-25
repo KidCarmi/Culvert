@@ -247,7 +247,7 @@ func TestChaos_InnerScanNeverLaundersAnOverrunIntoClean(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // budget already gone when the scan reports
 
-	res := ss.scanBodyInner(ctx, data, hash, nil)
+	res, _ := ss.scanBodyInner(ctx, data, hash, nil)
 	if res == nil || !res.Blocked || res.Source != "timeout" {
 		t.Fatalf("a scan completing outside its budget must fail closed, got %+v", res)
 	}

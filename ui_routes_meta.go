@@ -204,7 +204,7 @@ var uiRoutes = []uiRouteMetadata{
 		}},
 	{Path: "/api/fileblock", Handler: "apiFileblock", Domain: "policy", Public: false,
 		Methods: []uiRouteMethod{
-			{Method: "GET", MinRole: RoleViewer, Note: "GET branch protected by uiAuthMiddleware; no explicit requireRole call observed"},
+			{Method: "GET", MinRole: RoleViewer},
 			{Method: "POST", MinRole: RoleOperator, Mutating: true, AuditExpected: true},
 			{Method: "DELETE", MinRole: RoleOperator, Mutating: true, AuditExpected: true},
 		}},
@@ -221,7 +221,7 @@ var uiRoutes = []uiRouteMetadata{
 		}},
 	{Path: "/api/rewrite", Handler: "apiRewrite", Domain: "policy", Public: false,
 		Methods: []uiRouteMethod{
-			{Method: "GET", MinRole: RoleViewer, Note: "GET branch protected by uiAuthMiddleware; no explicit requireRole call observed"},
+			{Method: "GET", MinRole: RoleViewer},
 			{Method: "POST", MinRole: RoleOperator, Mutating: true, AuditExpected: true},
 			{Method: "DELETE", MinRole: RoleOperator, Mutating: true, AuditExpected: true},
 		}},
@@ -511,6 +511,12 @@ var uiRoutes = []uiRouteMetadata{
 	{Path: "/api/security-scan/feeds/sync", Handler: "apiSecFeedsSync", Domain: "security", Public: false,
 		Methods: []uiRouteMethod{{Method: "POST", MinRole: RoleAdmin, Mutating: true, AuditExpected: true,
 			Note: "manual threat-feed sync; auditEvent added per C1.5 audit §3.2"}}},
+	{Path: "/api/security-scan/feeds/sources", Handler: "apiSecFeedSources", Domain: "security", Public: false,
+		Methods: []uiRouteMethod{
+			{Method: "GET", MinRole: RoleViewer},
+			{Method: "POST", MinRole: RoleAdmin, Mutating: true, AuditExpected: true,
+				Note: "which third-party lists this node fetches and the operator's URLhaus Auth-Key; node-local, no config version (credential-bearing, like /api/metrics-config)"},
+		}},
 	{Path: "/api/security-scan/feeds/domain-allowlist", Handler: "apiDomainAllowlist", Domain: "security", Public: false,
 		Methods: []uiRouteMethod{
 			{Method: "GET", MinRole: RoleViewer},

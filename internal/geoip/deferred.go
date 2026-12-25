@@ -56,13 +56,14 @@ func DeferredLoadPending() string {
 // publishIfUnloaded installs r as the live reader only when none is loaded,
 // reporting whether it did. The lock is released by defer so a panic cannot
 // leave geoDBMu held behind a recovered caller.
-func publishIfUnloaded(r *geoip2.Reader, built time.Time) bool {
+func publishIfUnloaded(r *geoip2.Reader, resolved string, built time.Time) bool {
 	geoDBMu.Lock()
 	defer geoDBMu.Unlock()
 	if geoDB != nil {
 		return false
 	}
 	geoDB = r
+	geoDBPath = resolved
 	geoDBBuilt = built
 	geoLoadErr = ""
 	geoLoadAt = time.Now()
@@ -94,13 +95,13 @@ func TryDeferredLoad() (path string, loaded bool, err error) {
 		deferredPath = ""
 		return path, false, nil
 	}
-	r, err := geoip2.Open(path)
+	r, resolved, err := openContained(path)
 	if err != nil {
 		recordLoadError(err)
 		return path, false, fmt.Errorf("geoip database open %s: %w", path, err)
 	}
 	deferredPath = ""
-	if !publishIfUnloaded(r, readerBuildTime(r)) {
+	if !publishIfUnloaded(r, resolved, readerBuildTime(r)) {
 		// A database was loaded while the open was in flight. r was never
 		// published, so no lookup holds it and closing it is safe.
 		_ = r.Close()
@@ -118,10 +119,18 @@ func ResetForTest() {
 	deferredMu.Unlock()
 	geoDBMu.Lock()
 	geoDB = nil
+	geoDBPath = ""
 	geoDBBuilt = time.Time{}
 	geoLoadErr = ""
 	geoLoadAt = time.Time{}
 	geoDBMu.Unlock()
+	// CHAOS-150: the degradation latch is process-global state like the reader
+	// itself, so a test that leaves it set would silently disable the engine for
+	// every later test in the binary. Cleared here, where every other piece of
+	// that state is cleared, rather than in a separate helper a new test could
+	// forget to call.
+	geoDegraded.Store(false)
+	geoMemFaults.Store(0)
 	geo.mu.Lock()
 	geo.cache = make(map[string]*geoResult)
 	geo.mu.Unlock()

@@ -17,6 +17,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/secscan"
+	"github.com/KidCarmi/Culvert/internal/upstream"
 )
 
 // ─── Per-rule hit counter ────────────────────────────────────────────────────
@@ -425,6 +426,34 @@ func startHitCounterPersistence(ctx context.Context, path string) <-chan struct{
 	return done
 }
 
+// flushHitCountersOnShutdown is the shutdown half of startHitCounterPersistence.
+// It waits until the saver goroutine (saverDone) has made its on-cancel save
+// and exited, then saves once more. Two reasons:
+//
+//   - Durability: the saver's final save runs in its own goroutine, and the
+//     process may exit as soon as the shutdown sequence returns. Waiting here
+//     keeps the process alive until that save has landed.
+//   - Completeness: the saver saves when the lifecycle ctx is cancelled, which
+//     is early in the shutdown, before the listeners stop and tunnels drain.
+//     This save runs after the drain, so hits recorded meanwhile persist too.
+//
+// It saves only after the saver has exited, so the two never write the file
+// concurrently. If ctx expires first, it returns ctx's error without saving:
+// the saver may still be writing, and the registry logs the abandonment.
+// A nil saverDone or empty path (saver never started) is a no-op.
+func flushHitCountersOnShutdown(ctx context.Context, saverDone <-chan struct{}, path string) error {
+	if saverDone == nil || path == "" {
+		return nil
+	}
+	select {
+	case <-saverDone:
+	case <-ctx.Done():
+		return fmt.Errorf("hit counters: the saver's final save did not finish: %w", ctx.Err())
+	}
+	saveHitCounters(path)
+	return nil
+}
+
 // RestoreHitCounts copies persisted hit counter values + lastHit from ruleMet
 // back into the matching PolicyRule fields. Called once at startup after both
 // policyStore.Load() and loadHitCounters() have run. Lock order (ruleMet then
@@ -488,9 +517,14 @@ func (rm *ruleMetrics) WritePrometheus(w *strings.Builder) {
 	w.WriteString("# TYPE culvert_policy_rule_hits_total counter\n")
 	for _, name := range rm.order {
 		ctr := rm.hits[name]
-		// Sanitise label value: escape backslash, double-quote, newline.
-		safe := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(name)
-		fmt.Fprintf(w, "culvert_policy_rule_hits_total{rule=%q} %d\n", safe, atomic.LoadInt64(ctr))
+		// The exposition format allows exactly three escapes in a label value
+		// (backslash, double-quote, newline) and requires valid UTF-8. The
+		// value is written between plain quotes, NOT with %q: Go quoting adds
+		// escapes of its own (\t, \u00a0, \x01) for a rule name holding a tab
+		// or a non-breaking space, and a scraper rejects the whole response on
+		// the first escape it does not know.
+		safe := promLabelEscaper.Replace(strings.ToValidUTF8(name, "\uFFFD"))
+		fmt.Fprintf(w, "culvert_policy_rule_hits_total{rule=\"%s\"} %d\n", safe, atomic.LoadInt64(ctr))
 	}
 }
 
@@ -774,6 +808,56 @@ func (h *latencyHistogram) WritePrometheus(w *strings.Builder) { //nolint:errche
 // metricsToken is the Bearer token required to access /metrics.
 // Empty string = open access (backward-compatible default; not recommended).
 var metricsToken string
+
+// writeLogStoreMetrics emits the request-history store's health series.
+//
+// Extracted from handleMetrics rather than inlined with the rest: CHAOS-149
+// added the runtime-degradation term to the `available` gauge, and the metrics
+// handler is already well past the cognitive-complexity threshold, so the block
+// that grew is the block that moves out. Behaviour is unchanged — same series,
+// same order, same HELP text.
+func writeLogStoreMetrics(w io.Writer) {
+	// CHAOS-62: request-history store health, the same triple for the same
+	// reasons. `available` is 0 both when history saving is off and when the
+	// store failed to open — the `request_history` diagnostics row distinguishes
+	// them, while an alerting rule that only cares "is history being saved?"
+	// needs a single series. `quarantined_copies` keeps an incident visible
+	// across restarts even after the store self-healed.
+	lsh := logStoreHealthState()
+	lsAvailable, lsRecovered := 0, 0
+	// CHAOS-149: this gauge's contract is "open and SAVING HISTORY", and it was
+	// sourced purely from the lifecycle record — so a store whose mapped files
+	// the volume damaged at 03:00 kept reporting 1 while every write was
+	// dropped and every query refused. A latched runtime degradation is
+	// reported as 0, which is what the HELP text already promised.
+	if lsh.Available && !lsh.RuntimeDegraded {
+		lsAvailable = 1
+	}
+	if lsh.Recovered {
+		lsRecovered = 1
+	}
+	_, _ = fmt.Fprintf(w, `# HELP culvert_logstore_available 1 when the request-history store is open and saving history
+# TYPE culvert_logstore_available gauge
+culvert_logstore_available %d
+
+# HELP culvert_logstore_recovered 1 when a damaged request-history store was quarantined and re-created during this process's lifetime
+# TYPE culvert_logstore_recovered gauge
+culvert_logstore_recovered %d
+
+# HELP culvert_logstore_quarantined_copies Quarantined (.corrupt.*) copies of the request-history store still on the data volume
+# TYPE culvert_logstore_quarantined_copies gauge
+culvert_logstore_quarantined_copies %d
+
+# HELP culvert_logstore_memory_faults_total Contained memory faults reading the request-history store's mapped files; non-zero means the data volume damaged the store while it was open and history is neither saved nor queryable until this node restarts
+# TYPE culvert_logstore_memory_faults_total counter
+culvert_logstore_memory_faults_total %d
+`,
+		lsAvailable,
+		lsRecovered,
+		lsh.ResidualCopies,
+		lsh.RuntimeMemoryFaults,
+	)
+}
 
 // handleMetrics serves Prometheus-compatible text metrics on GET /metrics.
 // If metricsToken is set, the request must carry: Authorization: Bearer <token>
@@ -1097,9 +1181,14 @@ culvert_upstream_direct_fallback_active %d
 # HELP culvert_upstream_direct_fallback_total Requests that egressed DIRECT because no parent proxy was available (fail-open bypass of the chain)
 # TYPE culvert_upstream_direct_fallback_total counter
 culvert_upstream_direct_fallback_total %d
+
+# HELP culvert_upstream_circuit_half_open_total Retry windows opened on tripped parent proxies: open->half-open transitions since startup (CHAOS-133). Each one admitted requests to a parent whose circuit had tripped, so their outcome could close or re-open it. A parent reporting circuit="half-open" on /api/upstream while this counter stays FLAT is not probing but PARKED: nothing charged an outcome to its breaker (the periodic health probe never touches it, and a client abort is deliberately not charged), so it is admitting every request with no window boundary left to cross
+# TYPE culvert_upstream_circuit_half_open_total counter
+culvert_upstream_circuit_half_open_total %d
 `,
 		upActiveVal,
 		upFallbackTotal,
+		upstream.HalfOpenEntriesTotal(),
 	)
 
 	connLimitWritePrometheus(w)
@@ -1247,11 +1336,29 @@ culvert_ha_bundle_revocations_subset %d
 	// low rate (one per host per cache lifetime, the warm being off-path); a
 	// rate that tracks request rate means enforcement is not converging, and is
 	// almost always accompanied by warm_dropped_total climbing.
-	if geoEnabledFn() {
+	//
+	// CHAOS-150: the gate is "loaded OR degraded", not "loaded". A contained
+	// memory fault on the `.mmdb` mapping makes geoip.Enabled() report false —
+	// correctly, the reader is dead — and gating on Enabled() alone would have
+	// made every series in this block VANISH at the exact moment the plane went
+	// dark. A disappearing series does not fire a `> 0` rule; it goes stale, so
+	// the operator's dashboard would show the geo plane's last healthy values
+	// and then nothing. The one condition that most needs reporting must not be
+	// gated on the condition it reports.
+	geoMemFaults, geoMapDegraded := geoMemFaultsFn()
+	if geoEnabledFn() || geoMapDegraded {
 		gr := geoResolveState()
 		saturated := 0
 		if gr.Saturated {
 			saturated = 1
+		}
+		// The paging signal for CHAOS-150 is the GAUGE, not the counter:
+		// culvert_geoip_degraded == 1 says the country plane is off right now
+		// and stays off until a restart, while the counter is monotonic and
+		// latched at one, so a rate() over it is silent minutes after the event.
+		geoMapDegradedVal := 0
+		if geoMapDegraded {
+			geoMapDegradedVal = 1
 		}
 		_, _ = fmt.Fprintf(w, `# HELP culvert_geo_warm_total GeoIP resolutions started off the request path to warm the country caches
 # TYPE culvert_geo_warm_total counter
@@ -1276,6 +1383,14 @@ culvert_geo_warm_inflight %d
 # HELP culvert_geo_policy_unresolved_total Country-scoped policy rule evaluations that did not match because the destination country was unknown
 # TYPE culvert_geo_policy_unresolved_total counter
 culvert_geo_policy_unresolved_total %d
+
+# HELP culvert_geoip_memory_faults_total Contained memory faults reading the GeoIP database's mapped file; non-zero means the data volume damaged the .mmdb while it was open and country lookups are off until this node restarts
+# TYPE culvert_geoip_memory_faults_total counter
+culvert_geoip_memory_faults_total %d
+
+# HELP culvert_geoip_degraded 1 when the GeoIP database's mapping faulted after a healthy open, so destination-country rules match nothing and node geo-tagging is off until this node restarts
+# TYPE culvert_geoip_degraded gauge
+culvert_geoip_degraded %d
 `,
 			gr.Started,
 			gr.Dropped,
@@ -1283,38 +1398,11 @@ culvert_geo_policy_unresolved_total %d
 			saturated,
 			gr.InFlight,
 			gr.Unresolved,
+			geoMemFaults,
+			geoMapDegradedVal,
 		)
 	}
-	// CHAOS-62: request-history store health, the same triple for the same
-	// reasons. `available` is 0 both when history saving is off and when the
-	// store failed to open — the `request_history` diagnostics row distinguishes
-	// them, while an alerting rule that only cares "is history being saved?"
-	// needs a single series. `quarantined_copies` keeps an incident visible
-	// across restarts even after the store self-healed.
-	lsh := logStoreHealthState()
-	lsAvailable, lsRecovered := 0, 0
-	if lsh.Available {
-		lsAvailable = 1
-	}
-	if lsh.Recovered {
-		lsRecovered = 1
-	}
-	_, _ = fmt.Fprintf(w, `# HELP culvert_logstore_available 1 when the request-history store is open and saving history
-# TYPE culvert_logstore_available gauge
-culvert_logstore_available %d
-
-# HELP culvert_logstore_recovered 1 when a damaged request-history store was quarantined and re-created during this process's lifetime
-# TYPE culvert_logstore_recovered gauge
-culvert_logstore_recovered %d
-
-# HELP culvert_logstore_quarantined_copies Quarantined (.corrupt.*) copies of the request-history store still on the data volume
-# TYPE culvert_logstore_quarantined_copies gauge
-culvert_logstore_quarantined_copies %d
-`,
-		lsAvailable,
-		lsRecovered,
-		lsh.ResidualCopies,
-	)
+	writeLogStoreMetrics(w)
 
 	// CHAOS-54: SOCKS5 accept-loop health. Emitted ONLY when a SOCKS5 listener
 	// is configured — on the ordinary appliance (-socks5-port 0) these series
@@ -1967,6 +2055,7 @@ culvert_decrypt_autoexclude_surge_total %d
 	threatFeedWritePrometheus(&ruleMetBuf)    // culvert_threat_feed_* freshness (WK-5 staleness plane)
 	blocklistFeedWritePrometheus(&ruleMetBuf) // culvert_blocklist_feed_* freshness (CHAOS-123; emitted only when a feed is configured)
 	clamavSigWritePrometheus(&ruleMetBuf)     // culvert_clamav_signature_* freshness (CHAOS-124; emitted only once a VERSION observation has landed)
+	geoipDBWritePrometheus(&ruleMetBuf)       // culvert_geoip_database_* freshness (CHAOS-127; emitted only when a database is loaded)
 	syslogWritePrometheus(&ruleMetBuf)        // culvert_syslog_* SIEM delivery (CHAOS-81; emitted only when configured)
 	caWritePrometheus(&ruleMetBuf)
 	ocspWritePrometheus(&ruleMetBuf) // culvert_ocsp_* (CHAOS-65 revocation plane; emitted only when enabled)

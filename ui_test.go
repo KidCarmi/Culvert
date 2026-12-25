@@ -432,6 +432,9 @@ func TestAPISetupComplete_UnauthModePersistFailure_DoesNotClaimSuccess(t *testin
 // exists, so a second requester racing the legitimate admin's first POST
 // must not also be able to provision a credential set.
 func TestAPISetupComplete_ConcurrentRequests_OnlyOneWins(t *testing.T) {
+	// Production cost keeps the race window this test probes (bootstrap check
+	// to roster write, which hashes) as wide as it is in production.
+	withProductionBcryptCost(t)
 	clearLocalAuthForTest(t) // SEC-SETUPANCHOR-1: "unconfigured" means no legacy pair AND no roster
 	resetSetupLockout()
 	t.Cleanup(resetSetupLockout)
@@ -1065,6 +1068,7 @@ func TestAPIContentScan_Get(t *testing.T) {
 }
 
 func TestAPIContentScan_Add(t *testing.T) {
+	snapshotDPIScanner(t) // the added pattern must not outlive the test
 	w := httptest.NewRecorder()
 	apiContentScan(w, jsonReq(http.MethodPost, "/api/content-scan", map[string]any{
 		"patterns": []string{"sensitive-pattern"},
@@ -1220,8 +1224,10 @@ func TestAPIUIAllowIPs_Set(t *testing.T) {
 		uiAllowedNetsMu.Unlock()
 	}()
 	w := httptest.NewRecorder()
+	// The list must admit the caller (jsonReq's 127.0.0.1): a list that
+	// would lock the caller out is refused with 409 (finding F11).
 	apiUIAllowIPs(w, jsonReq(http.MethodPost, "/api/ui-allow-ips", map[string]any{
-		"ips": []string{"10.0.0.0/8"},
+		"ips": []string{"10.0.0.0/8", "127.0.0.1"},
 	}))
 	assertStatus(t, w, http.StatusOK)
 }

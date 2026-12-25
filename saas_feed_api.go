@@ -28,16 +28,6 @@ import (
 
 // ─── shared helpers (also used by config import, ui_config.go) ──────────────────
 
-// backupCarriesSaaSFeed reports whether an import payload carries any SaaS
-// feed-config or override field — the trigger for the managed-DP import denial.
-func backupCarriesSaaSFeed(b *configBackup) bool {
-	if b.SaaSFeedProtocol != "" || b.SaaSFeedURL != "" || b.SaaSFeedManaged ||
-		b.SaaSFeedEnabled || b.SaaSFeedRefreshSeconds != 0 {
-		return true
-	}
-	return b.CategoryOverrides != nil && !categoryOverridesEmpty(*b.CategoryOverrides)
-}
-
 // categoryOverridesEmpty reports whether an override set has no entries at all.
 func categoryOverridesEmpty(o CategoryOverrides) bool {
 	return len(o.Added) == 0 && len(o.Recategorized) == 0 && len(o.Tombstones) == 0
@@ -151,13 +141,18 @@ func importSaaSFeedConfig(b *configBackup) {
 		cur.URL = b.SaaSFeedURL
 		cur.Protocol = b.SaaSFeedProtocol
 		cur.RefreshSeconds = b.SaaSFeedRefreshSeconds
+		cur.SchemaVersion = saasStoreSchemaVersion // a full configuration in this binary's schema
 		return cur
 	}); err != nil {
 		// Import stays section-tolerant: the feed target was never applied
 		// (runtime and disk agree on the pre-import config), the rest of the
 		// import proceeds, and the failure is logged.
 		logger.Printf("ConfigImport: saas feed settings persist failed, target never applied: %v", err)
+		return
 	}
+	// Like the settings PUT: an enable or interval change takes effect now,
+	// not at the scheduler's stale timer.
+	wakeSignedFeedScheduler()
 }
 
 // ─── GET/PUT /api/saas-feed/settings ────────────────────────────────────────────
@@ -287,6 +282,10 @@ func resolveSaaSFeedSettingsUpdate(body saasFeedSettingsBody) (saasFeedDurable, 
 	next.URL = url
 	next.Protocol = protocol
 	next.RefreshSeconds = refreshSecs
+	// An explicit PUT is a full configuration in THIS binary's schema. Keeping
+	// a newer marker from the file would leave the new configuration refused
+	// forever (ResolveSaaSFeedConfig), recoverable only by a hand edit.
+	next.SchemaVersion = saasStoreSchemaVersion
 	return next, nil
 }
 

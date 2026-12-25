@@ -526,6 +526,16 @@ proxy:
 
 Or upload via Admin UI: **Certificates > SSL / TLS > Upload Client Certificate**
 
+The pair is read at startup. If it cannot be loaded then (the files are not
+there yet, are unreadable, or do not match), Culvert starts anyway, sends no
+client certificate, and reports it under **Diagnostics**
+(`upstream_mtls_client_cert`) and **CA Management > OCSP revocation**. It
+keeps retrying the same two paths (every two minutes at most) and starts
+presenting the certificate as soon as they load, with no restart; the load is
+audited as `upstream_mtls.client_cert.auto_load`, actor `system`. A
+certificate that did load is not re-read: replacing or renewing it, or
+changing either path, still takes a restart.
+
 ---
 
 ## SSL Inspection — CA Distribution
@@ -565,7 +575,7 @@ the **30-day pre-expiry window**, what happens depends on the CA's provenance
   the validity, so endpoints that trust only the old root keep validating
   inspected connections **until the old root's own expiry date**. When renewal
   is persisted:
-  1. A `cert_expiry` webhook alert fires (configure under Security > Alert Webhooks)
+  1. A `cert_expiry` webhook alert fires (configure under Settings > Alert Webhooks; see the [alert webhooks guide](operator/alert-webhooks.md))
   2. The renewed CA is saved to the bundle path (`-ca-path`)
   3. Cached leaf certs are invalidated and re-signed on demand
 - **Imported or unclassified CA** — **not** renewed. A `cert_expiry` alert and a

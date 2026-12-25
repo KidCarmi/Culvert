@@ -32,6 +32,21 @@ import (
 // breaking the taint chain on the endpoint URL (go/request-forgery).
 var validEndpoint = regexp.MustCompile(`^https?://[^/]`)
 
+// NormalizeEndpoint is the ONE definition of how a configured collector URL is
+// reduced to the form both exporters store and compare.
+//
+// CHAOS-130: Configure normalises internally and Endpoint() therefore returns
+// the normalised value, so any caller that compares a RAW configured endpoint
+// against Endpoint() is comparing two different alphabets. The CP snapshot
+// apply did exactly that, and a stored endpoint carrying a trailing slash or
+// surrounding whitespace compared unequal on EVERY apply — cancelling and
+// restarting both push loops, and running the cancelled loop's bounded final
+// flush, each time a snapshot landed. CHAOS-126 fixed the normalisation; this
+// exports it so the comparison cannot drift from it.
+func NormalizeEndpoint(endpoint string) string {
+	return strings.TrimRight(strings.TrimSpace(endpoint), "/")
+}
+
 // SnapshotFunc returns the current metric set, stamped with the given
 // UnixNano timestamp string. package main's implementation reads the
 // culvert_* stat singletons.
@@ -40,7 +55,7 @@ type SnapshotFunc func(nowUnixNano string) []Metric
 // MetricsExporter pushes metrics to an OTLP/HTTP endpoint.
 type MetricsExporter struct {
 	mu       sync.RWMutex
-	endpoint string            // e.g. "http://otel-collector:4318"
+	endpoint string            // e.g. "https://otlp.example.com:4318" (a private address is refused at dial)
 	headers  map[string]string // custom headers (auth, etc.)
 	interval time.Duration
 	client   *http.Client
@@ -105,7 +120,25 @@ func (o *MetricsExporter) Configure(endpoint string, headers map[string]string) 
 	// the METRICS exporter's stored endpoint (controlplane_snapshot.go), so a
 	// snapshot endpoint carrying whitespace would have compared unequal on
 	// every single apply and reconfigured both exporters each time.
-	endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	endpoint = NormalizeEndpoint(endpoint)
+
+	// CHAOS-130: the whole transition — cancelling the old loop, publishing
+	// the endpoint, publishing the new loop's cancel — happens under ONE hold
+	// of o.mu, so two concurrent callers cannot overwrite each other's cancel
+	// and strand a push loop that Stop() can never reach. See
+	// SpanExporter.Configure for the measurements; this exporter leaked the
+	// same way and its leak is the one with a bill attached, because push()
+	// here always POSTs a cumulative snapshot: one stranded loop doubled the
+	// collector's request rate (measured: 10 POSTs over 5 intervals against
+	// the 5 the operator configured) and the doubling survived a disable and
+	// re-enable, because only the process exit clears it.
+	var (
+		ctx    context.Context
+		cancel context.CancelFunc
+	)
+	if endpoint != "" {
+		ctx, cancel = context.WithCancel(context.Background())
+	}
 
 	o.mu.Lock()
 	// Stop existing loop if reconfiguring.
@@ -114,17 +147,16 @@ func (o *MetricsExporter) Configure(endpoint string, headers map[string]string) 
 	}
 	o.endpoint = endpoint
 	o.headers = headers
+	// nil when disabling, which also clears the stale already-cancelled
+	// handle the two-phase version left behind on that path.
+	o.cancel = cancel
 	o.mu.Unlock()
 
 	if endpoint == "" {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	o.mu.Lock()
-	o.cancel = cancel
-	o.mu.Unlock()
 	go o.pushLoop(ctx)
-	obs.Printf("OTLP: exporting metrics to %s every %s", obs.Sanitize(endpoint), o.interval)
+	obs.Printf("OTLP: exporting metrics to %s every %s", obs.Sanitize(logOrigin(endpoint)), o.interval)
 }
 
 // Stop halts the push loop.
@@ -213,7 +245,7 @@ func (o *MetricsExporter) push(ctx context.Context) (err error) {
 	// Regexp barrier: CodeQL recognises Regexp.MatchString as an SSRF
 	// sanitiser, breaking the taint chain on endpoint (go/request-forgery).
 	if !validEndpoint.MatchString(endpoint) {
-		return fmt.Errorf("invalid OTLP endpoint URL: %q", endpoint)
+		return errInvalidEndpoint
 	}
 	metricsURL := strings.TrimRight(endpoint, "/") + "/v1/metrics"
 
@@ -230,7 +262,7 @@ func (o *MetricsExporter) push(ctx context.Context) (err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		metricsURL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("request: %w", err)
+		return fmt.Errorf("request: %w", withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
@@ -239,7 +271,7 @@ func (o *MetricsExporter) push(ctx context.Context) (err error) {
 
 	resp, err := o.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("post: %w", err)
+		return fmt.Errorf("post: %w", withoutURL(err))
 	}
 	resp.Body.Close()
 	if resp.StatusCode >= 400 {

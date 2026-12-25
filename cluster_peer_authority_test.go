@@ -17,6 +17,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/KidCarmi/Culvert/internal/blocklist"
 	"github.com/KidCarmi/Culvert/internal/rewrite"
 )
 
@@ -41,6 +42,12 @@ type cpaRow struct {
 
 func cpaRows() []cpaRow {
 	return []cpaRow{
+		// CHAOS-147: applySnapshotBlocklist saves after the install, so the
+		// (possibly empty) list is on disk for the restart.
+		{"blocked_hosts", "BlockedHosts", "blocklist.txt", func(s *ConfigSnapshot) {
+			v, _, _ := bl.PolicyForPublish()
+			s.BlockedHosts = cpaNonNil(v)
+		}},
 		{"policy_rules", "PolicyRules", "policy.json", func(s *ConfigSnapshot) {
 			ps, _ := policyStore.SnapshotForPublish()
 			s.PolicyRules = cpaNonNil(ps.Rules)
@@ -66,6 +73,10 @@ func cpaRows() []cpaRow {
 		{"dpi_patterns", "DPIPatterns", "content_scan.json", func(s *ConfigSnapshot) {
 			v, _ := dpiScanner.ListForPublish()
 			s.DPIPatterns = cpaNonNil(v)
+		}},
+		{"dpi_bypass_hosts", "DPIBypassHosts", "content_scan.json", func(s *ConfigSnapshot) {
+			v, _ := dpiScanner.BypassHostsForPublish()
+			s.DPIBypassHosts = cpaNonNil(v)
 		}},
 		{"pac_exclusions", "PACExclusions", "pac_config.json", func(s *ConfigSnapshot) {
 			v, _ := pacStore.GetForPublish()
@@ -103,6 +114,13 @@ func cpaRows() []cpaRow {
 			v, _ := globalCategoryOverrides.GetForPublish()
 			s.CategoryOverrides = &v
 		}},
+		// The blocklist keeps its exceptions in a line-per-host sidecar
+		// beside its list, which the JSON load-outcome table cannot model;
+		// internal/blocklist's TestExceptionsAuthority_* restart it.
+		{"blocklist_always_allowed", "BlocklistAlwaysAllowed", "", func(s *ConfigSnapshot) {
+			v, _ := bl.ExceptionsForPublish()
+			s.BlocklistAlwaysAllowed = cpaNonNil(v)
+		}},
 		// The threat feed keeps its allowlist in its database, which the
 		// seeded-defaults suite already restarts; not reloaded here.
 		{"threat_domain_allowlist", "ThreatDomainAllowlist", "", func(s *ConfigSnapshot) {
@@ -130,6 +148,10 @@ func cpaIsolateUnprovenStandby(t *testing.T, dir string) {
 	// cspIsolateSettingStores restores the originals of these two.
 	globalBandwidth = NewBandwidthManager(at("bandwidth.json"))
 	globalNodeGroups = NewNodeGroupStore(at("node_groups.json"))
+	origBL := bl
+	t.Cleanup(func() { bl = origBL })
+	bl = blocklist.New()
+	_ = bl.Load(at("blocklist.txt")) // missing: the list and the exceptions restored nothing
 	csdStartThreatFeed(at("threatfeed.json"))
 }
 

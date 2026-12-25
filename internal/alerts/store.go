@@ -208,8 +208,8 @@ var dedupEvicted atomic.Int64
 // ValidateURL checks that a webhook URL is well-formed (http/https with a
 // non-empty host). Unlike main's validateExternalURL, it does not perform DNS
 // resolution at config time — the SSRF check is deferred to delivery time via
-// the ssrf-guarded dialer so that operator-configured internal endpoints
-// remain usable.
+// the ssrf-guarded dialer. That dialer refuses every private address, so a URL
+// that passes here can still be undeliverable (docs/operator/alert-webhooks.md).
 func ValidateURL(raw string) error {
 	if raw == "" {
 		return fmt.Errorf("URL is required")
@@ -1064,15 +1064,26 @@ func (as *Store) pruneExpiredLocked(now time.Time) {
 // it, so `dedup_evictions_total` only ever means "live keys arrived faster
 // than the window could hold them". Caller holds dedupMu.
 func (as *Store) evictOverCapLocked(now time.Time, keep string) {
-	over := len(as.dedupMap) - maxDedupEntries
+	as.evictLocked(now, keep, len(as.dedupMap)-maxDedupEntries)
+}
+
+// evictLocked drops up to over entries other than keep, charging only the live
+// ones (see evictOverCapLocked). Caller holds dedupMu.
+//
+// keep is set aside BEFORE the scan and restored after it, so it is never a
+// candidate and the scan has no branch for it. A skip inside the loop would run
+// only when the randomised iteration happened to reach keep before enough
+// other keys had gone: about 1 call in 4,097 at the cap. That made coverage of
+// the skip differ between identical CI runs (CI-REDESIGN §29). The outcome is
+// the same either way: keep survives and the same number of other keys go.
+func (as *Store) evictLocked(now time.Time, keep string, over int) {
 	if over <= 0 {
 		return
 	}
+	kept, held := as.dedupMap[keep]
+	delete(as.dedupMap, keep)
 	deleted, charged := 0, 0
 	for k, t := range as.dedupMap {
-		if k == keep {
-			continue
-		}
 		delete(as.dedupMap, k)
 		deleted++
 		if now.Sub(t) <= dedupTTL {
@@ -1081,6 +1092,9 @@ func (as *Store) evictOverCapLocked(now time.Time, keep string) {
 		if deleted >= over {
 			break
 		}
+	}
+	if held {
+		as.dedupMap[keep] = kept
 	}
 	dedupEvicted.Add(int64(charged))
 }
@@ -1232,7 +1246,7 @@ func (as *Store) deliverAttemptContext(parent context.Context, h Webhook, payloa
 	// attempt — see deliveryClient).
 	resp, err := deliveryClient.Do(req)
 	if err != nil {
-		obs.Printf("Alert webhook %q: delivery error: %s", h.Name, deliveryErrText(err))
+		obs.Printf("Alert webhook %q: delivery error: %s", obs.Sanitize(h.Name), deliveryErrText(err))
 		record.Error = deliveryErrText(err)
 		as.RecordDelivery(record)
 		return false

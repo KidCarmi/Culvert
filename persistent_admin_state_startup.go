@@ -40,7 +40,11 @@ import "context"
 //  7. flushStartupAlerts LAST — earlier init slices (e.g. the Root-CA load,
 //     CHAOS-06) queue alerts via deferStartupAlert because the webhook store
 //     only becomes real at step 4; the flush delivers them now that it is.
-func loadPersistentAdminState(cfg persistentAdminStateStartupConfig, ctx context.Context) {
+//
+// It returns the hit-counter saver's done channel (startHitCounterPersistence)
+// so the shutdown sequence can wait for the saver's final save before the
+// process exits (the hit-counter-flush hook).
+func loadPersistentAdminState(cfg persistentAdminStateStartupConfig, ctx context.Context) <-chan struct{} {
 	probeStorageWritability()
 	initConfigVersioning()
 	globalNodeGroups = NewNodeGroupStore(cfg.NodeGroupsPath)
@@ -55,11 +59,16 @@ func loadPersistentAdminState(cfg persistentAdminStateStartupConfig, ctx context
 	// hit_counters.json — the metrics.go:96 startup-window regression.
 	loadHitCounters(cfg.HitCountersPath)
 	RestoreHitCounts()
-	startHitCounterPersistence(ctx, cfg.HitCountersPath)
+	saverDone := startHitCounterPersistence(ctx, cfg.HitCountersPath)
 	// Rewrite legacy name-only records immediately with stable rule IDs. This
 	// closes the rename/crash window before the first periodic counter save.
 	saveHitCounters(cfg.HitCountersPath)
 	LoadAdminSettings(cfg.AdminSettingsPath)
+	// The saved choice of threat lists is installed, or there was none and the
+	// defaults stand: scheduled feed rounds may run. When the file EXISTS and
+	// could not be read or decoded the choice is unknown, not absent, and the
+	// gate is refused instead — see releaseThreatFeedSourceGate (CHAOS-152).
+	releaseThreatFeedSourceGate()
 	// Durable Authentication Posture (ADR-0063): every source of migration
 	// evidence is now loaded (IdP registry, legacy providers, and the legacy
 	// LDAP retirement sentinel from admin settings), and neither the SOCKS5
@@ -93,4 +102,5 @@ func loadPersistentAdminState(cfg persistentAdminStateStartupConfig, ctx context
 	// upload is disabled, and exits on ctx — no auto-upload, no shutdown hook.
 	go startSupportUploadWorker(ctx)
 	flushStartupAlerts()
+	return saverDone
 }

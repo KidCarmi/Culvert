@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -12,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/KidCarmi/Culvert/internal/decryptobs"
 	"github.com/KidCarmi/Culvert/internal/fileblock"
+	"github.com/KidCarmi/Culvert/internal/secscan"
 )
 
 // relayBufSize is the size of each pooled relay buffer.
@@ -95,7 +96,7 @@ func dialWebSocketUpstream(w http.ResponseWriter, r *http.Request) (net.Conn, bo
 		host += ":80"
 	}
 	if err := isPrivateHostBounded(r.Context(), host); err != nil {
-		logger.Printf("WS SSRF block %q: %v", sanitizeLog(host), err)
+		logger.Printf("WS SSRF block %q: %v", logDestHost(host), logDestErr(err, host))
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return nil, false
 	}
@@ -104,7 +105,7 @@ func dialWebSocketUpstream(w http.ResponseWriter, r *http.Request) (net.Conn, bo
 	// the DNS-layer guard; this is the connect-layer guard — defense in depth.
 	destConn, err := ssrfSafeDialContext(r.Context(), "tcp", host)
 	if err != nil {
-		logger.Printf("WS dial error %q: %v", sanitizeLog(host), err)
+		logger.Printf("WS dial error %q: %v", logDestHost(host), logDestErr(err, host))
 		if isDNSError(err) {
 			fireDNSFailureAlert(host, err)
 		}
@@ -119,19 +120,11 @@ func dialWebSocketUpstream(w http.ResponseWriter, r *http.Request) (net.Conn, bo
 // plain-HTTP checks before a byte reaches the client: the Upgrade/Connection
 // headers are client-chosen, and an origin that ignores them (any static file
 // server) answers 200 with the file. isWebSocketUpgrade(r) exempted the request
-// from the URL checks in preDispatchBlocked and applyPolicyDecision, so they
-// are applied here, followed by handleHTTP's two response checks.
+// from the file-extension checks in preDispatchBlocked and applyPolicyDecision,
+// so they are applied here, followed by handleHTTP's two response checks. The
+// full-URL threat check is not repeated: preDispatchBlocked runs it for upgrade
+// requests too, before the origin is dialled.
 func relayDeclinedUpgrade(w http.ResponseWriter, r *http.Request, resp *http.Response, match *PolicyMatch, id ProxyIdentity) {
-	if globalSecScanner.Enabled() {
-		if result := globalSecScanner.CheckRequestURL(r.URL); result != nil {
-			cip, _, _ := net.SplitHostPort(r.RemoteAddr)
-			atomic.AddInt64(&statBlocked, 1)
-			recordRequestAuth(cip, r.Method, r.Host, "THREAT_BLOCKED", result.Source, result.Reason, id.Identity, AuthLogFields{AuthSource: id.AuthSource})
-			logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", cip, sanitizeLog(r.Host), sanitizeLog(result.Reason))
-			serveBlockPage(w, r.Host, "Threat Intelligence", result.Reason)
-			return
-		}
-	}
 	if ext := fileBlocker.CheckPath(r.URL.Path); ext != "" {
 		serveHTTPFileBlock(w, r, ext, "declined upgrade", id)
 		return
@@ -143,12 +136,14 @@ func relayDeclinedUpgrade(w http.ResponseWriter, r *http.Request, resp *http.Res
 	if blockedByResponseHeaders(w, r, resp, id) {
 		return
 	}
-	if handled, _ := scanHTTPResponseBody(w, r, resp, id); handled {
+	var scan httpScanTrack
+	if handled, _ := scanHTTPResponseTracked(w, r, resp, id, &scan); handled {
 		return
 	}
 	copyHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	io.Copy(w, resp.Body) //nolint:errcheck // best-effort relay; the client may have gone away
+	recordHTTPScanException(r, match, id, &scan)
 }
 
 // wsUpgradeTimeout bounds the plain-HTTP exchange a WebSocket upgrade starts
@@ -230,7 +225,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, match *PolicyMatch,
 	// forward paths (prepareWebSocketForward).
 	prepareWebSocketForward(r)
 	if err := r.Write(destConn); err != nil {
-		logger.Printf("WS write error %q: %v", sanitizeLog(host), err)
+		logger.Printf("WS write error %q: %v", logDestHost(host), logDestErr(err, host))
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return
 	}
@@ -239,7 +234,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, match *PolicyMatch,
 	br := bufio.NewReader(destConn)
 	resp, err := http.ReadResponse(br, r)
 	if err != nil {
-		logger.Printf("WS upstream response error %q: %v", sanitizeLog(host), err)
+		logger.Printf("WS upstream response error %q: %v", logDestHost(host), logDestErr(err, host))
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return
 	}
@@ -253,7 +248,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, match *PolicyMatch,
 	// connection, bypassing the HTTP-level policy and scanning that plain
 	// requests are subject to. The SSL-inspected path already gates on this.
 	if resp.StatusCode != http.StatusSwitchingProtocols {
-		logger.Printf("WS: upstream declined upgrade for %q (status %d)", sanitizeLog(host), resp.StatusCode)
+		logger.Printf("WS: upstream declined upgrade for %q (status %d)", logDestHost(host), resp.StatusCode)
 		relayDeclinedUpgrade(w, r, resp, match, id)
 		// Close the connection BEFORE the deferred resp.Body.Close(): on a
 		// keep-alive answer that Close drains the unread body, so a blocked
@@ -292,7 +287,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, match *PolicyMatch,
 		return
 	}
 
-	logger.Printf("WS: tunnel established %q", sanitizeLog(host))
+	logger.Printf("WS: tunnel established %q", logDestHost(host))
 	// CHAOS-57: a WebSocket is a hijacked conn, so net/http's Shutdown stops
 	// tracking it — before this, SIGTERM severed live WS sessions with zero grace
 	// while a CONNECT tunnel beside them got 15 s, and the per-connection byte
@@ -396,7 +391,7 @@ func adoptHijackedInspectLeg(rawClient net.Conn, clientBuf *bufio.ReadWriter) *b
 // the gateway to stop inspecting the host on the next connection.
 func recordInspectClientHelloFailure(err error, leg, hostOnly string, dec sslResolution, match *PolicyMatch, id ProxyIdentity) {
 	recordDecryptFailureEntry(clientInspectFailureOutcome(err, hostOnly, dec, match), id, hostOnly, match, decRedactHosts())
-	logger.Printf("SSL_INSPECT%s client-hello peek %q: %v", leg, sanitizeLog(hostOnly), err)
+	logger.Printf("SSL_INSPECT%s client-hello peek %q: %v", leg, logDestHost(hostOnly), logDestErr(err, hostOnly))
 }
 
 // armInspectSetupDeadline arms the sslInspectSetupTimeout window on one leg of an
@@ -566,12 +561,32 @@ func bidiRelayCounted(aDst net.Conn, aSrc io.Reader, bDst net.Conn, bSrc io.Read
 
 // readerConn wraps a net.Conn with a bufio.Reader so that bytes already peeked
 // (e.g. for protocol detection) are not lost when the conn is handed to tls.Server.
+//
+// tunnelHost is the port-stripped CONNECT authority this client leg was
+// authorized for; mitmGetCertificate issues the forged leaf for it when the
+// ClientHello carries no SNI.
 type readerConn struct {
 	net.Conn
-	r io.Reader
+	r          io.Reader
+	tunnelHost string
 }
 
 func (c readerConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// mitmGetCertificate is the GetCertificate hook of every client-facing
+// (forged-leaf) config. The leaf is issued for the client's SNI; a ClientHello
+// without one — every `https://<ip>/` request, since RFC 6066 forbids an IP
+// literal in server_name — gets a leaf for the tunnel's CONNECT host instead of
+// the placeholder "unknown", which no client accepts. It indirects through the
+// certMgr global on every call so CA rotation and test reassignment are
+// respected.
+func mitmGetCertificate(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	tunnelHost := ""
+	if rc, ok := chi.Conn.(readerConn); ok {
+		tunnelHost = rc.tunnelHost
+	}
+	return certMgr.GetCertFor(chi, tunnelHost)
+}
 
 // detectProtocolName returns a human-readable name for the protocol identified
 // by its first byte on the wire. Used for logging when a non-TLS protocol is
@@ -735,7 +750,7 @@ func applyUpstreamProxy() {
 // ADR-0011 decryption outcome for the close record (nil ⇒ no dec block).
 func handleTunnelBypass(w http.ResponseWriter, r *http.Request, match *PolicyMatch, id ProxyIdentity, bypassReason string, dec *DecryptionOutcome) {
 	if err := isPrivateHostBounded(r.Context(), r.Host); err != nil {
-		logger.Printf("CONNECT SSRF block %q: %v", sanitizeLog(r.Host), err)
+		logger.Printf("CONNECT SSRF block %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
@@ -743,7 +758,7 @@ func handleTunnelBypass(w http.ResponseWriter, r *http.Request, match *PolicyMat
 	// flipped the target to a private IP between isPrivateHost and here.
 	destConn, err := (&net.Dialer{Timeout: 10 * time.Second, Control: ssrfControl}).DialContext(r.Context(), "tcp", r.Host)
 	if err != nil {
-		logger.Printf("tunnel dial error %q: %v", sanitizeLog(r.Host), err)
+		logger.Printf("tunnel dial error %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 		if isDNSError(err) {
 			fireDNSFailureAlert(r.Host, err)
 		}
@@ -773,7 +788,7 @@ func handleTunnelBypass(w http.ResponseWriter, r *http.Request, match *PolicyMat
 	defer clientConn.Close()
 
 	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
-		logger.Printf("CONNECT 200 write error %q: %v", sanitizeLog(r.Host), err)
+		logger.Printf("CONNECT 200 write error %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 		return
 	}
 
@@ -793,7 +808,7 @@ func handleTunnelBypass(w http.ResponseWriter, r *http.Request, match *PolicyMat
 			flushed, err := io.CopyN(destConn, clientBuf.Reader, int64(n))
 			toDest += flushed
 			if err != nil {
-				logger.Printf("CONNECT prebuffer flush error %q: %v", sanitizeLog(r.Host), err)
+				logger.Printf("CONNECT prebuffer flush error %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 				return
 			}
 		}
@@ -869,7 +884,7 @@ var upstreamSessionCache = tls.NewLRUClientSessionCache(4096)
 //     parser can't read H2 frames, silently falling back to raw relay with zero
 //     file-blocking/DPI/scanning.
 var mitmClientTLSConfig = &tls.Config{
-	GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) { return certMgr.GetCert(chi) },
+	GetCertificate: mitmGetCertificate,
 	MinVersion:     tls.VersionTLS12,
 	NextProtos:     []string{"http/1.1"},
 }
@@ -905,7 +920,7 @@ func rotateMITMTicketKeys() {
 // logged per tunnel so every unverified connection remains auditable.
 func upstreamInspectTLSConfig(hostOnly string, tlsSkipVerify bool) *tls.Config {
 	if tlsSkipVerify {
-		logWarnf("SSLInspect: skipping upstream cert verify for %q (tlsSkipVerify rule)", sanitizeLog(hostOnly))
+		logWarnf("SSLInspect: skipping upstream cert verify for %q (tlsSkipVerify rule)", logDestHost(hostOnly))
 		return &tls.Config{
 			ServerName:         hostOnly,
 			MinVersion:         tls.VersionTLS12,
@@ -943,7 +958,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 
 	// 1. Connect to the upstream server over plain TCP.
 	if err := isPrivateHostBounded(r.Context(), targetHost); err != nil {
-		logger.Printf("inspect SSRF block %q: %v", sanitizeLog(targetHost), err)
+		logger.Printf("inspect SSRF block %q: %v", logDestHost(targetHost), logDestErr(err, targetHost))
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
@@ -951,7 +966,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 	// flipped the target to a private IP between isPrivateHost and here.
 	rawUpstream, err := (&net.Dialer{Timeout: 10 * time.Second, Control: ssrfControl}).DialContext(r.Context(), "tcp", targetHost)
 	if err != nil {
-		logger.Printf("inspect dial error %q: %v", sanitizeLog(targetHost), err)
+		logger.Printf("inspect dial error %q: %v", logDestHost(targetHost), logDestErr(err, targetHost))
 		if isDNSError(err) {
 			fireDNSFailureAlert(targetHost, err)
 		}
@@ -1035,7 +1050,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 		upstreamTLS.Close() //nolint:errcheck // best-effort cleanup before the bypass re-dial
 		recordAutoExclude(match, hostOnly, autoExReasonClientCert, id)
 		recordAutoExcludeRescue(match, hostOnly, autoExReasonClientCert, id)
-		logger.Printf("SSL_AUTOEXCLUDE_RESCUE %q: origin requires a client certificate (handshake failed) — failing open to bypass", sanitizeLog(targetHost))
+		logger.Printf("SSL_AUTOEXCLUDE_RESCUE %q: origin requires a client certificate (handshake failed) — failing open to bypass", logDestHost(targetHost))
 		rescueDec := &DecryptionOutcome{
 			Outcome:        decryptobs.OutcomeRescued,
 			DecisionSource: decryptobs.DecisionAutoexcludeRescue,
@@ -1068,7 +1083,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 		// structurally, before this branch).
 		learned, _ := maybeFailOpenOrigin(hostOnly, match, id, herr)
 		recordDecryptFailureEntry(withLearn(originInspectFailureOutcome(herr, hostOnly, dec, match), learned, dec.ScopeID), id, hostOnly, match, decRedactHosts()) // ADR-0011 failure taxonomy + feed row (learner fields when this session fed the cache)
-		logger.Printf("upstream TLS handshake error %q: %v%s", sanitizeLog(targetHost), herr, mintlsHint(match))
+		logger.Printf("upstream TLS handshake error %q: %v%s", logDestHost(targetHost), logDestErr(herr, targetHost), mintlsHint(match))
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return
 	}
@@ -1138,13 +1153,13 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 	// Wrap rawClient with the peek buffer so the already-peeked byte isn't lost.
 	// Uses the shared mitmClientTLSConfig (perf F2) so session-ticket keys are
 	// stable across connections and clients can resume.
-	clientTLS := tls.Server(readerConn{Conn: rawClient, r: peekBuf}, mitmClientTLSConfig)
+	clientTLS := tls.Server(readerConn{Conn: rawClient, r: peekBuf, tunnelHost: hostOnly}, mitmClientTLSConfig)
 	if err := clientTLS.HandshakeContext(r.Context()); err != nil {
 		clientTLS.Close()                                                                                                                                         //nolint:errcheck // best-effort cleanup on handshake failure
 		upstreamTLS.Close()                                                                                                                                       //nolint:errcheck // best-effort cleanup on handshake failure
 		learned := maybeFailOpenClient(hostOnly, match, id, err)                                                                                                  // learn a pinning rejection (learn-only; next session self-heals)
 		recordDecryptFailureEntry(withLearn(clientInspectFailureOutcome(err, hostOnly, dec, match), learned, dec.ScopeID), id, hostOnly, match, decRedactHosts()) // ADR-0011 failure taxonomy + feed row (learner fields when this session fed the cache)
-		logger.Printf("SSL_INSPECT client TLS handshake error for %q: %v", sanitizeLog(hostOnly), err)
+		logger.Printf("SSL_INSPECT client TLS handshake error for %q: %v", logDestHost(hostOnly), logDestErr(err, hostOnly))
 		return
 	}
 
@@ -1155,7 +1170,7 @@ func handleTunnelInspect(w http.ResponseWriter, r *http.Request, dec sslResoluti
 	// response delivery 30 s after setup.
 	clearInspectSetupDeadline(rawClient, rawUpstream)
 
-	logger.Printf("SSLInspect: tunnel %q", sanitizeLog(targetHost))
+	logger.Printf("SSLInspect: tunnel %q", logDestHost(targetHost))
 	// CHAOS-57: this tunnel was already counted, but held by no registry — so the
 	// drain waited on it and had no way to end the wait. Registering both legs gives
 	// it the deadline backstop the inspected-H2 path has had since PR3d.
@@ -1272,6 +1287,7 @@ func runH1InspectLoop(r *http.Request, clientTLS, upstreamTLS *tls.Conn, hostOnl
 	clientBR, upstreamBR := newInspectLoopReaders(clientTLS, upstreamTLS)
 
 	clientIP, _, _ := net.SplitHostPort(r.RemoteAddr)
+	originBody := &h1OriginBody{conn: upstreamTLS}
 
 relayLoop:
 	for {
@@ -1332,7 +1348,12 @@ relayLoop:
 				if werr != nil {
 					return nil, werr
 				}
-				return http.ReadResponse(upstreamBR, rq)
+				resp, err := readFinalInspectResponse(upstreamBR, rq)
+				if err != nil {
+					return nil, err
+				}
+				originBody.attach(resp)
+				return resp, nil
 			},
 			// H1 client leg: serialize the clean response back over the forged-leaf
 			// TLS conn (resp.Write forwards any trailers natively).
@@ -1347,33 +1368,49 @@ relayLoop:
 			break relayLoop
 		case exUpgrade:
 			// WebSocket upgrade: the protocol switches after the 101 handshake.
-			// Write the raw 101 to the client and fall back to idle-bounded raw
+			// Write the raw 101 to the client and fall back to idle-bounded
 			// relay (H1-only; H2 does not advertise Extended CONNECT).
 			resp := out.resp
 			resp.Write(clientTLS) //nolint:errcheck // best-effort write of buffered response to client
 			resp.Body.Close()     //nolint:errcheck // best-effort
 			shared := newTunnelActivityStamp()
 			done := make(chan struct{}, 2)
-			rawRelay := func(dst, src net.Conn) {
+			// CHAOS-145: relay through clientBR/upstreamBR, NOT the raw conns.
+			// Both legs were parsed through 32 KiB bufio.Readers that fill
+			// greedily, and a tls.Conn hands back a whole record at a time, so
+			// an origin emitting its 101 and its first frames together has
+			// those frames pulled into upstreamBR by http.ReadResponse; a 101
+			// is bodyless, so resp.Body.Close() drains nothing. Relaying the
+			// raw conns read from AFTER the buffered region, and WebSocket
+			// frames are length-prefixed — the peer resumed off a frame
+			// boundary and read payload as a frame header, or blocked for a
+			// message it had already been sent. Same bug class the plain-HTTP
+			// WebSocket path (bidiRelayCounted, above) and the CONNECT bypass
+			// path (clientBuf.Reader.Buffered() flush) each call out by name.
+			// idleCopyCounted takes src SEPARATELY from srcConn for exactly
+			// this: the reader carries the buffered bytes, the conn stays the
+			// idle-deadline anchor. The bridge invariant holds — each
+			// direction reads one peer and writes the other.
+			upgradeRelay := func(dst net.Conn, src io.Reader, srcConn net.Conn) {
 				defer func() {
 					if v := recover(); v != nil {
 						recordCrash("tunnel-relay", "", v)
 						_ = dst.Close()
-						_ = src.Close()
+						_ = srcConn.Close()
 					}
 					done <- struct{}{} // sole sender
 				}()
-				idleCopyCounted(dst, src, src, shared)
+				idleCopyCounted(dst, src, srcConn, shared)
 			}
-			go rawRelay(upstreamTLS, clientTLS)
-			go rawRelay(clientTLS, upstreamTLS)
+			go upgradeRelay(upstreamTLS, clientBR, clientTLS)
+			go upgradeRelay(clientTLS, upstreamBR, upstreamTLS)
 			<-done
 			clientTLS.Close()   //nolint:errcheck // best-effort; unblocks the peer relay goroutine
 			upstreamTLS.Close() //nolint:errcheck // best-effort; unblocks the peer relay goroutine
 			<-done
 			return
 		case exDelivered:
-			logInspectedInnerRequest(clientIP, req, hostOnly, match, id, decBlock)
+			logInspectedInnerRequest(clientIP, req, hostOnly, match, id, decBlock, out.inspection)
 			if out.closeAfter {
 				break relayLoop
 			}
@@ -1383,6 +1420,37 @@ relayLoop:
 	upstreamTLS.Close() //nolint:errcheck // best-effort cleanup at relay end
 }
 
+// maxInspectInterimResponses bounds how many interim (1xx) responses the
+// inspected HTTP/1.1 origin leg skips for one request. Same bound as
+// net/http.Transport, which is what skips them on the plain-HTTP forward path.
+const maxInspectInterimResponses = 5
+
+var errTooManyInterimResponses = errors.New("inspect: too many interim (1xx) responses from origin")
+
+// readFinalInspectResponse reads the origin's FINAL response to rq, discarding
+// interim ones (100 Continue, 102, 103 Early Hints). http.ReadResponse returns a
+// 1xx like any other response, so reading exactly one per request delivered the
+// interim response as the final one and left the real one buffered, to be paired
+// with — and scanned, file-blocked and logged against — the client's next inner
+// request. 101 is not interim: it ends the HTTP exchange and is surfaced.
+//
+// Interim responses are dropped rather than relayed: by the time one is read the
+// request body has already been forwarded, so a 100 has nothing left to permit,
+// and relaying would put origin headers on the client leg ahead of inspection.
+func readFinalInspectResponse(br *bufio.Reader, rq *http.Request) (*http.Response, error) {
+	for range maxInspectInterimResponses + 1 {
+		resp, err := http.ReadResponse(br, rq)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode/100 != 1 || resp.StatusCode == http.StatusSwitchingProtocols {
+			return resp, nil
+		}
+		resp.Body.Close() //nolint:errcheck // a 1xx carries no body
+	}
+	return nil, errTooManyInterimResponses
+}
+
 // logInspectedInnerRequest emits the per-rule "log full URL" entry for one delivered
 // inner request of an inspected tunnel — carrying the decrypted host+path (no query) and
 // the ADR-0011 inspected decryption block. Opt-in via the matched rule's LogFullURI flag
@@ -1390,11 +1458,14 @@ relayLoop:
 // CONNECT was already counted by the allow path, so this per-URL entry must not
 // re-increment request stats. Extracted from runH1InspectLoop to keep its keep-alive loop
 // under the cyclop threshold.
-func logInspectedInnerRequest(clientIP string, req *http.Request, hostOnly string, match *PolicyMatch, id ProxyIdentity, decBlock *DecryptionBlock) {
-	if match == nil || match.Rule == nil || !match.Rule.LogFullURI || !ruleLogsTraffic(match.Rule) {
-		return
-	}
-	recordRequestLogOnly(clientIP, req.Method, hostOnly, "OK", match.Rule.Name, string(ActionAllow), id.Identity, "inspect", policyLogURI(hostOnly, req.URL.Path), AuthLogFields{RuleID: match.Rule.ID, Dec: decBlock, AuthSource: id.AuthSource})
+//
+// This row is written AFTER the response was scanned and delivered, so it is the one
+// allow row that can say what content inspection did with the body (F-018): inspection
+// is the exchange's final outcome, including a scan window the body ran past. When the
+// rule writes no such row, a response forwarded without a completed inspection gets the
+// SCAN_INCOMPLETE follow-up row instead (logInspectedDelivery).
+func logInspectedInnerRequest(clientIP string, req *http.Request, hostOnly string, match *PolicyMatch, id ProxyIdentity, decBlock *DecryptionBlock, inspection secscan.Outcome) {
+	logInspectedDelivery(clientIP, req.Method, hostOnly, req.URL.Path, match, id, decBlock, inspection)
 }
 
 // exchangeOutcomeKind is the result of one protocol-neutral inspection exchange.
@@ -1427,6 +1498,10 @@ type exchangeOutcome struct {
 	kind       exchangeOutcomeKind
 	resp       *http.Response
 	closeAfter bool
+	// inspection is what content inspection did with the delivered body
+	// (exDelivered only). Read after delivery, so it includes a body that ran
+	// past the scan window while it was being relayed.
+	inspection secscan.Outcome
 }
 
 // inspectExchange is the protocol-neutral inspection contract (invariant C5): the
@@ -1450,6 +1525,10 @@ type inspectExchange struct {
 	// session). It rides the BLOCK-log rows too — a blocked inspected session is the
 	// highest-value dec.* drill-down target — not just the delivered LogFullURI entry.
 	dec *DecryptionBlock
+	// inspection is this exchange's content-inspection outcome, set by the scan
+	// stage and by the scan-window overflow signal during delivery. A value
+	// field: it shares the exchange's allocation.
+	inspection inspectionTrack
 }
 
 // runInspectExchange applies the protocol-neutral inspection pipeline to one
@@ -1480,6 +1559,11 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 		return exchangeOutcome{kind: exBlocked}
 	}
 
+	// Exact-URL threat intelligence, before the upstream is contacted.
+	if inspectURLThreatBlocked(ex) {
+		return exchangeOutcome{kind: exBlocked}
+	}
+
 	// Scrub client-spoofable forwarded/identity headers on the DECRYPTED inner
 	// request (prevents X-User-Identity spoofing / private XFF leakage), then
 	// strip hop-by-hop headers before forwarding upstream.
@@ -1506,7 +1590,7 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 	// Unified scan buffer: magic/polyglot + CDR + DPI + ClamAV + YARA. Buffers up
 	// to maxScanBufferBytes() before forwarding so any match blocks the response
 	// entirely (true prevention).
-	switch scanInspectBody(ex.outer, ex.req, resp, ex.responder, ex.match, ex.id, ex.host, ex.dec) {
+	switch scanInspectBody(ex.outer, ex.req, resp, ex.responder, ex.match, ex.id, ex.host, ex.dec, &ex.inspection) {
 	case scanBlocked:
 		return exchangeOutcome{kind: exBlocked}
 	case scanReadError:
@@ -1523,10 +1607,49 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 	removeHopHeaders(resp.Header)
 	if err := ex.deliver(resp); err != nil {
 		resp.Body.Close() //nolint:errcheck // best-effort cleanup on delivery failure
+		recordBrokenDeliveryScanException(ex)
 		return exchangeOutcome{kind: exDeliverError}
 	}
 	resp.Body.Close() //nolint:errcheck // best-effort cleanup after delivery
-	return exchangeOutcome{kind: exDelivered, closeAfter: closeAfter}
+	return exchangeOutcome{kind: exDelivered, closeAfter: closeAfter, inspection: ex.inspection.final()}
+}
+
+// inspectURLThreatBlocked applies the threat feed's exact-URL check to one
+// decrypted inner request and reports whether it refused it (block emitted,
+// request body closed, nothing forwarded).
+//
+// preDispatchBlocked runs this check for plain HTTP only: a CONNECT arrives
+// there with a host and no URL, and the inner requests never return to it, so
+// without this a listed https:// URL was matched by nothing. The feed's domain
+// row usually refuses the CONNECT first; on a host in the domain allowlist it
+// does not, and the URL row is then the only control left (see
+// docs/operator/threat-feed-domain-allowlist.md).
+//
+// The key is the URL being fetched: https, the tunnel's authorized host (the
+// inner Host was pinned to it above) and the inner path. The feed strips the
+// port and the query, as it does for plain HTTP. A bare IPv6 host is bracketed
+// to form an authority.
+func inspectURLThreatBlocked(ex *inspectExchange) bool {
+	if !globalSecScanner.Enabled() {
+		return false
+	}
+	authority := ex.host
+	if strings.IndexByte(authority, ':') >= 0 {
+		authority = "[" + authority + "]"
+	}
+	path := ex.req.URL.Path
+	result := globalSecScanner.CheckRequestURL(&url.URL{Scheme: "https", Host: authority, Path: path})
+	if result == nil {
+		return false
+	}
+	if ex.req.Body != nil {
+		ex.req.Body.Close() //nolint:errcheck // best-effort; nothing was forwarded
+	}
+	atomic.AddInt64(&statBlocked, 1)
+	recordInspectBlock(ex.id, "THREAT_BLOCKED", result.Source, result.Reason, ex.host, path, ex.match, ex.dec)
+	logger.Printf("THREAT_BLOCKED url %s -> %q (%q)", sanitizeLog(ex.clientIP), logDestHost(ex.host), sanitizeLog(result.Reason))
+	ex.responder.blockBeforeResponse("text/plain; charset=utf-8", "Blocked by threat intelligence\r\n")
+	return true
 }
 
 // inspectFileBlocked runs the inner-request file-block checks against a decrypted
@@ -1598,7 +1721,10 @@ func inspectFileBlocked(br blockResponder, req *http.Request, resp *http.Respons
 // value at the call site before reaching here, and BlockMessage derives the 403
 // body from ext and source only — so no client-visible byte depends on urlPath.
 func emitFileBlock(br blockResponder, hostOnly, urlPath, ext, source string) {
-	fileblock.LogBlock(hostOnly, boundRetainedPath(urlPath), ext, source)
+	// fileblock cannot read the posture (internal owner), so the destination is
+	// put in its process-log form here, before it crosses the boundary.
+	logHost := logDestHost(hostOnly)
+	fileblock.LogBlock(logHost, logDestText(boundRetainedPath(urlPath), hostOnly), ext, source)
 	br.blockBeforeResponse("text/plain; charset=utf-8", fileblock.BlockMessage(ext, source))
 }
 
@@ -1645,7 +1771,7 @@ func inspectMagicBlock(br blockResponder, origBody io.ReadCloser, match *PolicyM
 	origBody.Close()
 	atomic.AddInt64(&statFileBlocked, 1)
 	atomic.AddInt64(&statBlocked, 1)
-	recordInspectBlock(id, status, detail, "", hostOnly, path, match, dec)
+	recordInspectScanBlock(id, status, detail, "", hostOnly, path, match, dec, secscan.OutcomeBlocked)
 	emitFileBlock(br, hostOnly, path, detail, source)
 }
 
@@ -1675,6 +1801,56 @@ func inspectMagicStage(req *http.Request, br blockResponder, origBody io.ReadClo
 	return false
 }
 
+// inspectEngineStage runs the scanners proper over a buffered, decompressed
+// inspect-path body — the local content-pattern (DPI) scan, then the body scan
+// (remote scan service, or local ClamAV + YARA) — and reports whether one of
+// them refused it (block row and block page already written, origBody closed).
+//
+// For a body that was NOT refused, inspection says what the engines did with
+// it (F-018); for a refused one it is the outcome already stamped on the block
+// row. Extracted from scanInspectBody as one stage, like inspectMagicStage
+// before it: the code is the code that ran inline, in the same order.
+func inspectEngineStage(req *http.Request, br blockResponder, origBody io.ReadCloser, match *PolicyMatch, scanBody []byte, ct, hostOnly string, id ProxyIdentity, dec *DecryptionBlock) (blocked bool, inspection secscan.Outcome) {
+	// Read the remote-scanner toggle ONCE so the DPI gate and the body-scan
+	// branch below can't observe different values if an admin flips it
+	// mid-request (preserves the original's single-read semantics).
+	remoteScan := globalRemoteScanner.Enabled()
+
+	// Local-only: DPI regex scan (text content only) before the body scan.
+	// Tier 3.4: respect per-host DPI bypass list. The remote scan service
+	// folds DPI into its single call, so this only runs on the local path.
+	patternScanned := !remoteScan && !dpiScanner.IsBypassHost(hostOnly) && dpiScanner.Enabled() && isTextContentType(ct)
+	if patternScanned {
+		if pattern, matched := safeDPIScan(scanBody); matched {
+			origBody.Close()
+			recordInspectScanBlock(id, "DPI_BLOCKED", "", pattern, hostOnly, req.URL.Path, match, dec, secscan.OutcomeBlocked)
+			dpiBlock(br, hostOnly, pattern)
+			return true, secscan.OutcomeBlocked
+		}
+	}
+
+	// Body scan: remote (ClamAV + YARA + DPI in one call) when the remote scan
+	// service is active, otherwise local ClamAV + YARA. Both surface the same
+	// *SecurityScanResult and are handled identically. The content type hint
+	// is passed only on the remote branch, exactly as before.
+	scanCT := ""
+	if remoteScan {
+		scanCT = ct
+	}
+	scanResult, engineOutcome := safeScanBodyOutcome(scanBody, scanCT)
+	if scanResult != nil {
+		if scanResult.Source == "timeout" {
+			fireScanTimeoutAlert(id.ClientIP, hostOnly, scanResult.Reason)
+		}
+		origBody.Close()
+		atomic.AddInt64(&statBlocked, 1)
+		recordInspectScanBlock(id, "SCAN_BLOCKED", scanResult.Source, scanResult.Reason, hostOnly, req.URL.Path, match, dec, engineOutcome)
+		scanBlockConn(br, hostOnly, scanResult.Reason, scanResult.Source)
+		return true, engineOutcome
+	}
+	return false, deliveredInspection(engineOutcome, patternScanned)
+}
+
 // scanInspectBody buffers and scans a decrypted tunnel response body: magic-byte
 // archive/polyglot detection, then CDR (content disarm), then either the remote
 // scan service or local DPI + ClamAV/YARA. The returned scanBodyOutcome tells the
@@ -1691,11 +1867,29 @@ func inspectMagicStage(req *http.Request, br blockResponder, origBody io.ReadClo
 //     let this surface as a clean, empty success. Conflating it with scanBlocked
 //     produced a silent empty 200 on the H2 path (an on-path origin reset became a
 //     cacheable success); keeping it distinct is the fail-closed contract.
-func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponder, match *PolicyMatch, id ProxyIdentity, hostOnly string, dec *DecryptionBlock) scanBodyOutcome {
+//
+// insp receives what content inspection did with the body (F-018) for the row
+// the caller writes after delivery; nil when the caller records none. It is
+// written on branches this function takes anyway and decides nothing.
+func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponder, match *PolicyMatch, id ProxyIdentity, hostOnly string, dec *DecryptionBlock, insp *inspectionTrack) scanBodyOutcome {
 	ct := resp.Header.Get("Content-Type")
-	// Tier 3.3/3.4: admin-managed host allowlists short-circuit buffering.
-	if globalScanExclusions.IsHostExcluded(hostOnly) || !bodyNeedsBuffering(ct) {
+	// Tier 3.3/3.4: admin-managed host allowlists short-circuit buffering —
+	// and, deliberately, the content-shape stage with it.
+	if globalScanExclusions.IsHostExcluded(hostOnly) {
+		insp.set(unbufferedInspection(true))
 		return scanClean
+	}
+	// CHAOS-129: this arm used to `return scanClean` outright, which is how the
+	// two content-shape blocks below (inspectMagicStage) came to be gated on a
+	// scanner they do not use — bodyNeedsBuffering is false for every content
+	// type unless a remote scanner, ClamAV, a loaded YARA rule set or DPI-on-
+	// text is active. They are evaluated over a bounded prefix instead; see
+	// content_shape.go.
+	if !bodyNeedsBuffering(ct) {
+		// No engine reads this body; the bounded shape check below is not a
+		// scan, so a forwarded body is still a skip (F-018).
+		insp.set(unbufferedInspection(false))
+		return inspectContentShape(req, br, resp, match, hostOnly, id, dec)
 	}
 
 	origBody := resp.Body
@@ -1708,11 +1902,12 @@ func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponde
 	// actually relayed toward the client.
 	scanLimit := maxScanBufferBytes()
 	body, rest, readErr := readScanPrefix(origBody, scanLimit, resp.ContentLength, func() {
+		insp.noteOverflow()
 		logScanLimitExceeded(hostOnly, id.ClientIP, scanLimit)
 	})
 	if readErr != nil {
 		origBody.Close()
-		logger.Printf("SSL_INSPECT: body read error for %q: %v", sanitizeLog(hostOnly), readErr)
+		logger.Printf("SSL_INSPECT: body read error for %q: %v", logDestHost(hostOnly), logDestErr(readErr, hostOnly))
 		return scanReadError
 	}
 	// 1.1 fix: decompress gzip/deflate bodies before scanning so ClamAV/YARA
@@ -1726,7 +1921,7 @@ func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponde
 		// decompression refusal and a block are indistinguishable downstream.
 		origBody.Close()
 		atomic.AddInt64(&statBlocked, 1)
-		recordInspectBlock(id, "SCAN_BLOCKED", scanDecompressSource, scanDecompressReason, hostOnly, req.URL.Path, match, dec)
+		recordInspectScanBlock(id, "SCAN_BLOCKED", scanDecompressSource, scanDecompressReason, hostOnly, req.URL.Path, match, dec, secscan.OutcomeBlocked)
 		scanBlockConn(br, hostOnly, scanDecompressReason, scanDecompressSource)
 		return scanBlocked
 	}
@@ -1747,42 +1942,13 @@ func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponde
 	body = cdrDecision.body
 	scanBody = cdrDecision.scanBody
 
-	// Read the remote-scanner toggle ONCE so the DPI gate and the body-scan
-	// branch below can't observe different values if an admin flips it
-	// mid-request (preserves the original's single-read semantics).
-	remoteScan := globalRemoteScanner.Enabled()
-
-	// Local-only: DPI regex scan (text content only) before the body scan.
-	// Tier 3.4: respect per-host DPI bypass list. The remote scan service
-	// folds DPI into its single call, so this only runs on the local path.
-	if !remoteScan && !dpiScanner.IsBypassHost(hostOnly) && dpiScanner.Enabled() && isTextContentType(ct) {
-		if pattern, matched := safeDPIScan(scanBody); matched {
-			origBody.Close()
-			recordInspectBlock(id, "DPI_BLOCKED", "", pattern, hostOnly, req.URL.Path, match, dec)
-			dpiBlock(br, hostOnly, pattern)
-			return scanBlocked
-		}
-	}
-
-	// Body scan: remote (ClamAV + YARA + DPI in one call) when the remote scan
-	// service is active, otherwise local ClamAV + YARA. Both surface the same
-	// *SecurityScanResult and are handled identically.
-	var scanResult *SecurityScanResult
-	if remoteScan {
-		scanResult = safeScanBodyWithCT(scanBody, ct)
-	} else {
-		scanResult = safeScanBody(scanBody)
-	}
-	if scanResult != nil {
-		if scanResult.Source == "timeout" {
-			fireScanTimeoutAlert(id.ClientIP, hostOnly, scanResult.Reason)
-		}
-		origBody.Close()
-		atomic.AddInt64(&statBlocked, 1)
-		recordInspectBlock(id, "SCAN_BLOCKED", scanResult.Source, scanResult.Reason, hostOnly, req.URL.Path, match, dec)
-		scanBlockConn(br, hostOnly, scanResult.Reason, scanResult.Source)
+	// The scanners proper: content patterns, then the antivirus/YARA body scan
+	// (or the scan service, which does both in one call).
+	blocked, engineOutcome := inspectEngineStage(req, br, origBody, match, scanBody, ct, hostOnly, id, dec)
+	if blocked {
 		return scanBlocked
 	}
+	insp.set(engineOutcome)
 
 	// No match in the window we could see. If the body runs past that window,
 	// rest's deferred signal records the delivery of the first uninspected
@@ -1791,8 +1957,9 @@ func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponde
 	// those never read rest, never deliver the tail, and therefore never
 	// signal — "forwarded unscanned" stays true by construction.
 	//
-	// Reassemble: buffered prefix + the unread remainder.
-	resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), rest))
+	// Reassemble: buffered prefix + the unread remainder, keeping the origin's
+	// Close: the caller closes exactly the handle it is left with.
+	resp.Body = reassembleShapeBody(origBody, body, rest)
 	return scanClean
 }
 
@@ -1878,7 +2045,7 @@ func refuseNonTLSInspectClient(clientLeg, upstreamLeg net.Conn, firstByte byte, 
 	logLabel := strings.ReplaceAll(pathLabel, "\n", "_")
 	logByte := strings.ReplaceAll(fmt.Sprintf("0x%02x", firstByte), "\n", "_")
 	logger.Printf("SSL_INSPECT%s refused a non-TLS client for %q (first byte=%s, proto=%s): an inspect rule requires TLS",
-		logLabel, sanitizeLog(hostOnly), logByte, sanitizeLog(proto))
+		logLabel, logDestHost(hostOnly), logByte, sanitizeLog(proto))
 }
 
 func copyHeaders(dst, src http.Header) {

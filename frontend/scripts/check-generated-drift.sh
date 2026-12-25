@@ -28,7 +28,12 @@ case "$scope" in
   dist)
     [ -n "$(git ls-files -- dist)" ] ||
       fail "no tracked files under dist/ (committed output missing)"
-    status="$(git status --porcelain -- dist)"
+    # bundle-inventory.json is written by the same build (the third-party
+    # inventory of what dist contains, vite-bundle-inventory.ts): it is
+    # generated output of this scope and drifts with it or not at all.
+    git ls-files --error-unmatch bundle-inventory.json >/dev/null 2>&1 ||
+      fail "bundle-inventory.json is not tracked by git (deleted or never committed)"
+    status="$(git status --porcelain -- dist bundle-inventory.json)"
     ;;
   *)
     echo "check-generated-drift.sh: unknown scope '$scope'" >&2
