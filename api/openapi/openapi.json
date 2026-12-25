@@ -7302,7 +7302,7 @@
           },
           "probe": {
             "additionalProperties": false,
-            "description": "The periodic health-probe configuration armed at startup (config.yaml upstream.health_interval) and the node-local manual-run state.",
+            "description": "The periodic health-probe configuration armed at startup (config.yaml upstream.health_interval, upstream.health_probe_url) and the node-local manual-run state.",
             "properties": {
               "configured": {
                 "type": "boolean"
@@ -7314,12 +7314,22 @@
               "manualInFlight": {
                 "description": "True while an admin-triggered manual probe run (POST /api/upstream/health, single-flight) is executing on this node. A client whose manual-run answer outran its deadline resolves the run against this flag and the entries' health instead of a deadline sized from a possibly stale entry count.",
                 "type": "boolean"
+              },
+              "target": {
+                "description": "The URL every health probe (periodic and manual) requests through a parent proxy. The built-in default is a third-party endpoint; config.yaml upstream.health_probe_url replaces it. Read at startup.",
+                "type": "string"
+              },
+              "targetCustom": {
+                "description": "True when the operator set the probe target; false when the built-in default is in use.",
+                "type": "boolean"
               }
             },
             "required": [
               "configured",
               "interval",
-              "manualInFlight"
+              "manualInFlight",
+              "target",
+              "targetCustom"
             ],
             "type": "object"
           },

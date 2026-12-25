@@ -189,6 +189,12 @@ export interface UpstreamProbeConfig {
   /** True while a manual probe run is executing on the appliance (PR-C15
    *  K11); absent only on an appliance that predates the field. */
   manualInFlight?: boolean;
+  /** The URL each health probe requests through a parent proxy, and whether
+   *  the operator set it (config.yaml upstream.health_probe_url) or the
+   *  built-in default is in use. Absent only on an appliance that predates
+   *  the fields. */
+  target?: string;
+  targetCustom?: boolean;
 }
 
 export interface UpstreamDirectFallback {
@@ -469,10 +475,14 @@ export const decodeUpstreamConfig: Decoder<UpstreamConfig> = (
         readBoolean,
         `${path}.probe`,
       );
+      const target = opt(p, "target", readString, `${path}.probe`);
+      const targetCustom = opt(p, "targetCustom", readBoolean, `${path}.probe`);
       return {
         configured: field(p, "configured", readBoolean, `${path}.probe`),
         interval: field(p, "interval", readString, `${path}.probe`),
         ...(manualInFlight !== undefined ? { manualInFlight } : {}),
+        ...(target !== undefined ? { target } : {}),
+        ...(targetCustom !== undefined ? { targetCustom } : {}),
       };
     })(),
     revision: field(o, "revision", readNumber, path),

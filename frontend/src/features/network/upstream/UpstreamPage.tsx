@@ -818,6 +818,19 @@ function Summary({ cfg }: { cfg: UpstreamConfig }): JSX.Element {
               ? `every ${cfg.probe.interval}`
               : "not configured (manual probe only)",
           ],
+          ...(cfg.probe.target !== undefined
+            ? [
+                [
+                  "Probe target",
+                  <span key="probe-target">
+                    <Mono>{cfg.probe.target}</Mono>{" "}
+                    {cfg.probe.targetCustom === true
+                      ? "(set in config.yaml)"
+                      : "(built-in default, a third-party endpoint; replace it with upstream.health_probe_url in config.yaml)"}
+                  </span>,
+                ] as const,
+              ]
+            : []),
           [
             "Credential key",
             <span key="key">

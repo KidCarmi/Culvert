@@ -506,3 +506,45 @@ it("Q5 a status/code mismatch is not an authoritative verdict", async () => {
   expect(mutations).toHaveLength(1);
   expect(button("New entry")?.disabled).toBe(true);
 });
+
+// ── Probe target (compliance finding F-013) ─────────────────────────────────
+// The page says which URL a health probe requests through a parent, and
+// whether that is the operator's own or the built-in third-party default.
+it("shows the built-in probe target and names it a third-party default", async () => {
+  config = {
+    ...baseConfig(),
+    probe: {
+      configured: true,
+      interval: "30s",
+      target: "http://detectportal.firefox.com/success.txt",
+      targetCustom: false,
+    },
+  };
+  await mountPage();
+  const text = container.textContent ?? "";
+  expect(text).toContain("http://detectportal.firefox.com/success.txt");
+  expect(text).toMatch(/built-in default, a third-party endpoint/);
+  expect(text).toContain("upstream.health_probe_url");
+});
+
+it("shows an operator-set probe target without calling it a default", async () => {
+  config = {
+    ...baseConfig(),
+    probe: {
+      configured: true,
+      interval: "30s",
+      target: "http://health.corp.example/ok",
+      targetCustom: true,
+    },
+  };
+  await mountPage();
+  const text = container.textContent ?? "";
+  expect(text).toContain("http://health.corp.example/ok");
+  expect(text).toContain("(set in config.yaml)");
+  expect(text).not.toMatch(/third-party endpoint/);
+});
+
+it("an appliance that predates the field shows no probe-target row", async () => {
+  await mountPage();
+  expect(container.textContent ?? "").not.toContain("Probe target");
+});
