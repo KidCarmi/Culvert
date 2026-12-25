@@ -473,6 +473,11 @@ const (
 	recoveryExitUnknown  = 3
 )
 
+// recoverySummaryMaxAge is how old a running agent's summary can be: it
+// republishes every RecoveryPublishInterval even when nothing changed, plus a
+// margin for a slow disk.
+const recoverySummaryMaxAge = status.RecoveryPublishInterval + time.Minute
+
 // recoveryStatusCLI is `culvert-maint --recovery-status`: what an operator
 // must act on, read from state_dir alone. It needs neither Docker nor the main
 // application and writes nothing: the summary the agent last published, a
@@ -482,7 +487,8 @@ const (
 // agent running, any record left in the journal is one nobody will decide
 // (required), whatever the last summary says: an agent killed inside an
 // operation leaves a summary that calls it clear. Exit 0 clear, 1 pending, 2
-// recovery required, 3 unknown.
+// recovery required, 3 unknown (including records left while the running agent
+// has stopped publishing: its last summary says nothing about them now).
 func recoveryStatusCLI(configPath string, out io.Writer) int {
 	cfg, err := config.Load(configPath)
 	if err != nil {
@@ -519,7 +525,11 @@ func printRecoveryStatus(out io.Writer, f *status.RecoveryFile, ferr error, ids 
 			_, _ = fmt.Fprintf(out, "recovery status: clear (no journal record; no published summary: %v)\n", ferr)
 			return recoveryExitClear
 		}
-		return uncoveredVerdict(out, len(ids), fmt.Sprintf("no readable summary (%v)", ferr), agentUp)
+		_, _ = fmt.Fprintf(out, "recovery status: no readable summary (%v)\n", ferr)
+		if !agentUp() {
+			return nobodyDecides(out, len(ids))
+		}
+		return notPublishing(out, len(ids)) // a running agent publishes at start
 	}
 	printRecoverySummary(out, f)
 	if len(ids) == 0 {
@@ -534,14 +544,17 @@ func printRecoveryStatus(out io.Writer, f *status.RecoveryFile, ferr error, ids 
 	case server.RecoveryUnknown:
 		return recoveryExitUnknown
 	}
-	if n := uncovered(ids, f); n > 0 {
-		return uncoveredVerdict(out, n, "record(s) the summary does not cover", agentUp)
-	}
 	if !agentUp() {
-		// The summary left these out (or pending) because the agent that wrote
-		// it was still working on them. It is gone, so nobody is.
-		_, _ = fmt.Fprintf(out, "  the journal still holds %d record(s) and no agent accepts connections: nobody will decide them; start the agent or see the journal\n", len(ids))
-		return recoveryExitRequired
+		// A record the summary covers but does not report was one the agent that
+		// wrote it was still working on. It is gone, so nobody is.
+		return nobodyDecides(out, len(ids))
+	}
+	if age := time.Since(f.WrittenAt); age > recoverySummaryMaxAge || age < -recoverySummaryMaxAge {
+		return notPublishing(out, len(ids))
+	}
+	if n := uncovered(ids, f); n > 0 {
+		_, _ = fmt.Fprintf(out, "  %d journal record(s) the summary does not cover: the agent is running, so an operation began since its last summary (it republishes within seconds while one runs)\n", n)
+		return recoveryExitPending
 	}
 	if f.State == server.RecoveryPending {
 		return recoveryExitPending
@@ -567,13 +580,17 @@ func uncovered(ids []string, f *status.RecoveryFile) int {
 	return n
 }
 
-func uncoveredVerdict(out io.Writer, n int, what string, agentUp func() bool) int {
-	if agentUp() {
-		_, _ = fmt.Fprintf(out, "  %d journal %s: the agent is running, so an operation began since its last summary (it republishes within seconds while one runs)\n", n, what)
-		return recoveryExitPending
-	}
-	_, _ = fmt.Fprintf(out, "  %d journal %s and no agent accepts connections: nobody will decide them; start the agent or see the journal\n", n, what)
+// nobodyDecides: records are left and no agent runs.
+func nobodyDecides(out io.Writer, n int) int {
+	_, _ = fmt.Fprintf(out, "  the journal holds %d record(s) and no agent accepts connections: nobody will decide them; start the agent or see the journal\n", n)
 	return recoveryExitRequired
+}
+
+// notPublishing: records are left and the running agent's summary is missing,
+// unreadable or older than it can be while the agent publishes.
+func notPublishing(out io.Writer, n int) int {
+	_, _ = fmt.Fprintf(out, "  unknown: the journal holds %d record(s) and the agent is running without a current summary, so it probably cannot write state_dir; see its log and GET /v1/status\n", n)
+	return recoveryExitUnknown
 }
 
 func printRecoverySummary(out io.Writer, f *status.RecoveryFile) {

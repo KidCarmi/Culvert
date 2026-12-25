@@ -332,7 +332,9 @@ not health-checked.
   cover is `1` while the agent runs (an operation began since; the agent
   republishes every 15 seconds while one runs). With no agent running, any
   record left in the journal is `2`: nobody will decide it until the agent
-  starts again.
+  starts again. If the agent runs but has not rewritten the file for six
+  minutes (a full or read-only disk), a record left in the journal is `3`: the
+  old answer is not trusted. Check the agent's log.
 - `state_dir/recovery_status.json` is the same summary, rewritten at every
   start, after every reconcile, every 5 minutes and every 15 seconds while an
   operation runs.

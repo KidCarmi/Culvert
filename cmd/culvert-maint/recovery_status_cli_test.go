@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -34,6 +36,11 @@ func TestPrintRecoveryStatus_ExitCodes(t *testing.T) {
 	up := func() bool { return true }
 	down := func() bool { return false }
 	missing := status.ErrRecoveryFileMissing
+	stale := recoverySummaryMaxAge + time.Second
+	aged := func(f *status.RecoveryFile, by time.Duration) *status.RecoveryFile {
+		f.WrittenAt = f.WrittenAt.Add(-by)
+		return f
+	}
 	for _, tc := range []struct {
 		name  string
 		f     *status.RecoveryFile
@@ -50,7 +57,17 @@ func TestPrintRecoveryStatus_ExitCodes(t *testing.T) {
 		{"unknown", file(server.RecoveryUnknown, a), nil, []string{a}, nil, up, 3, "unknown"},
 		{"never published, empty journal", nil, missing, []string{}, nil, down, 0, "clear"},
 		{"never published, records, agent down", nil, missing, []string{a}, nil, down, 2, "nobody will decide"},
-		{"never published, records, agent up", nil, missing, []string{a}, nil, up, 1, "an operation began"},
+		// A running agent publishes at start and every five minutes, so no
+		// summary, or an old one, means it cannot write it (review of #2519).
+		{"never published, records, agent up", nil, missing, []string{a}, nil, up, 3, "cannot write"},
+		{"stale clear over a covered record, agent up", aged(file(server.RecoveryClear, b), stale), nil, []string{b}, nil, up, 3, "cannot write"},
+		{"stale clear, uncovered record, agent up", aged(file(server.RecoveryClear), stale), nil, []string{b}, nil, up, 3, "cannot write"},
+		{"stale pending, agent up", aged(file(server.RecoveryPending, a), stale), nil, []string{a}, nil, up, 3, "cannot write"},
+		{"clear dated in the future, agent up", aged(file(server.RecoveryClear, b), -stale), nil, []string{b}, nil, up, 3, "cannot write"},
+		{"stale required, agent up", aged(file(server.RecoveryRequiredState, a), stale), nil, []string{a}, nil, up, 2, "target_live_ungated"},
+		{"stale clear, agent down", aged(file(server.RecoveryClear, b), stale), nil, []string{b}, nil, down, 2, "nobody will decide"},
+		{"stale clear, empty journal", aged(file(server.RecoveryClear), stale), nil, []string{}, nil, up, 0, "clear"},
+		{"clear one regular interval old, agent up", aged(file(server.RecoveryClear, b), status.RecoveryPublishInterval), nil, []string{b}, nil, up, 0, "clear"},
 		// review of #2186, finding 6: an operation in flight is not an alarm
 		{"clear summary, operation began since, agent up", file(server.RecoveryClear), nil, []string{b}, nil, up, 1, "does not cover"},
 		{"clear summary, uncovered record, agent down", file(server.RecoveryClear), nil, []string{b}, nil, down, 2, "nobody will decide"},
@@ -100,6 +117,44 @@ func TestRecoveryStatusCLI_ReadsStateDirAlone(t *testing.T) {
 	out.Reset()
 	if code := recoveryStatusCLI(filepath.Join(dir, "missing.toml"), &out); code != 3 {
 		t.Errorf("bad config: exit %d", code)
+	}
+}
+
+// The false clear end to end: the agent answers its socket but its summary, a
+// clear that covers the record, is no longer rewritten.
+func TestRecoveryStatusCLI_AgentThatStoppedPublishingIsUnknown(t *testing.T) {
+	const op = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	dir, err := os.MkdirTemp("", "cmr-") // short: a Unix socket path is bounded
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	cfgPath := writeMinimalConfig(t, dir)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "unix", filepath.Join(dir, "agent.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	if err := os.MkdirAll(filepath.Join(dir, "reconcile"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "reconcile", op+".json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		age  time.Duration
+		want int
+	}{{0, 0}, {recoverySummaryMaxAge + time.Second, 3}} {
+		f := &status.RecoveryFile{Schema: 1, WrittenAt: time.Now().Add(-tc.age).UTC(), JournalIDs: []string{op},
+			RecoverySummary: server.RecoverySummary{State: server.RecoveryClear, Mode: "off", Records: []server.RecoveryEntry{}}}
+		if err := status.WriteRecoveryFile(filepath.Join(dir, status.RecoveryStatusFile), f); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if code := recoveryStatusCLI(cfgPath, &out); code != tc.want {
+			t.Errorf("summary %s old: exit %d, want %d: %s", tc.age, code, tc.want, out.String())
+		}
 	}
 }
 
