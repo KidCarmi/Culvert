@@ -299,6 +299,7 @@ func buildOperatorContract() OperatorContract {
 	checks = append(checks, checkStateFileIntegrity()...)
 	checks = append(checks, checkPolicyRulesUnknownAction(policyStore)...)
 	checks = append(checks, checkPolicyRulesetRefused(policyStore)...)
+	checks = append(checks, checkPolicyInertDestinations(policyStore.List())...)
 	checks = append(checks, checkCategoryGroupsLoadFailed()...)
 	// Enabled destination-country rules while no GeoIP database is loaded: such
 	// rules can never match. Contributes nothing when a database is loaded or no
@@ -403,6 +404,9 @@ func buildOperatorContract() OperatorContract {
 	// OIDC counterpart of ldap_tls_unverified; nothing when every enabled OIDC
 	// profile verifies its IdP's certificate.
 	checks = append(checks, authOIDCProfileDiagnostics()...)
+	// A live SAML provider whose IdP signing certificate has expired or is about
+	// to; nothing while every provider has a certificate valid beyond the window.
+	checks = append(checks, checkSAMLIdPSigningCert()...)
 	// SSORequired risk diagnostics + auth-rule shadow/overlap diagnostics (Phase 3
 	// Slice 5). Report-only; contribute nothing when no SSO/auth rules apply.
 	checks = append(checks, authSSORequiredDiagnostics(policyStore.List())...)

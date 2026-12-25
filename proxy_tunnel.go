@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -1288,6 +1287,7 @@ func runH1InspectLoop(r *http.Request, clientTLS, upstreamTLS *tls.Conn, hostOnl
 	clientBR, upstreamBR := newInspectLoopReaders(clientTLS, upstreamTLS)
 
 	clientIP, _, _ := net.SplitHostPort(r.RemoteAddr)
+	originBody := &h1OriginBody{conn: upstreamTLS}
 
 relayLoop:
 	for {
@@ -1348,7 +1348,12 @@ relayLoop:
 				if werr != nil {
 					return nil, werr
 				}
-				return readFinalInspectResponse(upstreamBR, rq)
+				resp, err := readFinalInspectResponse(upstreamBR, rq)
+				if err != nil {
+					return nil, err
+				}
+				originBody.attach(resp)
+				return resp, nil
 			},
 			// H1 client leg: serialize the clean response back over the forged-leaf
 			// TLS conn (resp.Write forwards any trailers natively).
@@ -1952,8 +1957,9 @@ func scanInspectBody(r, req *http.Request, resp *http.Response, br blockResponde
 	// those never read rest, never deliver the tail, and therefore never
 	// signal — "forwarded unscanned" stays true by construction.
 	//
-	// Reassemble: buffered prefix + the unread remainder.
-	resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), rest))
+	// Reassemble: buffered prefix + the unread remainder, keeping the origin's
+	// Close: the caller closes exactly the handle it is left with.
+	resp.Body = reassembleShapeBody(origBody, body, rest)
 	return scanClean
 }
 

@@ -36,7 +36,7 @@ type FileConfig struct {
 		ContentScanPatterns   []string `yaml:"content_scan_patterns"`   // Initial DPI patterns. Deprecated: use dpi_patterns (DPIPatterns below).
 		DPIFile               string   `yaml:"dpi_file"`                // JSON file for persistent DPI signature patterns (canonical key; content_scan_file is a deprecated alias)
 		DPIPatterns           []string `yaml:"dpi_patterns"`            // Initial DPI patterns, seeded into dpi_file on first run (canonical key; content_scan_patterns is a deprecated alias)
-		GeoIPDB               string   `yaml:"geoip_db"`                // Path to GeoLite2-Country.mmdb; empty = GeoIP disabled
+		GeoIPDB               string   `yaml:"geoip_db"`                // Path to a country MMDB database; empty = GeoIP disabled
 		IdPProfilesFile       string   `yaml:"idp_profiles_file"`       // JSON file for generic IdP profiles
 		URLCategoriesFile     string   `yaml:"url_categories_file"`     // JSON file for dynamic URL categories (host lists per category)
 		BaseURL               string   `yaml:"base_url"`                // External base URL for OIDC/SAML callbacks (e.g. "https://proxy.corp.com:9090")

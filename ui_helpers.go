@@ -619,9 +619,11 @@ func validateRuleIngress(rule PolicyRule) error {
 	return checkRuleIngress(context.Background(), rule).strict()
 }
 
-// checkRuleIngress is checkRuleShape plus three state-independent checks:
+// checkRuleIngress is checkRuleShape plus these state-independent checks:
 //
 //   - the schedule window (checkScheduleWindow), for every rule type;
+//   - the destination pattern (validateRuleDestFQDN), for every rule type: an
+//     auth rule scopes its destination through the same matcher;
 //   - the reserved-"Any" door (POL-008), for every rule type: an auth rule
 //     scopes its destination through the same matcher (matchDestNorm), so a
 //     destCategory "any" is as inert there as on an access rule;
@@ -629,7 +631,7 @@ func validateRuleIngress(rule PolicyRule) error {
 //     clients with subjectMatch, which validateAuthRule covers;
 //   - the sslAction check, for an access rule only (validateRuleSSLAction).
 //
-// Being in the core, all three reach every operator-facing door, the ruleset
+// Being in the core, all of them reach every operator-facing door, the ruleset
 // import included (policy_ruleset_ingress.go). The stored and wire doors do
 // not run it: a stored reserved-name variant keeps loading and is reported by
 // the unresolved-reference diagnostics (policy_category_health.go), never
@@ -641,6 +643,9 @@ func checkRuleIngress(ctx context.Context, rule PolicyRule) ruleCheck {
 	}
 	if c.err == nil {
 		c.err = validateDestCategoryNotReservedVariant(rule.DestCategory)
+	}
+	if c.err == nil {
+		c.err = validateRuleDestFQDN(rule.DestFQDN)
 	}
 	if c.err == nil && ruleTypeOf(&rule) != ruleTypeAuth {
 		c.err = validateRuleSourceIP(rule.SourceIP)
@@ -711,6 +716,41 @@ func validateRuleSourceIP(sourceIP string) error {
 	}
 	if _, err := netip.ParseAddr(sourceIP); err != nil {
 		return fmt.Errorf("sourceIP %q must be a single IP address or a CIDR", sourceIP)
+	}
+	return nil
+}
+
+// validateRuleDestFQDN reports whether a destFQDN is one the matcher can ever
+// match against a destination the proxy can dial. The matcher compares the
+// pattern with the request HOST (a DNS name or an IP literal: no scheme, port
+// or path) and knows one wildcard, a leading "*." (hostutil.MatchFQDNNorm).
+// Anything else ("https://evil.example", "evil.example:443", ".evil.example",
+// "evil.*", a list) was accepted and never matched, which is fail-open for a
+// Drop rule under first-match-wins.
+//
+// It judges the pattern in the form publication stores it (normalizeHost: case
+// folded, one root dot removed), and refuses only what no such host can equal
+// or end with. The value is never rewritten.
+func validateRuleDestFQDN(destFQDN string) error {
+	pattern := normalizeHost(destFQDN)
+	if destFQDN == "" || pattern == "*" {
+		return nil
+	}
+	const use = `use a host name ("example.com", which also covers its subdomains), "*.example.com", an IP address or "*"`
+	shown := sanitizeLog(boundedRuleName(destFQDN))
+	if strings.Contains(pattern, ":") {
+		// Only an IP literal holds a colon; publication compares it by address.
+		if _, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(pattern, "["), "]")); err != nil {
+			return fmt.Errorf("destFQDN %q is matched against the destination host only, without a scheme or port; %s", shown, use)
+		}
+		return nil
+	}
+	name := strings.TrimPrefix(pattern, "*.")
+	if strings.ContainsAny(name, "*/\\,;?#@[]% \t\r\n") {
+		return fmt.Errorf("destFQDN %q is not a host pattern: the only wildcard is a leading \"*.\", and a URL, path, list or space never matches; %s", shown, use)
+	}
+	if name == "" || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") {
+		return fmt.Errorf("destFQDN %q has an empty label, which no host name has; %s", shown, use)
 	}
 	return nil
 }

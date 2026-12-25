@@ -40,6 +40,9 @@ hosts:
       CLAMAV_NO_FRESHCLAMD=true on the sidecar or point freshclam at a private
       mirror.
     seen_in: clamav_signature_freshness.go
+  - host: db-ip.com
+    class: reference
+    note: Attribution link written into the image's GEOIP-DATABASE.txt by the build; nothing dials it.
   - host: detectportal.firefox.com
     class: runtime
     supplier: SUP-MOZILLA-DETECTPORTAL
@@ -52,7 +55,7 @@ hosts:
     class: build
     supplier: SUP-DBIP
     default_on: false
-    control: Image build only (Dockerfile geoip stage). The running product never contacts it.
+    control: Image build only (Dockerfile geoip stage, scripts/fetch-geoip.sh). The running product never contacts it.
   - host: download.docker.com
     class: install
     supplier: SUP-DOCKER
