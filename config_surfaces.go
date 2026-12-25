@@ -568,6 +568,9 @@ var configSurfaces = []configSurfaceRow{
 	{ID: "threat_feed_urlhaus_auth_key", Kind: kindConfig, Owner: "threatFeed", AdminDurable: true, Sensitive: true,
 		Note:     "the operator's abuse.ch Auth-Key; persisted raw in the 0600 admin_settings file, never returned by the API",
 		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "ThreatFeedURLhausAuthKey"}}},
+	{ID: "threat_feed_choice_unknown", Kind: kindConfig, Owner: "threatFeed", AdminDurable: true,
+		Note:     "the saved choice was lost with an unreadable settings file; no list is requested until an admin chooses again (CHAOS-152)",
+		Bindings: []surfaceBinding{{Struct: "AdminSettings", Field: "ThreatFeedChoiceUnknown"}}},
 	// PR3 Option B node-local pseudonym key. Sensitive + AdminDurable-only (0600 file,
 	// like metrics_token): OFF export/import, version-rollback, and CP→DP — a
 	// per-appliance privacy secret; fleet-wide key sync is the deferred B3 follow-up.

@@ -127,6 +127,8 @@ var awNonMutators = map[string]string{
 	"ApplySources":       "which lists are fetched; removes the feed data of a list turned off, never the allowlist",
 	"HoldSources":        "startup ordering gate for scheduled rounds; changes no contents",
 	"ReleaseSources":     "startup ordering gate for scheduled rounds; changes no contents",
+	"RefuseSources":      "startup ordering gate for scheduled rounds: the saved choice could not be READ, so the gate stays shut (CHAOS-152); changes no contents",
+	"SourcesUnconfirmed": "reader",
 	"Sources":            "reader", "SourceStatuses": "reader",
 	"SetSourceURLsForTest": "test seam: the supplier URLs",
 	"SetGenerations":       "wiring: injects the write-generation tracker (internal/storegen); changes no contents",

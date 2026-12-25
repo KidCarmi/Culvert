@@ -166,6 +166,23 @@ The same states are in `threat_feed_sources` of
 reported as healthy, and the node never drops a good copy because an update
 failed.
 
+**If this node cannot read its saved choice.** The choice lives in
+`admin_settings.json`. If that file exists at startup but cannot be read
+(permission denied, a read-only or failing volume) or does not decode (a torn
+write), the node does not know what you chose — and it does **not** fall back
+to downloading everything. It requests no list at all, keeps enforcing the copy
+it already downloaded, and reports every list as *Update failing* with the
+reason `choice_unreadable`. Repair or restore the settings file (the alert and
+`/readyz` row from `state_file_corrupt` / the unreadable-state-file diagnostics
+row name it) and restart; or choose again in the admin Security panel, or with
+`POST /api/security-scan/feeds/sources` naming both `urlhaus` and `openphish`,
+which takes effect at once. If you use a URLhaus Auth-Key, give it in the same
+step (`urlhaus_auth_key`), or the first download goes out without it. Until
+then the node remembers across restarts that the choice is unknown, and a
+manual sync answers `409`. This is deliberate: a request to a supplier whose
+terms you may not hold cannot be taken back, while a few hours of lost
+freshness can.
+
 ---
 
 ## Triage

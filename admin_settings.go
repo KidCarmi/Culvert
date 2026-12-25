@@ -110,6 +110,10 @@ func LoadAdminSettings(path string) {
 		// No file: no gated setting is owned by the admin settings yet
 		// (ADR-0066 RC3 claims; reset for a repeated load).
 		adminSettingClaims.Store(0)
+		// Nothing was saved, so the compiled defaults are the operator's
+		// position, not a guess at it (CHAOS-152) — unless an earlier boot
+		// set a corrupt file aside: then a choice existed and is still lost.
+		adminSettingsChoiceUnavailable.Store(hasQuarantinedSibling(path))
 		// First run — no settings file yet; components keep their config
 		// defaults. YAML-seeded rewrite rules still need their minted stable
 		// identities made durable BEFORE the admin listeners expose them
@@ -125,6 +129,7 @@ func LoadAdminSettings(path string) {
 		// loudly — every durable admin setting silently reverts to its default until
 		// this is fixed — but keep booting.
 		adminSettingClaims.Store(0) // nothing was read, so nothing is owned (ADR-0066 RC3)
+		adminSettingsChoiceUnavailable.Store(true)
 		logger.Printf("AdminSettings: cannot read %q (%v) — every GUI-saved admin setting is using its default until the file is readable and the node is restarted", sanitizeLog(path), err)
 		noteStateFileUnreadable("admin_settings", path) // diagnostics row + alert; the log line was the only trace
 		// The YAML-seeded rewrite identities still need durability judgment:
@@ -137,6 +142,7 @@ func LoadAdminSettings(path string) {
 	s, err := adminsettings.Decode(data)
 	if err != nil {
 		adminSettingClaims.Store(0)
+		adminSettingsChoiceUnavailable.Store(true)
 		// Present-but-corrupt settings. Previously this logged and returned — and the
 		// NEXT SaveAdminSettings (any admin mutation) then atomically OVERWROTE the
 		// corrupt file with a defaults-only snapshot, destroying the only copy of the
@@ -151,6 +157,10 @@ func LoadAdminSettings(path string) {
 		return
 	}
 
+	// The file decoded, so applyAdmin* below installs the operator's saved
+	// choices — except a list choice that this file itself records as lost on
+	// an earlier boot (CHAOS-152).
+	adminSettingsChoiceUnavailable.Store(s.ThreatFeedChoiceUnknown)
 	// F3a-1: initialize the SaaS feed-config schema boundary before applying admin
 	// services. Idempotent (marker-guarded), backed up before mutation, atomic, and
 	// fail-safe — a failure logs and this boot proceeds with the pre-migration
@@ -343,6 +353,19 @@ var (
 	rewriteSettingsSliceRefusedAtLoad error
 	rewriteSeedLedgerAtLoad           []RewriteRule
 )
+
+// adminSettingsChoiceUnavailable latches when LoadAdminSettings found an
+// EXISTING settings file it could not read or could not decode, so every
+// durable GUI-saved choice in it reverted to a compiled default. It is not a
+// diagnostics surface — noteStateFileUnreadable and quarantineCorruptStateFile
+// already own that — it is the input a startup step needs to tell "there was
+// no saved choice" (the defaults ARE the operator's position) from "the saved
+// choice could not be read" (this node does not know it). CHAOS-152: the
+// threat-list source gate released on both and contacted a supplier the
+// operator had turned off. Written by LoadAdminSettings, saved with every
+// settings write (threat_feed_choice_unknown) so a restart does not forget it,
+// and cleared when an admin chooses the lists again.
+var adminSettingsChoiceUnavailable atomic.Bool
 
 // applySessionTimeoutHours applies a persisted session lifetime. Clamp BEFORE
 // converting: a persisted/restored file is not range-checked by the API, and

@@ -133,6 +133,7 @@ func preMoveDecode(data []byte) ([]byte, error) {
 		ThreatFeedURLhausOff     bool   `json:"threat_feed_urlhaus_off,omitempty"`
 		ThreatFeedOpenPhishOff   bool   `json:"threat_feed_openphish_off,omitempty"`
 		ThreatFeedURLhausAuthKey string `json:"threat_feed_urlhaus_auth_key,omitempty"`
+		ThreatFeedChoiceUnknown  bool   `json:"threat_feed_choice_unknown,omitempty"`
 	}
 	var s AdminSettings
 	if err := json.Unmarshal(data, &s); err != nil {

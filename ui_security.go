@@ -1034,6 +1034,10 @@ func apiSecFeedsSync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "threat feeds not enabled", http.StatusServiceUnavailable)
 		return
 	}
+	if globalThreatFeed.SourcesUnconfirmed() {
+		http.Error(w, "the saved choice of threat lists was lost; choose the lists again before refreshing", http.StatusConflict)
+		return
+	}
 	// Run the sync synchronously so the response reflects the updated data.
 	globalThreatFeed.Sync()
 	// Audit the manual sync — admin-only operation that mutates the data

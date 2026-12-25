@@ -145,6 +145,12 @@ type Feed struct {
 	// from New, so only a caller that asks for the hold (HoldSources) gets it.
 	sourcesReady   chan struct{}
 	sourcesRelease sync.Once
+	// sourcesUnconfirmed: the saved choice could not be READ, which is not
+	// the same fact as there being none (RefuseSources). The gate stays shut
+	// while it is set, so no round contacts a supplier from the compiled
+	// defaults, and every list's status reports why it is not updating.
+	// Guarded by mu.
+	sourcesUnconfirmed bool
 
 	// consecutiveFailures counts sync rounds since the last fully-clean one.
 	// Reset to zero by the first success. Drives the health plane's degraded
@@ -430,7 +436,16 @@ func (tf *Feed) SyncInterval() time.Duration {
 // "sync now" and closes the tab wants the sync, not a cancelled one. The
 // scheduler's rounds are the ones that must be interruptible, and they come
 // through syncRound directly.
-func (tf *Feed) Sync() { tf.syncRound(context.Background()) }
+//
+// A node whose saved choice of lists could not be read contacts no supplier
+// here either (RefuseSources): "sync now" is not the operator naming a list.
+func (tf *Feed) Sync() {
+	if tf.SourcesUnconfirmed() {
+		obs.Printf("ThreatFeed: manual sync refused — the saved choice of threat lists is unknown")
+		return
+	}
+	tf.syncRound(context.Background())
+}
 
 // syncRound performs one sync and reports whether EVERY configured feed
 // fetched cleanly. A partial success is a failure for scheduling purposes: the

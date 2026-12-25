@@ -517,9 +517,14 @@ func (rm *ruleMetrics) WritePrometheus(w *strings.Builder) {
 	w.WriteString("# TYPE culvert_policy_rule_hits_total counter\n")
 	for _, name := range rm.order {
 		ctr := rm.hits[name]
-		// Sanitise label value: escape backslash, double-quote, newline.
-		safe := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(name)
-		fmt.Fprintf(w, "culvert_policy_rule_hits_total{rule=%q} %d\n", safe, atomic.LoadInt64(ctr))
+		// The exposition format allows exactly three escapes in a label value
+		// (backslash, double-quote, newline) and requires valid UTF-8. The
+		// value is written between plain quotes, NOT with %q: Go quoting adds
+		// escapes of its own (\t, \u00a0, \x01) for a rule name holding a tab
+		// or a non-breaking space, and a scraper rejects the whole response on
+		// the first escape it does not know.
+		safe := promLabelEscaper.Replace(strings.ToValidUTF8(name, "\uFFFD"))
+		fmt.Fprintf(w, "culvert_policy_rule_hits_total{rule=\"%s\"} %d\n", safe, atomic.LoadInt64(ctr))
 	}
 }
 

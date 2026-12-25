@@ -321,6 +321,9 @@ type Settings struct {
 	ThreatFeedURLhausOff     bool   `json:"threat_feed_urlhaus_off,omitempty"`
 	ThreatFeedOpenPhishOff   bool   `json:"threat_feed_openphish_off,omitempty"`
 	ThreatFeedURLhausAuthKey string `json:"threat_feed_urlhaus_auth_key,omitempty"`
+	// The three fields above are defaults, not a choice: an earlier settings
+	// file could not be read and nobody has chosen again since (CHAOS-152).
+	ThreatFeedChoiceUnknown bool `json:"threat_feed_choice_unknown,omitempty"`
 }
 
 // BlocklistFeedSetting is the persisted form of one blocklist feed.

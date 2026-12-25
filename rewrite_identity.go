@@ -375,7 +375,10 @@ func persistRewriteIdentityMutation(mut func(*AdminSettings)) error {
 			return fmt.Errorf("existing settings unreadable (refusing to overwrite): %w", err)
 		}
 	case errors.Is(err, os.ErrNotExist):
-		// First write: a minimal file carrying only the mutated fields.
+		// First write: a minimal file carrying only the mutated fields, and
+		// whether the file it replaces took the list choice with it: once
+		// this file exists, the next boot no longer sees one missing.
+		s.ThreatFeedChoiceUnknown = adminSettingsChoiceUnavailable.Load()
 	default:
 		return err
 	}

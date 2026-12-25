@@ -21,6 +21,7 @@ const feedTestKey = "feedfacefeedfacefeedfacefeedface"
 // by a local server, and restores the global afterwards.
 func withFeedForTest(t *testing.T) *threatfeed.Feed {
 	t.Helper()
+	isolateListChoiceState(t)
 	orig := globalThreatFeed
 	t.Cleanup(func() { globalThreatFeed = orig })
 	lists := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

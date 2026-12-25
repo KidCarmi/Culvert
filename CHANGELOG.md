@@ -62,6 +62,61 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   passed; it now reads the type alone. A response with no `Content-Type`, or with
   `application/force-download`, is still refused when it carries one of the
   recognised file types.
+- **The image's default command now persists session revocations.** The
+  `Dockerfile` `CMD` passed no `-revocations-file`, so a container started with
+  the image's own command (`docker run`, Kubernetes, or any orchestrator that
+  does not override it) kept logouts and account-deletion revocations in memory
+  only. With a session signing key that survives a restart
+  (`CULVERT_SESSION_SECRET`, `session_secret`, or a key rotated in the admin
+  UI, which is saved under `/data`), a restart brought a logged-out admin
+  cookie back for the rest of its lifetime. The CMD now passes
+  `-revocations-file /data/revocations.json`, the path both Compose files use.
+  Compose deployments were not affected. A deployment that overrides the
+  command must still pass the flag itself.
+- **A node that cannot read which threat lists you chose now requests none of
+  them, instead of all of them (`CHAOS-152`).** The choice of third-party threat
+  lists, and the abuse.ch Auth-Key, live in this node's `admin_settings.json`.
+  If that file exists at startup and cannot be read (permission denied, a
+  read-only or failing volume) or does not decode (a torn write), the node does
+  not know what you chose — and it used to fall back to the compiled defaults,
+  which are "download both lists, with no credential". A supplier whose terms
+  your organisation does not hold was therefore contacted anyway on the next
+  boot, and a node with a saved Auth-Key asked for the credential-less export
+  instead, while the **Threat list sources** panel reported both lists as
+  enabled and up to date. The node now requests no list at all, keeps enforcing
+  the copy it already downloaded, and reports every list as *Update failing*
+  with the reason `choice_unreadable`; repairing the settings file and
+  restarting, or choosing the lists again in the admin Security panel, restores
+  normal updates — the latter without a restart. Until then the node remembers
+  across restarts that the choice is unknown, and a manual refresh answers
+  `409`. A node with no settings file is unaffected: there the
+  defaults are your position. Nothing about what is blocked, allowed, scanned or
+  logged changes. Turning a list off also now persists correctly when the
+  removal touched only the URL table, and reports the pending write to the
+  configuration durability ledger.
+- **A refused batch of SSL-bypass patterns no longer leaves some of them
+  enforcing (`CHAOS-153`).** An entry in the SSL-bypass list is an instruction
+  to relay a host's TLS without decrypting it, so DLP, ClamAV, YARA, CDR and
+  DPI never see the bytes. `POST /api/ssl-bypass` installed a batch one pattern
+  at a time and answered `400` as soon as one failed to compile — leaving every
+  pattern before it **live**, with no audit entry, no configuration version, no
+  saved file and nothing published to the cluster, while the operator was told
+  the request was rejected. The only trace was a per-pattern "ssl bypass added"
+  log line written before the refusal, and a restart silently removed the
+  exemptions again. A batch is now judged whole: if any pattern is bad, none of
+  them is installed and the `400` is the truth. A batch whose patterns are all
+  valid behaves exactly as before. Two related paths are corrected with it. A
+  configuration snapshot carrying an unusable bypass pattern is now refused
+  **whole** on a data plane instead of landing every other slice while that node
+  silently kept its older, wider bypass list — the same treatment
+  `category_overrides` and `url_categories` already get; an absent list still
+  means "the control plane published nothing" and still leaves a data plane's own
+  copy alone. And a configuration rollback that cannot restore the saved bypass
+  list now says so in the log and writes nothing, instead of reporting success
+  while writing the list being rolled away from back to disk as the restored
+  state.
+
+
 - **Disguised files are refused on nodes without a scanner too (`CHAOS-129`).**
   Two blocks decide from a response's first bytes alone: a file whose content
   contradicts its `Content-Type` (`POLYGLOT_BLOCKED`), and a file whose content

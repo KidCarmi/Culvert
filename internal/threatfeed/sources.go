@@ -63,6 +63,10 @@ const (
 	classNetwork       = "network"        // DNS, connect, TLS, timeout
 	classEmpty         = "empty"          // HTTP 200 with no usable entry
 	classInvalid       = "invalid"        // a body that could not be read to the end
+	// classChoiceUnreadable is not a fetch outcome: it is why this node made
+	// no attempt at all. The saved choice of lists could not be read, so it
+	// requests none of them (see RefuseSources).
+	classChoiceUnreadable = "choice_unreadable"
 )
 
 // staleFactor matches the health plane: a list is stale once its last success
@@ -180,6 +184,7 @@ func (tf *Feed) SetSources(s Sources) {
 // any network request, the entries of every list that is turned off. It
 // reports how many domain entries were removed.
 func (tf *Feed) ApplySources(s Sources) (removed int) {
+	var changed bool
 	tf.mu.Lock()
 	tf.sources = s
 	off := tf.offSourcesLocked()
@@ -189,16 +194,35 @@ func (tf *Feed) ApplySources(s Sources) (removed int) {
 		carryForward(urls, tf.urls, off)
 		carryForward(domains, tf.domains, off)
 		removed = len(tf.domains) - len(domains)
+		// The URL table is the one the request path matches a full URL
+		// against, and a list can own entries there whose HOST the other
+		// list owns in the domain table. Persist on a change to EITHER
+		// table: gating the write on the domain count alone left a removal
+		// that touched only the URL table published to the request path and
+		// absent from the file.
 		if removed > 0 || len(urls) != len(tf.urls) {
 			tf.urls, tf.domains = urls, domains
+			// The generation ledger must see memory move BEFORE the save is
+			// attempted (config_store_generations.go, G1): without this the
+			// feed DB is never listed ahead of its file, so a configuration
+			// version committed in the window below is recorded durable over
+			// a change the file does not hold, and a failed save leaves that
+			// divergence with no surface at all.
+			tf.markLocked()
+			changed = true
 			tf.publishLocked()
 		}
 	}
+	// The operator has stated the choice, so scheduled rounds may run: this
+	// also lifts a RefuseSources hold, which is the runtime recovery path for
+	// a node that booted without a readable choice.
+	tf.sourcesUnconfirmed = false
 	entries := int64(len(tf.urls))
 	dbPath := tf.dbPath
 	tf.mu.Unlock()
 	tf.totalEntries.Store(entries)
-	if removed > 0 && dbPath != "" {
+	tf.ReleaseSources()
+	if changed && dbPath != "" {
 		if err := tf.saveToDisk(); err != nil {
 			obs.Printf("ThreatFeed: save to disk failed: %v", err)
 		}
@@ -242,6 +266,40 @@ func (tf *Feed) HoldSources() {
 	tf.sourcesReady = make(chan struct{})
 	tf.sourcesRelease = sync.Once{}
 	tf.mu.Unlock()
+}
+
+// RefuseSources records that the operator's saved choice of lists could NOT be
+// read — a present-but-unreadable or quarantined settings file — and keeps the
+// gate HoldSources closed.
+//
+// It is the third state the gate needs and did not have. "No saved choice" and
+// "the saved choice could not be read" are different facts: the first means
+// the compiled defaults ARE the operator's position, the second means this node
+// does not know it. Releasing the gate on the second fetches every list from
+// the defaults, which is the one request the gate was built to prevent — a
+// supplier whose terms the operator does not hold is contacted anyway, and a
+// node that had configured an Auth-Key silently asks for the credential-less
+// export instead.
+//
+// Refusing costs freshness, never coverage: the published tables are not
+// touched, so the last-known-good copy loaded from the feed DB keeps being
+// enforced on the request path, and every list's status says why it is not
+// updating. ApplySources lifts the refusal, so an operator who re-states the
+// choice through the API recovers without a restart.
+func (tf *Feed) RefuseSources(reason string) {
+	tf.mu.Lock()
+	tf.sourcesUnconfirmed = true
+	tf.mu.Unlock()
+	obs.Printf("ThreatFeed: the saved choice of threat lists could not be read (%s) — this node is requesting NO list "+
+		"rather than every list from the defaults; it keeps enforcing its last downloaded copy", reason)
+}
+
+// SourcesUnconfirmed reports whether the saved choice of lists could not be
+// read (RefuseSources), so no scheduled round will contact a supplier.
+func (tf *Feed) SourcesUnconfirmed() bool {
+	tf.mu.RLock()
+	defer tf.mu.RUnlock()
+	return tf.sourcesUnconfirmed
 }
 
 // ReleaseSources lets scheduled rounds run. Safe to call more than once, and
@@ -387,6 +445,14 @@ func (tf *Feed) statusLocked(id, name string, enabled bool, held map[string]int,
 	st := SourceStatus{ID: id, Name: name, Enabled: enabled, HTTPStatus: rec.HTTPStatus,
 		LastAttempt: rec.LastAttempt, LastSuccess: rec.LastSuccess, Entries: held[id]}
 	switch {
+	case tf.sourcesUnconfirmed:
+		// Enabled still shows what this node HOLDS (the compiled default),
+		// because that is the honest answer to "what is stored"; the state
+		// says no attempt is being made and why, so the default is never
+		// presented as the operator's own choice with a healthy list beside it.
+		st.State, st.HTTPStatus = StateFailing, 0
+		st.Reason = "this node could not read its saved choice of threat lists, so it requests none of them; " +
+			"choose the lists again, or restore the admin settings file and restart (" + classChoiceUnreadable + ")"
 	case !enabled:
 		st.State, st.HTTPStatus = StateDisabled, 0
 	case rec.Class == classAccessRefused:

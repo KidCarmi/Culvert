@@ -888,8 +888,18 @@ func applyFilterStoresFromBackup(b *configBackup, la localAuthority) {
 func applyScanStoresFromBackup(b *configBackup, la localAuthority) {
 	// SSL bypass + content scan: replace all.
 	if la.mayChange("ssl_bypass") {
-		_ = sslBypass.Set(b.SSLBypass)
-		sslBypass.Save()
+		// CHAOS-153: Set is all-or-nothing, so a snapshot whose patterns will
+		// not compile leaves the PREVIOUS (possibly wider) bypass list live.
+		// The error used to be discarded and Save() ran unconditionally, which
+		// wrote that stale list back to disk AS the rolled-back state while the
+		// rollback reported success — the silent mixed state the DPI block
+		// below refuses by design. Report it and persist nothing.
+		if err := sslBypass.Set(b.SSLBypass); err != nil {
+			logger.Printf("ConfigRollback: SSL bypass patterns NOT restored — the previous list stays live "+
+				"and is not written to disk as the rolled-back state: %q", sanitizeLog(err.Error()))
+		} else {
+			sslBypass.Save()
+		}
 	}
 	// dpiScanner bypass hosts + content scan patterns share a single
 	// content_scan.json envelope (scanner.go Save). Apply both

@@ -815,6 +815,11 @@ components:
       properties:
         feed_enabled: { type: boolean }
         urlhaus_auth_key_set: { type: boolean }
+        choice_unknown:
+          type: boolean
+          description: >-
+            The saved choice was lost with an unreadable settings file. No list
+            is requested until both are named again.
         sources:
           type: array
           items:
@@ -9719,7 +9724,8 @@ paths:
       description: >-
         Turns a third-party threat list on or off for this node, and sets or
         clears the operator's own URLhaus (abuse.ch) Auth-Key. Absent fields are
-        unchanged. Turning a list off removes its entries at once. Node-local:
+        unchanged; while choice_unknown is true both lists must be named (409
+        otherwise). Turning a list off removes its entries at once. Node-local:
         not versioned, exported or synchronised to other nodes.
       security:
         - sessionCookie: []
@@ -9745,12 +9751,15 @@ paths:
               schema: { $ref: '#/components/schemas/ThreatFeedSources' }
         '400': { $ref: '#/components/responses/PlainBadRequest' }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
   /api/security-scan/feeds/sync:
     post:
       operationId: syncThreatFeeds
       tags: [security]
       summary: Force threat-feed sync
-      description: Forces an immediate threat-feed sync.
+      description: >-
+        Forces an immediate threat-feed sync. Answers 409 while the saved choice
+        of threat lists is unknown (choice_unknown).
       security:
         - sessionCookie: []
         - basicAuth: []
@@ -9769,6 +9778,7 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
         '403': { $ref: '#/components/responses/PlainForbidden' }
+        '409': { $ref: '#/components/responses/PlainConflict' }
   /api/security-scan/yara/reload:
     post:
       operationId: reloadYARA

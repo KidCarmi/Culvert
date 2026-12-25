@@ -3280,22 +3280,33 @@ func apiSSLBypass(w http.ResponseWriter, r *http.Request) {
 		if body.Pattern != "" {
 			body.Patterns = append(body.Patterns, body.Pattern)
 		}
-		added := 0
-		for _, p := range body.Patterns {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			if err := sslBypass.Add(p); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			logger.Printf("UI: ssl bypass added %q", p)
-			added++
+		// CHAOS-153: judge the WHOLE batch before any of it takes effect.
+		// This used to call sslBypass.Add(p) per pattern and return 400 on the
+		// first failure, leaving patterns 1..k-1 LIVE — and because the return
+		// precedes SaveErr, auditEvent, saveConfigVersion and
+		// publishClusterSettingChange below, those were decryption bypasses
+		// with no audit entry, no config version, no persisted record and no
+		// cluster publication, created by a request this handler reported as
+		// rejected. AddAll is the owner's all-or-nothing append.
+		candidates := trimmedBypassCandidates(body.Patterns)
+		if _, err := sslBypass.AddAll(candidates); err != nil {
+			// Nothing was installed: the matcher is exactly as it was.
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
+		for _, p := range candidates {
+			logger.Printf("UI: ssl bypass added %q", sanitizeLog(p))
+		}
+		// Counted as before: every non-empty submitted pattern. AddAll's own
+		// return is the number NEWLY appended, which would silently change
+		// this response field for a re-submitted pattern.
+		added := len(candidates)
 		if err := sslBypass.SaveErr(); err != nil {
-			// 2E-A: the bypass is live in memory exactly as it was before
-			// this change; only the response stops claiming it is durable.
+			// 2E-A: only the response stops claiming the change is durable.
+			// The patterns ARE live in memory — AddAll installed them and
+			// respondUnpersisted does not roll back — so the audit line it
+			// writes ("applied in memory; persist failed") is the accurate
+			// account, not a claim that nothing changed.
 			respondUnpersisted(w, r, "ssl_bypass.add", fmt.Sprintf("%d pattern(s)", added), "SSL bypass pattern(s)", err)
 			return
 		}
@@ -3394,4 +3405,18 @@ func registerPolicyRoutes(mux *http.ServeMux) {
 
 	// Block page template (shown to users blocked by a policy rule).
 	mux.HandleFunc("/api/blockpage", apiBlockPage) // GET template / PUT update
+}
+
+// trimmedBypassCandidates is the submitted SSL-bypass batch with surrounding
+// whitespace removed and blank entries dropped — the exact list AddAll judges
+// and installs as one all-or-nothing change (CHAOS-153). Extracted from
+// apiSSLBypass to keep that handler within the repository's cyclop threshold.
+func trimmedBypassCandidates(patterns []string) []string {
+	out := make([]string, 0, len(patterns))
+	for _, p := range patterns {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

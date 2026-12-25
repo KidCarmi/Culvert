@@ -5760,6 +5760,7 @@ document.addEventListener('click', e => {
     // ── Threat feeds / YARA / scanning ──
     case 'syncThreatFeeds':   syncThreatFeeds(); break;
     case 'toggleFeedSource':  toggleFeedSource(arg, arg2); break;
+    case 'saveFeedChoice':    saveFeedChoice(); break;
     case 'saveFeedAuthKey':   saveFeedAuthKey(); break;
     case 'clearFeedAuthKey':  clearFeedAuthKey(); break;
     case 'reloadYARA':        reloadYARA(); break;
@@ -10280,17 +10281,20 @@ function renderFeedSources(view) {
   const box = document.getElementById('sec-feed-sources');
   if (!box || !view) return;
   const isAdmin = window.currentRole === 'admin';
+  const lost = !!view.choice_unknown;
   box.innerHTML = (view.sources || []).map(src => {
     const [label, color] = FEED_STATE_LABEL[src.state] || [src.state, 'var(--muted)'];
     const last = src.last_success && !String(src.last_success).startsWith('0001-')
       ? 'last good download ' + new Date(src.last_success).toLocaleString() : 'no successful download recorded';
     const detail = [
       (src.entries || 0).toLocaleString() + ' domains enforced',
-      src.enabled ? last : '',
+      src.enabled || lost ? last : '',
       src.http_status ? 'HTTP ' + src.http_status : '',
       src.authenticated ? 'using your key' : '',
     ].filter(Boolean).join(' · ');
-    const btn = isAdmin
+    const btn = isAdmin && lost
+      ? '<label style="font-size:.8rem;display:flex;gap:6px;align-items:center"><input type="checkbox" id="sec-feed-choice-' + escHtml(src.id) + '"> Download this list</label>'
+      : isAdmin
       ? '<button class="btn ghost sm" data-click="toggleFeedSource" data-arg="' + escHtml(src.id) + '" data-arg2="' + (src.enabled ? 'off' : 'on') + '">' + (src.enabled ? 'Turn off' : 'Turn on') + '</button>'
       : '';
     return '<div style="background:var(--surface2);border-radius:8px;padding:10px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap">'
@@ -10298,9 +10302,10 @@ function renderFeedSources(view) {
       + '<div style="font-size:.75rem;color:var(--muted);margin-top:2px">' + escHtml(detail) + '</div>'
       + (src.reason ? '<div style="font-size:.75rem;color:var(--muted);margin-top:2px">' + escHtml(FEED_REASON_TEXT[src.reason] || src.reason) + '</div>' : '')
       + '</div>' + btn + '</div>';
-  }).join('');
+  }).join('') + (isAdmin && lost ? '<div><button class="btn sm" data-click="saveFeedChoice">Save list choice</button></div>' : '');
   const ks = document.getElementById('sec-feed-key-state');
-  if (ks) ks.textContent = view.urlhaus_auth_key_set ? 'A key is saved.' : 'No key saved.';
+  if (ks) ks.textContent = view.urlhaus_auth_key_set ? 'A key is saved.'
+    : lost ? 'No key saved. If you use one, enter it here first: it is saved together with the list choice.' : 'No key saved.';
 }
 
 async function loadFeedSources() {
@@ -10338,6 +10343,26 @@ async function toggleFeedSource(id, to) {
   const body = {};
   body[id] = on;
   postFeedSources(body, on ? 'List turned on. It downloads at the next refresh.' : 'List turned off.');
+}
+
+// The saved choice was lost: both lists are named at once, and nothing is
+// pre-selected because the server's values are defaults nobody chose.
+async function saveFeedChoice() {
+  const body = {};
+  for (const id of ['urlhaus', 'openphish']) body[id] = document.getElementById('sec-feed-choice-' + id).checked;
+  if (!body.urlhaus || !body.openphish) {
+    const ok = await confirmAction('Leave a list off?',
+      'This node does not download a list that is not ticked and removes its entries now. Destinations only that list covered will no longer be blocked by it.',
+      'Save choice');
+    if (!ok) return;
+  }
+  // The first download can start as soon as the choice is saved, so an entered
+  // key goes with it: saved later, that request would go out without the key.
+  const el = document.getElementById('sec-feed-urlhaus-key');
+  const key = (el.value || '').trim();
+  if (key) body.urlhaus_auth_key = key;
+  el.value = '';
+  postFeedSources(body, 'List choice saved.');
 }
 
 function saveFeedAuthKey() {
