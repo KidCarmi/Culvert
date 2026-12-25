@@ -112,6 +112,11 @@ type Status struct {
 	// value and where it came from (owner decision D3, read-only). Always set
 	// by the production provider; absent from an agent that predates it.
 	Policy *PolicyStatus `json:"policy,omitempty"`
+
+	// Recovery is what an operator must act on, in every mode (ADR-0063
+	// Phase 1, AGT-011): the same summary the agent writes to
+	// state_dir/recovery_status.json and warns about in its log.
+	Recovery *RecoverySummary `json:"recovery,omitempty"`
 }
 
 // RuntimeHealthStatus reports the runtime health evidence. State is one of

@@ -468,6 +468,14 @@ var verdictArmedPriorReady = reconcileVerdictV2{actV2Noop, "armed_rollback_prior
 
 func adoptV2(in *reconcileInputsV2, ids v2ids) reconcileVerdictV2 {
 	switch {
+	case in.Phase == journal.PhaseRestarted && ids.tid != "" && ids.tid != ids.target:
+		// The restart recorded, digest-verified, another image than the one
+		// container and tag now run (ADR-0063 Phase 1): the record contradicts
+		// Docker (a rewritten record, or an image-store migration that changed
+		// what an image id means). Same action as before (nothing changes, the
+		// record is kept); reported as the contradiction it is rather than as
+		// an ungated target, and never resumed (resumeIdentity refuses it).
+		return rr("recorded_target_id_contradicts_docker")
 	case in.Phase != journal.PhaseVerified:
 		// The target is live but never passed the gate (A6/A7). With
 		// resume_interrupted_gate the gate may be resumed (ADR-0062 slice 7).
