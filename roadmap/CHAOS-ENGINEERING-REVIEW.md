@@ -8,6 +8,58 @@ workers/feeds/scanning/alerting.
 inferred without reading the code path. Failure modes were assessed against the project's stated
 posture — **default deny, fail closed when recovery is impossible, graceful degradation otherwise.**
 
+**2026-12-26 — `CHAOS-154` CLAIMED (placeholder, commit one). Domain: THE CDR
+INSTANCE CREDENTIAL — not the bit that decides whether CDR runs at all
+(CHAOS-151 settled the runtime-enable sentinel's write half) but the mTLS
+IDENTITY an enrolled instance authenticates with, and what the pool does when a
+crash takes it. `persistCDREnrollmentUnrecorded` (`cdr_ui.go:632-686`) writes
+`ca.pem`, `client.pem` and `client.key` through `writeCertFile`
+(`cdr_ui.go:704-712`), a bare `os.WriteFile` with no fsync, no rename and no
+parent-directory fsync, under an `os.MkdirAll` that is not fsynced either — and
+only THEN calls `cdrInstances.Add`, whose `saveLocked` goes through
+`fileutil.AtomicWrite` (`cdrstore.go:180`), the durable-write chokepoint. The
+program order is credential-then-registry; the DURABILITY order inverts it,
+because `AtomicWrite`'s fsync flushes the registry and nothing else. Measured on
+this tree through the production call with `fileutil.SetWriteSuccessObserver`:
+the only path reaching the chokepoint is `cdr_instances.json`; `ca.pem`,
+`client.pem` and `client.key` are each `durable=false`. `writtenPaths.cleanup`
+rolls back ERRORS, not power loss. **The read half is what makes it silent
+rather than fail-closed.** `loadCDRCertBundle` (`cdrstore.go:799`) uses
+`os.ReadFile`, which returns NO error for a zero-length file — the canonical
+post-crash shape of an unsynced create — so the bundle loads clean, and
+`buildCDRTLSConfig` (`cdr.go:227`) attaches a client certificate only
+`if len(cfg.ClientCertPEM) > 0 && len(cfg.ClientKeyPEM) > 0`, a deliberate
+exception for the Enroll bootstrap's chicken-and-egg. An emptied credential is
+therefore INDISTINGUISHABLE from "no credential yet": measured,
+`dialEnrolledInstance` with three zero-length files and the real registry shape
+returns **err=nil** and the instance joins the pool as a healthy member with no
+mTLS identity at all, while `grpc.NewClient`'s lazy dial defers any
+consequence to the first document. **Nothing reconciles it and nothing reports
+it.** `reconcileCredentialLineage` (`cdr_lineage.go:350-372`) inspects only
+`cdrCredStaged` generations, and an enrollment's is `cdrCredActive` Seq 1, so
+boot-time repair never looks; `maybeRenewExpiringClients` (`cdr_health.go:261`)
+`continue`s on an unreadable cert — *"no data → no action"* — with no log line;
+and `cdrClientCertExpiryRows` (`diagnostics_cdr_client_cert.go:47`) `continue`s
+on the same read under *"unreadable: the instances panel shows '-' for it
+too"*. Three surfaces each individually defensible compose into a credential
+that is gone, anonymous on the wire, and reported nowhere. The asymmetry is
+inside this one subsystem: the registry, the enrollment receipts
+(`cdr_enroll_receipts.go:246`) and the CHAOS-151 sentinel are all durable, and
+`cdr_health.go:371-382` stages credentials through
+`fileutil.WriteFileExclusive` under a comment on precisely why `os.WriteFile` is
+unsafe — while the credential those records point AT is the one file written
+without it. `cdr_lineage.go:6-24` states the sibling invariant this path
+breaks from the other side: *"the issued fingerprint is durable BEFORE any PEM
+is written … so no crash or persistence failure can leave new PEMs on disk + an
+old durable fingerprint"*. Id claimed in this committed row before any code, and
+checked against `origin/main` rather than the working tree per the 2026-09-25
+amendment: `CHAOS-153` is the highest id anywhere on `origin/main` (at
+`044c618e`), and the open-PR sweep (#2521, #2518, #2510, #2398, #2384, #2329,
+#2305, #2267, #2253, #2241, #2201, #2193, #2191, #2190, #2189, #2188, #2186,
+#2146, #2143, #2093, #2074, #2073, #2072, #2017, #2010, #1705, #1549, #1548,
+#1536, #1528) contains no chaos sweep and claims no chaos id. This sweep took
+154 and will not move.**
+
 **2026-11-27 — `CHAOS-130` CLAIMED (placeholder, commit one). Domain: the OTLP
 EXPORT PLANE'S LIFECYCLE OWNERSHIP — not what the exporters do with a batch
 (CHAOS-126 settled that) but WHO OWNS THE PUSH LOOP, and what the pair becomes
