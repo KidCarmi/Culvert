@@ -1413,6 +1413,112 @@ in the grant's own response; `undoArm`'s asymmetry deserves a wall test; and
 the gate's state still carries no RECENCY and is per-process, the register's
 standing gap (WK-5, CHAOS-59, 123, 124, 126 R4, 137 R3).
 
+**2026-12-25 — `CHAOS-153` CLAIMED (placeholder, commit one). Domain: THE ONE
+CONFIGURED LIST IN THIS PRODUCT WHOSE ENTRIES TURN INSPECTION OFF, AND THE
+THREE DOORS THAT LET IT FAIL TO NARROW WHILE REPORTING SUCCESS.** Every other
+host-scale list Culvert syncs is an ENFORCING list: a lost entry means more
+inspection, which is why the register has swept them (`CHAOS-147` blocklist,
+`CHAOS-152` threat-feed list choice) for the shape where an unproven read
+becomes a permissive clear. `ssl_bypass_patterns` is the inverse — an entry
+means a CONNECT is relayed WITHOUT decryption, so DLP, ClamAV, YARA, CDR and
+DPI never see the bytes (`proxy.go:1450`) — and the dangerous direction is the
+one nobody checked: a bypass set that fails to NARROW. The owner is not at
+fault. `internal/sslbypass`'s `set` is strictly all-or-nothing: `compileAll`
+compiles every pattern before `installLocked` touches the live list
+(`sslbypass.go:119-131, 199-214`), and `Load` is fatal at startup on a bad
+pattern (`inspection_rules.go:43` → `main.go:1201`). All three CALLERS break
+that contract, each in the permissive direction, each reporting something other
+than what happened. **(1) The admin API, reachable in one request with no fault
+injected at all.** `POST /api/ssl-bypass` installs a batch one pattern at a time
+with `sslBypass.Add(p)` and returns 400 the moment pattern *k* fails to compile
+(`ui_policy.go:3284-3292`) — patterns 1..*k*-1 are already LIVE bypasses. The
+`return` precedes `SaveErr`, `auditEvent`, `saveConfigVersion` and
+`publishClusterSettingChange` (`:3296-3306`), so the gateway is now exempting
+hosts from decryption with **no audit entry, no config version, no persisted
+record and no cluster publication**, while the operator was told the request was
+rejected — and the only trace is a `logger.Printf "ssl bypass added"` per
+pattern written BEFORE the refusal, so the log asserts the opposite of the HTTP
+response. A restart silently reverts it, which is what makes it
+unreproducible. **(2) The cluster snapshot apply.** `ssl_bypass_patterns` is the
+only host-scale weakening slice with NO pre-apply validation:
+`validateSnapshotStructure` counts it toward the aggregate cap
+(`controlplane_snapshot.go:602-604`) and nothing else, so compilability is first
+tested at apply, where `SetFromPeer`'s failure is logged and **the rest of the
+snapshot still lands** (`:2129-2137`). A leader narrowing its bypass list leaves
+every data plane on its older, WIDER list while the new policy rules, blocklist
+and taxonomy from that same snapshot apply — the fleet enforcing new policy
+against stale exemptions. The doctrine that forbids exactly this is written
+TWICE in that same function for the neighbours: `category_overrides` rejects
+"the WHOLE snapshot — never a partial apply" (`:569-576`) and `url_categories`
+was moved there because slice-level rejection "applied MIXED … the exact torn
+state a whole-snapshot contract exists to prevent" (`:607-615`). **(3)
+Config-version rollback.** `applyScanStoresFromBackup` does
+`_ = sslBypass.Set(b.SSLBypass)` and then runs `sslBypass.Save()`
+UNCONDITIONALLY (`configversion.go:890-893`): a restore whose patterns will not
+compile leaves the pre-rollback list live AND writes it back to disk as the
+rolled-back state, with no log line, while the rollback reports success. The DPI
+block three lines below handles precisely this case correctly and documents why
+— "otherwise a bad-pattern snapshot would leave patterns at the old runtime
+value while bypass hosts were already replaced, a silent mixed state matching
+neither the snapshot nor the prior state" (`:894-914`,
+roadmap/SCANNER-ROLLBACK-EXTENSION-SPEC.md §8). Reachability differs per door
+and is NOT overstated: door 1 needs only a typo in a batch; doors 2 and 3 need a
+pattern that compiled once and does not now — a corrupted or hand-edited
+config-version/`ssl_bypass.json` payload (both in this register's simulate list
+as *configuration corruption* and *configuration rollback*), or a mixed-version
+fleet during a rolling upgrade. The defect common to all three is that no caller
+checks, and no test covers, what the owner's error means. Id claimed in this
+committed row before any code was written, per the convention below and checked
+against `origin/main` rather than the working tree per the 2026-09-25
+amendment: `CHAOS-151` is the highest id anywhere on `origin/main` (at
+`2697db1`), and the open-PR sweep shows `CHAOS-152` held by open, unmerged
+#2502 (threat-feed saved list choice), so the highest claimed anywhere is 152
+and this round takes 153 and will not move. #2502 is not duplicated: it is the
+READ half of a different store, and this round is based on `origin/main` and
+mixes none of that branch's behavior in.
+
+
+The 2026-12-25 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-25.md) —
+CHAOS-153 (THE BYPASS LIST THAT COULD NOT NARROW). An operator submitted a batch
+of SSL-bypass patterns, one had a typo, the API answered 400 "rejected", and the
+gateway started relaying the other hosts' TLS undecrypted with no audit entry,
+no config version, no persisted record and no cluster publication behind it —
+the only trace a per-pattern "ssl bypass added" log line written BEFORE the
+refusal, so the process log asserted the opposite of the HTTP response, and a
+restart silently reverted it. `ssl_bypass_patterns` is the one host-scale list
+Culvert carries whose entries make the product inspect LESS: a match relays the
+CONNECT without decryption, so DLP, ClamAV, YARA, CDR and DPI never see the
+bytes. Every other such list is an ENFORCING list, which is why CHAOS-147 and
+CHAOS-152 swept them for the permissive-READ shape; the dangerous direction for
+this one is the inverse and had no coverage at all. The owner was not at fault
+and that is the point: `set` is strictly all-or-nothing (`compileAll` before
+`installLocked`) and `Load` is fatal at startup on a bad pattern. All three
+CALLERS broke that contract, each permissively, each reporting something other
+than what happened — the admin API installing a batch one `Add` at a time and
+returning 400 with patterns 1..k-1 live (HIGH, reachable with no fault
+injected); the cluster snapshot apply, the only host-scale weakening slice with
+NO pre-apply validation, leaving every data plane on its older WIDER list while
+every other slice of that same snapshot landed, against a torn-state doctrine
+written TWICE in that same function for `category_overrides` and
+`url_categories`; and config-version rollback, whose `_ = sslBypass.Set(...)`
+plus an unconditional `Save()` wrote the pre-rollback list back to disk AS the
+rolled-back state while reporting success, three lines above a DPI block that
+refuses precisely that mixed state by design. Fixed with two owner additions
+(`ValidatePatterns`, pure; `AddAll`, the all-or-nothing append `set` already was
+for a replace) and the three callers. Twelve gates, three reproducers that fail
+on the base, six mutations — two of them over-corrections (refuse every batch;
+treat an ABSENT list as invalid, which would break CLU-010's absent-versus-empty
+distinction) caught only by the negative controls. The first form of the fix
+introduced two cyclop failures the gate's own `--new-from-rev` run could not see,
+because cyclop attributes to a function's DECLARATION line: found by the
+full-tree pass the conventions require (base 171 issues, first form 173, final
+171), and recorded here because it is the trap those conventions exist to warn
+about. Handed forward, ranked, with evidence: the leaf-signing follower wait,
+whose written invariant names an outer handshake bound that CANNOT fire against
+a goroutine parked in `GetCertificate`, so a stalled leader pins every follower
+for that host indefinitely — the right target for the next round.
+
 **2026-12-23 — `CHAOS-151` CLAIMED (placeholder, commit one). Domain: the
 DURABILITY OF THE ONE BIT THAT DECIDES WHETHER CDR RUNS AT ALL — the write half
 of the runtime-enable sentinel, whose read half CHAOS-143 (#2343, open) is
