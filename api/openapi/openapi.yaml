@@ -950,6 +950,7 @@ components:
               last_error: { type: string }
               imported_count: { type: integer }
               attributed_count: { type: integer }
+              truncated: { type: boolean }
     URLCategoryList:
       type: array
       nullable: true

@@ -419,7 +419,10 @@ func apiBlocklistFeed(w http.ResponseWriter, r *http.Request) {
 }
 
 func blocklistFeedList(w http.ResponseWriter, role UIRole) {
-	feeds := blFeedSyncer.Feeds()
+	// The freshness plane's status source (blFeedSyncer.Feeds() in production),
+	// so this list and the diagnostics row that counts from it cannot disagree
+	// about which feed is truncated.
+	feeds := blocklistFeedSnapshots()
 	out := make([]map[string]any, 0, len(feeds))
 	for i := range feeds {
 		lastSyncStr := ""
@@ -439,6 +442,12 @@ func blocklistFeedList(w http.ResponseWriter, role UIRole) {
 			"last_error":       lastError,
 			"imported_count":   feeds[i].ImportedCount,
 			"attributed_count": bl.CountByFeedSource(feeds[i].URL),
+			// Names WHICH feed the blocklist_feed diagnostics row and the
+			// culvert_blocklist_feed_truncated gauge are counting. Those two
+			// carry counts only (a feed URL may embed a token); this list is
+			// already per-feed and already role-redacts the URL above, and the
+			// mark itself says nothing about the origin.
+			"truncated": feeds[i].Truncated,
 		})
 	}
 	jsonOK(w, map[string]any{"feeds": out})

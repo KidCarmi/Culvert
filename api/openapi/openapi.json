@@ -645,6 +645,9 @@
                 "last_sync": {
                   "type": "string"
                 },
+                "truncated": {
+                  "type": "boolean"
+                },
                 "url": {
                   "type": "string"
                 }

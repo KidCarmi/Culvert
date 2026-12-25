@@ -223,9 +223,11 @@ fits under the cap. It is in-memory, like the rest of the feed status, so it
 reads clear after a restart or settings restore until the feed's next round.
 
 The log line and the diagnostics row deliberately name no feed (URLs routinely
-embed tokens), and `/api/blocklist/feed` does not yet carry the truncation mark
-per feed. To find the oversized feed, count each origin's non-empty lines from
-the node — comment lines count toward the cap too:
+embed tokens). The feed list does: in **Policy → Blocklist → Feeds** each
+oversized feed carries a **truncated** mark in its Last Sync column, and
+`GET /api/blocklist/feed` carries the same per-feed `truncated` field. To see
+how far over the cap an origin is, count its non-empty lines — comment lines
+count toward the cap too:
 
 ```
 curl -s <the feed URL> | grep -c '[^[:space:]]'
