@@ -115,6 +115,7 @@ func goldenSettings() Settings {
 		ThreatFeedURLhausOff:                  true,
 		ThreatFeedOpenPhishOff:                true,
 		ThreatFeedURLhausAuthKey:              "golden-not-a-real-key-0123456789",
+		ThreatFeedChoiceUnknown:               true,
 		RateLimitSaved:                        true,
 		IPFilterSaved:                         true,
 		ConnLimitSaved:                        true,

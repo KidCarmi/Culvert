@@ -34,6 +34,15 @@ import (
 	"github.com/KidCarmi/Culvert/internal/threatfeed"
 )
 
+// isolateListChoiceState starts the test on a node that knows its list choice
+// and restores what was there: LoadAdminSettings sets this from any corrupt or
+// unreadable file a test hands it.
+func isolateListChoiceState(t *testing.T) {
+	t.Helper()
+	prev := adminSettingsChoiceUnavailable.Swap(false)
+	t.Cleanup(func() { adminSettingsChoiceUnavailable.Store(prev) })
+}
+
 // feedGateProbe installs a cold, enabled feed whose two lists are served by a
 // local server that records every path it is asked for.
 func feedGateProbe(t *testing.T) (tf *threatfeed.Feed, requested <-chan string) {
@@ -195,5 +204,107 @@ func TestSourceGate_RefusedChoiceIsVisibleOnTheAdminSurface(t *testing.T) {
 		if !strings.Contains(src.Reason, "could not read its saved choice") {
 			t.Fatalf("%s: reason %q does not name the cause", src.ID, src.Reason)
 		}
+	}
+}
+
+// bootSourceGate replays one process start against settingsPath with a new
+// feed, up to the point where scheduled rounds may or may not run.
+func bootSourceGate(t *testing.T, settingsPath string) (*threatfeed.Feed, <-chan string) {
+	t.Helper()
+	tf, hits := feedGateProbe(t)
+	tf.HoldSources()
+	LoadAdminSettings(settingsPath)
+	releaseThreatFeedSourceGate()
+	return tf, hits
+}
+
+func lostChoiceNode(t *testing.T) (path string, tf *threatfeed.Feed, hits <-chan string) {
+	t.Helper()
+	isolateStateCorruption(t)
+	isolateRewriterForTest(t)
+	captureStartupAlerts(t)
+	path = filepath.Join(t.TempDir(), "admin_settings.json")
+	if err := os.WriteFile(path, []byte(`{"threat_feed_urlhaus_off":true,`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swapAdminSettingsPath(t, path)
+	tf, hits = bootSourceGate(t, path)
+	if !tf.SourcesUnconfirmed() {
+		t.Fatal("premise broken: the corrupt file did not refuse the lists")
+	}
+	return path, tf, hits
+}
+
+// The corrupt file is moved aside, so the next boot finds no file, or a file
+// an unrelated save or the rewrite ledger wrote from the defaults. None of
+// those is the operator choosing both lists.
+func TestSourceGate_LostChoiceSurvivesARestart(t *testing.T) {
+	for name, between := range map[string]func(*testing.T){
+		"nothing saved": func(*testing.T) {},
+		"unrelated setting saved": func(t *testing.T) {
+			if err := SaveAdminSettings(); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"rewrite ledger written": func(t *testing.T) {
+			if err := persistRewriteIdentityMutation(func(*AdminSettings) {}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, _, _ := lostChoiceNode(t)
+			between(t)
+			for boot := 2; boot <= 3; boot++ {
+				tf, _ := bootSourceGate(t, path)
+				if !tf.SourcesUnconfirmed() {
+					t.Fatalf("boot %d forgot that the choice was lost and would request every list", boot)
+				}
+			}
+		})
+	}
+}
+
+func TestSourceGate_ManualSyncContactsNoSupplierWhileUnknown(t *testing.T) {
+	_, tf, hits := lostChoiceNode(t)
+	w := httptest.NewRecorder()
+	apiSecFeedsSync(w, adminCtx(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/security-scan/feeds/sync", http.NoBody)))
+	if w.Code != http.StatusConflict {
+		t.Errorf("manual sync answered %d, want 409", w.Code)
+	}
+	tf.Sync() // the owner refuses too, whatever the door did
+	select {
+	case got := <-hits:
+		t.Fatalf("a manual sync requested %q while the saved choice was unknown", got)
+	default:
+	}
+}
+
+// Naming one list, or only the key, would confirm the other list's default.
+func TestSourceGate_ChoosingAgainNeedsBothLists(t *testing.T) {
+	path, tf, hits := lostChoiceNode(t)
+	for _, body := range []string{`{}`, `{"openphish":true}`, `{"urlhaus":false}`, `{"urlhaus_auth_key":"` + feedTestKey + `"}`} {
+		if rec := feedSourcesCall(t, http.MethodPost, RoleAdmin, "198.51.100.64", body); rec.Code != http.StatusConflict {
+			t.Errorf("partial choice answered %d, want 409", rec.Code)
+		}
+		if !tf.SourcesUnconfirmed() || !adminSettingsChoiceUnavailable.Load() {
+			t.Fatal("a partial choice lifted the refusal")
+		}
+	}
+	rec := feedSourcesCall(t, http.MethodPost, RoleAdmin, "198.51.100.65", `{"urlhaus":false,"openphish":true}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"choice_unknown":false`) {
+		t.Fatalf("full choice: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := SaveAdminSettings(); err != nil { // the door's own save is asynchronous
+		t.Fatal(err)
+	}
+	tf.Sync()
+	if got := <-hits; got != "/openphish" || len(hits) != 0 {
+		t.Fatalf("requested %q (+%d more), want only the chosen list", got, len(hits))
+	}
+	// The quarantined copy is still beside the file; the new choice stands.
+	next, _ := bootSourceGate(t, path)
+	if next.SourcesUnconfirmed() || next.Sources().URLhaus || !next.Sources().OpenPhish {
+		t.Fatalf("after a restart: unconfirmed=%v sources=%+v, want the new choice", next.SourcesUnconfirmed(), next.Sources())
 	}
 }

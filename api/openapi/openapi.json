@@ -6769,6 +6769,10 @@
       "ThreatFeedSources": {
         "additionalProperties": true,
         "properties": {
+          "choice_unknown": {
+            "description": "The saved choice was lost with an unreadable settings file. No list is requested until both are named again.",
+            "type": "boolean"
+          },
           "feed_enabled": {
             "type": "boolean"
           },
@@ -24062,7 +24066,7 @@
         "x-culvert-visibility": "admin-supported"
       },
       "post": {
-        "description": "Turns a third-party threat list on or off for this node, and sets or clears the operator's own URLhaus (abuse.ch) Auth-Key. Absent fields are unchanged. Turning a list off removes its entries at once. Node-local: not versioned, exported or synchronised to other nodes.",
+        "description": "Turns a third-party threat list on or off for this node, and sets or clears the operator's own URLhaus (abuse.ch) Auth-Key. Absent fields are unchanged; while choice_unknown is true both lists must be named (409 otherwise). Turning a list off removes its entries at once. Node-local: not versioned, exported or synchronised to other nodes.",
         "operationId": "setThreatFeedSources",
         "requestBody": {
           "content": {
@@ -24090,6 +24094,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [
@@ -24116,7 +24123,7 @@
     },
     "/api/security-scan/feeds/sync": {
       "post": {
-        "description": "Forces an immediate threat-feed sync.",
+        "description": "Forces an immediate threat-feed sync. Answers 409 while the saved choice of threat lists is unknown (choice_unknown).",
         "operationId": "syncThreatFeeds",
         "responses": {
           "200": {
@@ -24132,6 +24139,9 @@
           },
           "403": {
             "$ref": "#/components/responses/PlainForbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PlainConflict"
           }
         },
         "security": [

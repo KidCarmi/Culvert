@@ -31,6 +31,7 @@ import (
 // fixtures too — the map is a process-global).
 func isolateStateCorruption(t *testing.T) {
 	t.Helper()
+	isolateListChoiceState(t)
 	resetStateCorruption()
 	t.Cleanup(resetStateCorruption)
 }

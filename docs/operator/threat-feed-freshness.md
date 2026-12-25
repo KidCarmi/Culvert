@@ -174,9 +174,11 @@ to downloading everything. It requests no list at all, keeps enforcing the copy
 it already downloaded, and reports every list as *Update failing* with the
 reason `choice_unreadable`. Repair or restore the settings file (the alert and
 `/readyz` row from `state_file_corrupt` / the unreadable-state-file diagnostics
-row name it) and restart; or re-state the choice through
-`POST /api/security-scan/feeds/sources`, which takes effect at once without a
-restart. This is deliberate: a request to a supplier whose terms you may not
+row name it) and restart; or choose again in the admin Security panel, or with
+`POST /api/security-scan/feeds/sources` naming both `urlhaus` and `openphish`,
+which takes effect at once. Save a URLhaus Auth-Key again if you use one. Until
+then the node remembers across restarts that the choice is unknown, and a manual
+sync answers `409`. This is deliberate: a request to a supplier whose terms you may not
 hold cannot be taken back, while a few hours of lost freshness can.
 
 ---

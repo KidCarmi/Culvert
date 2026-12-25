@@ -111,8 +111,9 @@ func LoadAdminSettings(path string) {
 		// (ADR-0066 RC3 claims; reset for a repeated load).
 		adminSettingClaims.Store(0)
 		// Nothing was saved, so the compiled defaults are the operator's
-		// position, not a guess at it (CHAOS-152).
-		adminSettingsChoiceUnavailable.Store(false)
+		// position, not a guess at it (CHAOS-152) — unless an earlier boot
+		// set a corrupt file aside: then a choice existed and is still lost.
+		adminSettingsChoiceUnavailable.Store(hasQuarantinedSibling(path))
 		// First run — no settings file yet; components keep their config
 		// defaults. YAML-seeded rewrite rules still need their minted stable
 		// identities made durable BEFORE the admin listeners expose them
@@ -157,8 +158,9 @@ func LoadAdminSettings(path string) {
 	}
 
 	// The file decoded, so applyAdmin* below installs the operator's saved
-	// choices; nothing is running on a guessed default (CHAOS-152).
-	adminSettingsChoiceUnavailable.Store(false)
+	// choices — except a list choice that this file itself records as lost on
+	// an earlier boot (CHAOS-152).
+	adminSettingsChoiceUnavailable.Store(s.ThreatFeedChoiceUnknown)
 	// F3a-1: initialize the SaaS feed-config schema boundary before applying admin
 	// services. Idempotent (marker-guarded), backed up before mutation, atomic, and
 	// fail-safe — a failure logs and this boot proceeds with the pre-migration
@@ -360,7 +362,9 @@ var (
 // no saved choice" (the defaults ARE the operator's position) from "the saved
 // choice could not be read" (this node does not know it). CHAOS-152: the
 // threat-list source gate released on both and contacted a supplier the
-// operator had turned off. Written only by LoadAdminSettings.
+// operator had turned off. Written by LoadAdminSettings, saved with every
+// settings write (threat_feed_choice_unknown) so a restart does not forget it,
+// and cleared when an admin chooses the lists again.
 var adminSettingsChoiceUnavailable atomic.Bool
 
 // applySessionTimeoutHours applies a persisted session lifetime. Clamp BEFORE

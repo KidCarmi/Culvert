@@ -62,7 +62,8 @@ const (
 	classHTTP          = "http_error"     // any other non-200
 	classNetwork       = "network"        // DNS, connect, TLS, timeout
 	classEmpty         = "empty"          // HTTP 200 with no usable entry
-	classInvalid       = "invalid"        // a body that could not be read to the end	// classChoiceUnreadable is not a fetch outcome: it is why this node made
+	classInvalid       = "invalid"        // a body that could not be read to the end
+	// classChoiceUnreadable is not a fetch outcome: it is why this node made
 	// no attempt at all. The saved choice of lists could not be read, so it
 	// requests none of them (see RefuseSources).
 	classChoiceUnreadable = "choice_unreadable"
@@ -451,7 +452,7 @@ func (tf *Feed) statusLocked(id, name string, enabled bool, held map[string]int,
 		// presented as the operator's own choice with a healthy list beside it.
 		st.State, st.HTTPStatus = StateFailing, 0
 		st.Reason = "this node could not read its saved choice of threat lists, so it requests none of them; " +
-			"repair or restore the admin settings file and restart (" + classChoiceUnreadable + ")"
+			"choose the lists again, or restore the admin settings file and restart (" + classChoiceUnreadable + ")"
 	case !enabled:
 		st.State, st.HTTPStatus = StateDisabled, 0
 	case rec.Class == classAccessRefused:

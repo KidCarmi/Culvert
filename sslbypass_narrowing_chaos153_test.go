@@ -154,6 +154,7 @@ func TestChaos153_SnapshotWithValidBypassPatternsIsAccepted(t *testing.T) {
 func TestChaos153_RollbackThatCannotRestoreTheBypassListDoesNotPersistTheStaleOne(t *testing.T) {
 	setupProxyTest(t)
 	isolateSSLBypassForChaos153(t)
+	snapshotDPIScanner(t) // the restore also replaces the DPI patterns and saves them
 
 	path := filepath.Join(t.TempDir(), "ssl_bypass.json")
 	if err := sslBypass.Load(path); err != nil { // missing file: empty list, path bound
@@ -197,6 +198,7 @@ func TestChaos153_RollbackThatCannotRestoreTheBypassListDoesNotPersistTheStaleOn
 func TestChaos153_RollbackRestoresAValidBypassList(t *testing.T) {
 	setupProxyTest(t)
 	isolateSSLBypassForChaos153(t)
+	snapshotDPIScanner(t) // the restore also replaces the DPI patterns and saves them
 
 	path := filepath.Join(t.TempDir(), "ssl_bypass.json")
 	if err := sslBypass.Load(path); err != nil {

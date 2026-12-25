@@ -86,9 +86,10 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   enabled and up to date. The node now requests no list at all, keeps enforcing
   the copy it already downloaded, and reports every list as *Update failing*
   with the reason `choice_unreadable`; repairing the settings file and
-  restarting, or re-stating the choice through
-  `POST /api/security-scan/feeds/sources`, restores normal updates — the latter
-  without a restart. A node with no settings file is unaffected: there the
+  restarting, or choosing the lists again in the admin Security panel, restores
+  normal updates — the latter without a restart. Until then the node remembers
+  across restarts that the choice is unknown, and a manual refresh answers
+  `409`. A node with no settings file is unaffected: there the
   defaults are your position. Nothing about what is blocked, allowed, scanned or
   logged changes. Turning a list off also now persists correctly when the
   removal touched only the URL table, and reports the pending write to the

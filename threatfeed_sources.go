@@ -25,6 +25,7 @@ func threatFeedSourcesView() map[string]any {
 		"feed_enabled":         globalThreatFeed.Enabled(),
 		"sources":              globalThreatFeed.SourceStatuses(time.Now()),
 		"urlhaus_auth_key_set": src.URLhausAuthKey != "",
+		"choice_unknown":       adminSettingsChoiceUnavailable.Load(),
 	}
 }
 
@@ -55,6 +56,13 @@ func apiSecFeedSources(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
+		// Absent fields keep their value, and while the saved choice is lost
+		// that value is a default nobody chose. Naming one list, or only the
+		// key, must not confirm the other (CHAOS-152).
+		if adminSettingsChoiceUnavailable.Load() && (body.URLhaus == nil || body.OpenPhish == nil) {
+			http.Error(w, "the saved choice of threat lists was lost; send both urlhaus and openphish to choose again", http.StatusConflict)
+			return
+		}
 		next := globalThreatFeed.Sources()
 		keyChange := "unchanged"
 		if body.URLhausAuthKey != nil {
@@ -80,6 +88,9 @@ func apiSecFeedSources(w http.ResponseWriter, r *http.Request) {
 		auditEvent(r, "threatfeed.sources", "updated",
 			fmt.Sprintf("urlhaus=%t openphish=%t urlhaus_auth_key=%s", next.URLhaus, next.OpenPhish, keyChange))
 		removed := globalThreatFeed.ApplySources(next)
+		// After ApplySources: a save in between records the new lists as still
+		// unconfirmed, never the old defaults as chosen.
+		adminSettingsChoiceUnavailable.Store(false)
 		adminSettingsSave()
 		view := threatFeedSourcesView()
 		view["ok"] = true
@@ -110,7 +121,7 @@ func releaseThreatFeedSourceGate() {
 	// the feed does not run on this node, there is no round to gate and no
 	// request to refuse, so reporting an unknown choice would be noise.
 	if adminSettingsChoiceUnavailable.Load() && globalThreatFeed.Enabled() {
-		globalThreatFeed.RefuseSources("the admin settings file exists and could not be read or decoded")
+		globalThreatFeed.RefuseSources("the admin settings file was unreadable or corrupt, and no admin has chosen the lists since")
 		return
 	}
 	globalThreatFeed.ReleaseSources()
@@ -122,12 +133,16 @@ func snapshotThreatFeedSources(s *AdminSettings) {
 	s.ThreatFeedURLhausOff = !src.URLhaus
 	s.ThreatFeedOpenPhishOff = !src.OpenPhish
 	s.ThreatFeedURLhausAuthKey = src.URLhausAuthKey
+	s.ThreatFeedChoiceUnknown = adminSettingsChoiceUnavailable.Load()
 }
 
 // applyAdminThreatFeedSources restores the saved choice. The fields are
 // "off" flags so that a settings file written before they existed restores
 // the default, both lists on.
 func applyAdminThreatFeedSources(s *AdminSettings) {
+	if s.ThreatFeedChoiceUnknown {
+		return // defaults, not a choice: releaseThreatFeedSourceGate refuses
+	}
 	src := threatfeed.Sources{URLhaus: !s.ThreatFeedURLhausOff, OpenPhish: !s.ThreatFeedOpenPhishOff}
 	if threatfeed.ValidAuthKey(s.ThreatFeedURLhausAuthKey) {
 		src.URLhausAuthKey = s.ThreatFeedURLhausAuthKey
