@@ -4,11 +4,12 @@ package main
 //
 // internal/upstream owns the probe target and its validation (tested there).
 // These tests pin what main adds: the setting is read from config.yaml,
-// applied at startup, a refused value is reported and leaves probing on the
-// default, and the admin read model says which target is in use.
+// applied at startup, a refused value is reported without being echoed and leaves
+// probing on the default, and the admin read model says which target is in use.
 
 import (
 	"context"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -69,10 +70,15 @@ func TestUpstreamProbeTarget_RefusedValueIsReportedAndProbingStaysOnTheDefault(t
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// A value refused for carrying credentials, and carrying a line break.
+	// Built at run time so the canary is not a credential literal.
+	const canary = "probe-canary-91ab"
+	refused := (&url.URL{Scheme: "http", User: url.UserPassword("svc", canary), Host: "health.corp.example", Path: "/ok"}).String() + "\nforged line"
+
 	out := captureLogger(t, func() {
 		loadUpstreamPool(upstreamPoolStartupConfig{
 			CBThreshold: 5, CBTimeout: 60 * time.Second,
-			HealthProbeURL: "https://health.corp.example/ok\nforged line",
+			HealthProbeURL: refused,
 		}, ctx)
 	})
 	if !strings.Contains(out, "ERROR: upstream: health_probe_url") || !strings.Contains(out, "rejected") {
@@ -81,8 +87,11 @@ func TestUpstreamProbeTarget_RefusedValueIsReportedAndProbingStaysOnTheDefault(t
 	if !strings.Contains(out, upstream.DefaultProbeTarget) {
 		t.Errorf("the report must say which target is still probed, log was:\n%s", out)
 	}
-	if strings.Contains(out, "\nforged line") {
-		t.Errorf("the refused value reached the log unsanitised:\n%s", out)
+	if strings.Contains(out, canary) {
+		t.Errorf("the password of the refused URL reached the log:\n%s", out)
+	}
+	if strings.Contains(out, "forged line") || strings.Contains(out, "health.corp.example") {
+		t.Errorf("the refused value was echoed into the log:\n%s", out)
 	}
 	probe, _ := upGet(t)["probe"].(map[string]any)
 	if probe["target"] != upstream.DefaultProbeTarget || probe["targetCustom"] != false {

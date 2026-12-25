@@ -22,9 +22,14 @@ func loadUpstreamPool(cfg upstreamPoolStartupConfig, ctx context.Context) {
 		// default at startup). Health probing keeps working; the operator's
 		// intent to probe elsewhere is NOT honoured, so say so loudly. The
 		// target in use is also shown on the upstream page.
+		//
+		// The refused value is NOT echoed: one way to be refused is to carry
+		// credentials, and the log is no place for them. The reason is a
+		// fixed sentence from the validator and the target is the built-in
+		// default or an earlier validated value, so neither can carry one.
 		target, _ := upstreamPool.ProbeTarget()
-		logger.Printf("ERROR: upstream: health_probe_url %q rejected (%v); health probes still request %q",
-			sanitizeLog(cfg.HealthProbeURL), err, sanitizeLog(target))
+		logger.Printf("ERROR: upstream: health_probe_url rejected (%v); health probes still request %q",
+			err, sanitizeLog(target))
 	}
 	if err := upstreamPool.Configure(cfg.Proxies, cfg.CBThreshold, cfg.CBTimeout); err != nil {
 		// Fail closed: the YAML seed is rejected wholesale (no partial pool)
