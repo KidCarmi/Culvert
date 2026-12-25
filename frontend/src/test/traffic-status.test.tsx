@@ -50,6 +50,8 @@ const STATUSES = [
   "DECRYPT_FAILED",
   "POLICY_DROP",
   "SOMETHING_NEW",
+  // Appended after the unknown control so the indices above stay put.
+  "SCAN_INCOMPLETE",
 ];
 
 let urls: string[];
@@ -133,6 +135,9 @@ it("renders content/inspection blocks as critical, fail-open CDR error as warn, 
   expect(badgeTone("CDR_ERROR")).toBe("warn");
   expect(badgeTone("DECRYPT_FAILED")).toBe("warn");
   expect(badgeTone("SOMETHING_NEW")).toBe("neutral");
+  // The follow-up row for a response forwarded without a completed inspection
+  // is an exception, not a block: it must not render as one.
+  expect(badgeTone("SCAN_INCOMPLETE")).toBe("warn");
 });
 
 it("states what the status means, and never invents a meaning for an unknown status", async () => {
@@ -155,6 +160,13 @@ it("states what the status means, and never invents a meaning for an unknown sta
   open(6);
   open(9); // unknown
   expect(container.textContent).not.toContain("Status meaning");
+  open(9);
+  open(10); // SCAN_INCOMPLETE
+  expect(container.textContent).toContain("Status meaning");
+  expect(container.textContent).toContain("Not a block");
+  expect(container.textContent).toContain(
+    "forwarded without a completed content inspection",
+  );
 });
 
 it("offers the emitted statuses in the Status filter and sends them verbatim", async () => {
@@ -165,6 +177,7 @@ it("offers the emitted statuses in the Status filter and sends them verbatim", a
   expect(select).toBeDefined();
   const values = Array.from(select?.options ?? []).map((o) => o.value);
   for (const s of STATUSES.slice(0, 9)) expect(values, s).toContain(s);
+  expect(values).toContain("SCAN_INCOMPLETE");
   expect(values).not.toContain("SOMETHING_NEW");
   expect(urls.some((u) => u.includes("/api/logs"))).toBe(true);
 });

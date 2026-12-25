@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/KidCarmi/Culvert/internal/logstore"
 )
 
 func TestLevelForStatus_BlockedTab(t *testing.T) {
@@ -24,6 +26,15 @@ func TestLevelForStatus_BlockedTab(t *testing.T) {
 		if got := LevelForStatus(s); got != "WARN" {
 			t.Errorf("LevelForStatus(%q) = %q, want WARN", s, got)
 		}
+	}
+	// Not a block, but WARN: the level is also the history store's storage
+	// priority, and the row that records an inspection gap must outlive the
+	// routine allow rows under disk pressure.
+	if got := LevelForStatus("SCAN_INCOMPLETE"); got != "WARN" {
+		t.Errorf("LevelForStatus(SCAN_INCOMPLETE) = %q, want WARN", got)
+	}
+	if !logstore.LowPriority(LevelForStatus("OK")) || logstore.LowPriority(LevelForStatus("SCAN_INCOMPLETE")) {
+		t.Error("SCAN_INCOMPLETE must be high storage priority and OK low")
 	}
 	if got := LevelForStatus("AUTH_FAIL"); got != "ERROR" {
 		t.Errorf("LevelForStatus(AUTH_FAIL) = %q, want ERROR", got)

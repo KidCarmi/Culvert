@@ -6,8 +6,11 @@ package geoip
 
 import (
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/KidCarmi/Culvert/internal/geoip/geoiptest"
 )
 
 func TestEnabled_FalseBeforeInit(t *testing.T) {
@@ -96,5 +99,44 @@ func TestLookupCachedByIP_Hit(t *testing.T) {
 	code, ok := LookupCachedByIP(net.ParseIP(ip))
 	if !ok || code != "ZZ" {
 		t.Fatalf("LookupCachedByIP hit = (%q,%v), want (\"ZZ\",true)", code, ok)
+	}
+}
+
+// TestLookupByIP_RepeatIsServedFromTheCache pins geo.lookup's cache-hit arm.
+// Before this test, the only reacher was
+// TestDeferredLoad_ConcurrentAttemptsLoadOnce, whose 16 lookups race the
+// database load: whether any of them found an entry a sibling had just cached
+// depended on goroutine scheduling, so the arm was covered in some identical
+// runs and not others (CI-REDESIGN §29).
+//
+// Deterministic: one lookup with the database loaded fills the cache; the
+// database is then unpublished (white-box, cache kept), so only a cache hit can
+// still answer, and an uncached address controls that the database is gone.
+func TestLookupByIP_RepeatIsServedFromTheCache(t *testing.T) {
+	resetForDeferredTest(t)
+	path := filepath.Join(t.TempDir(), "GeoLite2-Country.mmdb")
+	writeTestDB(t, path, "IL", "Israel", time.Now())
+	if err := InitGeoDB(path); err != nil {
+		t.Fatalf("InitGeoDB on the fixture: %v", err)
+	}
+	ip := net.ParseIP(geoiptest.MatchedIP)
+	if code, name := LookupByIP(ip); code != "IL" || name != "Israel" {
+		t.Fatalf("first lookup = (%q, %q), want (IL, Israel) from the database", code, name)
+	}
+
+	// Unpublish the reader but keep the cache (ResetForTest would clear both).
+	// The reader is not closed, for the GEO-1 reason ResetForTest records.
+	geoDBMu.Lock()
+	geoDB = nil
+	geoDBMu.Unlock()
+
+	if code, name := LookupByIP(ip); code != "IL" || name != "Israel" {
+		t.Fatalf("repeat lookup with the database unloaded = (%q, %q), want (IL, Israel) from the cache", code, name)
+	}
+	// Control: an address never looked up has no cache entry, and with the
+	// database unloaded it must come back empty — proving the repeat above was
+	// answered by the cache, not by a database still in place.
+	if code, _ := LookupByIP(net.ParseIP("198.51.100.23")); code != "" {
+		t.Fatalf("uncached lookup with the database unloaded = %q, want empty", code)
 	}
 }

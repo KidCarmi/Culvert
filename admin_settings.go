@@ -13,271 +13,22 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/adminsettings"
+	"github.com/KidCarmi/Culvert/internal/admission"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/upstream"
 )
 
 // AdminSettings holds every admin-configurable value that needs to survive
-// a restart but isn't already persisted by its own dedicated file.
-type AdminSettings struct {
-	// Policy
-	DefaultAction string `json:"default_action,omitempty"` // "allow" or "deny"
-	RequireCommit bool   `json:"require_commit"`           // policy-draft opt-in: stage rulebase edits + require an explicit commit (default false ⇒ live-write)
-
-	// Security
-	IPFilterMode        string   `json:"ip_filter_mode,omitempty"`
-	IPFilterList        []string `json:"ip_filter_list,omitempty"`
-	RateLimitRPM        int      `json:"rate_limit_rpm"`
-	RateLimitExemptions []string `json:"rate_limit_exemptions,omitempty"`
-	ConnLimitMaxPerIP   int      `json:"conn_limit_max_per_ip"`
-	ConnLimitEnabled    bool     `json:"conn_limit_enabled"`
-
-	// Rewrite. RewriteRulesSaved is a sentinel (mirroring UpstreamProxiesSaved /
-	// BlocklistFeedsSaved): when true the persisted list is authoritative —
-	// INCLUDING an explicit empty list, so an admin who deleted the last rewrite
-	// rule does not have YAML-seeded rules resurrect on restart. Sentinel-less
-	// legacy files keep the historical len>0 restore gate. The persisted rules
-	// carry their durable StableIDs (2D-C §21), making AdminSettings the
-	// persistence owner of rewrite identity.
-	//
-	// CLU-010 R2: a save records the slice as saved only when the rule set is
-	// proven (non-empty, changed, or restored from a saved list), and then
-	// writes the list explicitly — an empty one as [] (hence no omitempty). A
-	// never-restored empty set is not recorded (recordRewriteSlice). Earlier
-	// builds stamped the sentinel on EVERY full save and omitted an empty list,
-	// so a sentinel with an absent or null list cannot tell a deliberate clear
-	// from an unrelated save over a never-restored set: the load installs it
-	// without proving it (restoreSettingsRewriteRules). Older binaries read
-	// [] and null as an empty list, as before.
-	RewriteRules      []RewriteRule `json:"rewrite_rules"`
-	RewriteRulesSaved bool          `json:"rewrite_rules_saved"`
-
-	// RewriteSeedIdentities is the IDENTITY LEDGER for YAML-seeded rewrite
-	// rules on an appliance where AdminSettings does NOT (yet) own the rewrite
-	// set (2D-C final §7–§9): the YAML file stays the source of the RULES, but
-	// the stable identities minted for them must survive a restart with no
-	// admin write — a read-only management session must never observe objects
-	// re-identified across boots. finalizeRewriteSeedIdentities re-attaches
-	// these IDs to the seeded rules per position+content each boot and updates
-	// the ledger through the targeted migration writer (which preserves every
-	// unrelated field and ownership sentinel). Once any ordinary admin save
-	// claims the rewrite surface (RewriteRulesSaved), the ledger is obsolete
-	// and the next omnibus snapshot drops it.
-	RewriteSeedIdentities []RewriteRule `json:"rewrite_seed_identities,omitempty"`
-
-	// Block page
-	BlockPageHTML string `json:"block_page_html,omitempty"`
-
-	// Logging / monitoring
-	SyslogAddr   string            `json:"syslog_addr,omitempty"`
-	SyslogFormat string            `json:"syslog_format,omitempty"`
-	OTLPEndpoint string            `json:"otlp_endpoint,omitempty"`
-	OTLPHeaders  map[string]string `json:"otlp_headers,omitempty"`
-	MetricsToken string            `json:"metrics_token,omitempty"`
-	LogLevel     string            `json:"log_level,omitempty"`
-
-	// TrafficPseudonymKey is the node-local 32-byte HMAC key for the PR3 Option B
-	// destination-privacy posture (traffic_redaction.go). Sensitive + AdminDurable-only
-	// (0600 file, like MetricsToken): OFF export/import, version-rollback, and CP→DP —
-	// destination pseudonymization is a per-appliance privacy choice, and a synced key
-	// (fleet correlation) is the deferred B3 follow-up. Generated on first enable.
-	TrafficPseudonymKey []byte `json:"traffic_pseudonym_key,omitempty"`
-
-	// TrafficPseudonymKeyID is the NON-SECRET pseudonym-generation identifier
-	// (2E-B §B): a random id minted with each key, never derived from it. It is
-	// what the admin API exposes as key_id so a client can resolve an
-	// unknown-outcome rotation (the id changes iff a rotation landed) without
-	// any key material leaving the node. Persisted beside the key so the
-	// observable generation is restart-stable; a legacy file carrying a key but
-	// no id gets one minted on load (persists on the next save).
-	TrafficPseudonymKeyID string `json:"traffic_pseudonym_key_id,omitempty"`
-
-	// TrafficKeyRotationSeq / TrafficKeyRotationReceipts are the durable
-	// rotation operation-identity record (2E-B correction, Blocker A): the
-	// monotonic key-generation sequence (advanced by every new-key install)
-	// and the bounded NON-SECRET receipts of client-identified rotations
-	// ({op_id, key_id, seq, ts} — nothing derivable from key material).
-	// Persisted atomically WITH the key they describe, so "durable before
-	// success" covers the operation identity too; restored on load so a
-	// caller can resolve a lost-response rotation across a restart.
-	// AdminDurable-only, node-local like the key itself.
-	TrafficKeyRotationSeq      int64                    `json:"traffic_key_rotation_seq,omitempty"`
-	TrafficKeyRotationReceipts []trafficRotationReceipt `json:"traffic_key_rotation_receipts,omitempty"`
-
-	// History-store retention. LogRetentionSaved is a sentinel (like
-	// YARASettingsSaved): when false the values below are not applied on load,
-	// so a zero value can't override the YAML/CLI-seeded retention on settings
-	// files that predate this feature.
-	LogRetentionSaved bool    `json:"log_retention_saved"`
-	LogRetentionDays  int     `json:"log_retention_days,omitempty"`
-	LogRetentionMaxGB float64 `json:"log_retention_max_gb,omitempty"`
-
-	// LogStoreEnabledSaved is a separate sentinel: when true the admin has set
-	// the enable state from the GUI and it is authoritative (so a saved "off"
-	// disables even a YAML-seeded store). When false (settings files predating
-	// the GUI toggle) the YAML seed + retention path is honored unchanged.
-	LogStoreEnabledSaved bool `json:"log_store_enabled_saved"`
-	LogStoreEnabled      bool `json:"log_store_enabled"`
-
-	// LogCriticalDiskPct is the disk-protection threshold (%). 0 = use default.
-	LogCriticalDiskPct int `json:"log_critical_disk_pct,omitempty"`
-
-	// LegacyLDAPRetired is the durable LDAP-authority cutover sentinel
-	// (ADR-0027 / P1-2): once an enabled registry LDAP identity provider is
-	// observed on a node that carries a legacy YAML ldap block, the block is
-	// permanently retired as an operational authenticator — across registry
-	// disable/delete and every restart. Node-local + AdminDurable-only (never
-	// exported/imported, never rolled back, never CP→DP synced): authority
-	// ownership is per-node state, and a config restore must not resurrect a
-	// retired authenticator. Break-glass revert is an explicit offline edit
-	// (documented in docs/operator/ldap-identity-provider.md).
-	LegacyLDAPRetired bool `json:"legacy_ldap_retired"`
-
-	// Session
-	SessionTimeoutHours int `json:"session_timeout_hours,omitempty"`
-
-	// Network
-	UIAllowIPs            []string `json:"ui_allow_ips,omitempty"`
-	BaseURL               string   `json:"base_url,omitempty"`
-	UISANs                []string `json:"ui_sans,omitempty"`
-	TrustForwardedHeaders bool     `json:"trust_forwarded_headers"`
-	TrustedProxyCIDRs     []string `json:"trusted_proxy_cidrs,omitempty"` // RISK-019: reverse-proxy IPs/CIDRs whose XFF is trusted for admin-UI client-IP
-	// TrustedProxyCIDRsSaved is a sentinel (mirroring UpstreamProxiesSaved):
-	// once the admin has saved network settings the persisted list is
-	// AUTHORITATIVE — including an empty list, which CLEARS any YAML seed.
-	// Without it, clearing the trust set in the GUI would silently be undone by
-	// the YAML seed on restart (a security control failing toward MORE trust).
-	TrustedProxyCIDRsSaved bool `json:"trusted_proxy_cidrs_saved"`
-
-	// Blocklist feeds (multi-feed). BlocklistFeedsSaved is a sentinel
-	// (mirroring YARASettingsSaved): when true the persisted feed list is
-	// authoritative and REPLACES the YAML/CLI-seeded feed — including the
-	// empty list, so deleting every feed in the GUI survives a restart.
-	// When false (pre-multi-feed settings files), the legacy single-feed
-	// fields below are read for migration; they are no longer written.
-	BlocklistFeedsSaved   bool                   `json:"blocklist_feeds_saved"`
-	BlocklistFeeds        []BlocklistFeedSetting `json:"blocklist_feeds,omitempty"`
-	BlocklistFeedURL      string                 `json:"blocklist_feed_url,omitempty"`
-	BlocklistFeedInterval string                 `json:"blocklist_feed_interval,omitempty"` // e.g. "24h"
-
-	// SaaS signed category feed (F3a-1). SaaSFeedManaged is the sentinel that
-	// distinguishes "operator never touched it" (false ⇒ on-by-default) from
-	// "explicitly configured"; SaaSFeedEnabled is authoritative only when managed.
-	// Empty URL ⇒ the built-in official endpoint. Protocol has one legal value
-	// today (signed_manifest_v1). SaaSStoreSchemaVersion is the durable migration
-	// marker (§A.5) — its absence triggers the one-time schema init; a value newer
-	// than this binary supports is refused. These fields are node-local and durable
-	// in F3a-1 (the CP→DP wire + *bool presence lands in F3a-2).
-	SaaSFeedURL            string `json:"saas_feed_url,omitempty"`
-	SaaSFeedManaged        bool   `json:"saas_feed_managed"`
-	SaaSFeedEnabled        bool   `json:"saas_feed_enabled"`
-	SaaSFeedProtocol       string `json:"saas_feed_protocol,omitempty"`
-	SaaSFeedRefreshSeconds int64  `json:"saas_feed_refresh_seconds,omitempty"`
-	SaaSStoreSchemaVersion int    `json:"saas_store_schema_version,omitempty"`
-
-	// Upstream proxy chaining. UpstreamProxiesSaved is a sentinel (mirroring
-	// BlocklistFeedsSaved): when true the persisted list is authoritative and
-	// REPLACES the YAML/CLI-seeded pool — including the empty list, so
-	// deleting every parent proxy in the GUI survives a restart. When false
-	// (settings files predating this feature) the YAML seed is kept.
-	// Entries are stored raw because a proxy URL may embed inline
-	// credentials; the file is mode 0600 and already carries secrets
-	// (metrics_token). Circuit-breaker parameters are NOT persisted here —
-	// they stay YAML-owned and are re-applied by the upstream-pool startup
-	// slice before this file loads.
-	UpstreamProxiesSaved bool            `json:"upstream_proxies_saved"`
-	UpstreamProxies      []UpstreamEntry `json:"upstream_proxies,omitempty"`
-	// UpstreamProxiesV2 is the authoritative MANAGED parent-proxy document
-	// (2F-C, contract C4/C10): server-generated ULID identities, per-entry
-	// revisions and SEALED credentials (ciphertext under the node-local
-	// .upstream_cred_key — never plaintext). When present it wins and the
-	// legacy upstream_proxies key above is rewritten CREDENTIAL-FREE as the
-	// downgrade-compatible representation. When absent and the legacy
-	// sentinel is set, the boot migration (upstream_v2.go) builds it
-	// durable-or-nothing from the legacy URLs.
-	UpstreamProxiesV2 *upstream.Document `json:"upstream_proxies_v2,omitempty"`
-	// AdminSettingsSchema (2F-D) records the schema this binary writes
-	// (adminSettingsSchemaCurrent); absent ⇒ 1 (pre-2F-D files and every
-	// file the frozen predecessor writes). prepare-downgrade removes it
-	// together with upstream_proxies_v2.
-	AdminSettingsSchema int `json:"admin_settings_schema,omitempty"`
-	// UpstreamPreparedDowngrade (2F-D) is the marker prepare-downgrade
-	// leaves beside the credential-bearing legacy list so the next boot of
-	// THIS binary reports re-migrated_after_prepare; consumed (removed) by
-	// that migration; ignored and dropped by the predecessor.
-	UpstreamPreparedDowngrade *upstreamDowngradeMarker `json:"upstream_prepared_downgrade,omitempty"`
-
-	// YARA engine runtime configuration.
-	// YARASettingsSaved is a sentinel: when false the YARA fields below are not
-	// applied on load, preventing zero-value bools from overriding init() defaults
-	// on installations that pre-date this feature.
-	YARASettingsSaved bool   `json:"yara_settings_saved"`
-	YARAEnabled       bool   `json:"yara_enabled"`
-	YARATimeoutSecs   int64  `json:"yara_timeout_secs,omitempty"`
-	YARAMaxInflight   int64  `json:"yara_max_inflight,omitempty"`
-	YARAOnTimeout     string `json:"yara_on_timeout,omitempty"`
-	YARAOnSaturation  string `json:"yara_on_saturation,omitempty"`
-	YARAAlertDegraded bool   `json:"yara_alert_degraded"`
-
-	// ScanDecompressRatioLimit is the operator override for the CHAOS-106
-	// scan-path expansion ratio (internal/secscan). 0/absent means "use the
-	// shipped default" — the default is deliberately recorded as 0, so no
-	// sentinel is needed and an untouched node keeps following the default
-	// across upgrades. Node-local like the YARA engine settings: OFF
-	// export/import, version-rollback, and CP→DP.
-	ScanDecompressRatioLimit int64 `json:"scan_decompress_ratio_limit,omitempty"`
-
-	// Adaptive decryption-exclusion tunables (F10). AutoExcludeTunablesSaved is a
-	// sentinel (like YARASettingsSaved): when false the values below are not applied
-	// on load, so a zero-value field can't override the engine defaults on settings
-	// files predating this feature. Durations persist as integer SECONDS to match the
-	// autoexclude.Stats() contract. The learned cache itself stays VOLATILE and
-	// node-local — only these five PARAMETERS are durable, and they are deliberately
-	// OFF export/import, version-rollback, and CP→DP propagation.
-	AutoExcludeTunablesSaved bool `json:"autoexclude_tunables_saved"`
-	AutoExcludeConfirmN      int  `json:"autoexclude_confirm_n,omitempty"`
-	AutoExcludeTTLSecs       int  `json:"autoexclude_ttl_secs,omitempty"`
-	AutoExcludePinnedTTLSecs int  `json:"autoexclude_pinned_ttl_secs,omitempty"`
-	AutoExcludeWindowSecs    int  `json:"autoexclude_window_secs,omitempty"`
-	AutoExcludeMaxEntries    int  `json:"autoexclude_max_entries,omitempty"`
-
-	// ADR-0011 §4 host/SNI redaction posture. When true, the projected decryption
-	// blocks hash host/SNI instead of recording plaintext. Default false (record
-	// plaintext); a plain bool needs no sentinel (false is both "off" and "unset").
-	// Node-local like the auto-exclusion tunables — OFF export/import, rollback, CP→DP.
-	DecryptionRedactHosts bool `json:"decryption_redact_hosts,omitempty"`
-
-	// Support-bundle retention caps (Slice B). SupportRetentionSaved is a sentinel
-	// (like AutoExcludeTunablesSaved): when false the values below are not applied on
-	// load, so a zero-value field can't override the compiled defaults on files
-	// predating this feature. These caps govern DURABLE forensic evidence, so they
-	// are node-local OPERATIONAL tuning — OFF export/import, version-rollback, and
-	// CP→DP propagation (the learned/tunable-state-is-node-local precedent; a synced
-	// surface would carry a config-rollback mass-eviction hazard).
-	SupportRetentionSaved      bool `json:"support_retention_saved"`
-	SupportRetentionKeep       int  `json:"support_retention_keep,omitempty"`
-	SupportRetentionMaxAgeDays int  `json:"support_retention_max_age_days,omitempty"`
-
-	// Policy Learning Mode (ADR-0025 M5A). PolicyLearningSaved is a sentinel
-	// (AutoExcludeTunablesSaved pattern): when false the fields below are not
-	// applied on load, so a settings file predating this feature keeps the
-	// shipped default (disabled). Governance state ONLY — the node-local
-	// learning state itself (sessions/aggregates/recommendations + subject key)
-	// lives in its own files and is deliberately OFF every config surface.
-	// These fields too are node-local: OFF export/import, version-rollback, and
-	// CP→DP (learning is per-node advisory observation, and a rollback that
-	// silently re-enabled observation or swapped the recommendable guardrail
-	// would be a governance hazard). NO omitempty on the category list: once
-	// governed, an explicitly EMPTY allowlist (nothing recommendable — the
-	// fail-closed choice) must survive the round trip.
-	PolicyLearningSaved                   bool     `json:"policy_learning_saved"`
-	PolicyLearningEnabled                 bool     `json:"policy_learning_enabled"`
-	PolicyLearningRecommendableCategories []string `json:"policy_learning_recommendable_categories"`
-}
+// a restart but isn't already persisted by its own dedicated file. Its
+// definition and decode live in internal/adminsettings (decode only; every
+// load side effect stays here, in LoadAdminSettings).
+type AdminSettings = adminsettings.Settings
 
 var (
 	adminSettingsMu   sync.Mutex
@@ -320,6 +71,14 @@ func snapshotOverriddenSurfaces(s AdminSettings) {
 	add(s.LogRetentionSaved, "log retention")
 	add(s.LogStoreEnabledSaved, "log-store enable")
 	add(s.TrustedProxyCIDRsSaved, "trusted-proxy CIDRs")
+	add(s.RateLimitSaved, "rate limit")
+	add(s.IPFilterSaved, "IP filter")
+	add(s.ConnLimitSaved, "connection limit")
+	add(s.NetworkSettingsSaved, "network settings (base URL, forwarded-header trust)")
+	add(s.UISANsSaved, "UI SANs")
+	add(s.UIAllowIPsSaved, "admin-UI IP allow-list")
+	add(s.OTLPSaved, "OTLP export")
+	add(s.MetricsTokenSaved, "metrics token")
 	add(s.BlocklistFeedsSaved, "blocklist feeds")
 	add(s.UpstreamProxiesSaved, "upstream proxy pool")
 	add(s.YARASettingsSaved, "YARA engine settings")
@@ -348,6 +107,13 @@ func LoadAdminSettings(path string) {
 
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
+		// No file: no gated setting is owned by the admin settings yet
+		// (ADR-0066 RC3 claims; reset for a repeated load).
+		adminSettingClaims.Store(0)
+		// Nothing was saved, so the compiled defaults are the operator's
+		// position, not a guess at it (CHAOS-152) — unless an earlier boot
+		// set a corrupt file aside: then a choice existed and is still lost.
+		adminSettingsChoiceUnavailable.Store(hasQuarantinedSibling(path))
 		// First run — no settings file yet; components keep their config
 		// defaults. YAML-seeded rewrite rules still need their minted stable
 		// identities made durable BEFORE the admin listeners expose them
@@ -362,6 +128,8 @@ func LoadAdminSettings(path string) {
 		// permission blip — the documented state-corruption posture). Surface it
 		// loudly — every durable admin setting silently reverts to its default until
 		// this is fixed — but keep booting.
+		adminSettingClaims.Store(0) // nothing was read, so nothing is owned (ADR-0066 RC3)
+		adminSettingsChoiceUnavailable.Store(true)
 		logger.Printf("AdminSettings: cannot read %q (%v) — every GUI-saved admin setting is using its default until the file is readable and the node is restarted", sanitizeLog(path), err)
 		noteStateFileUnreadable("admin_settings", path) // diagnostics row + alert; the log line was the only trace
 		// The YAML-seeded rewrite identities still need durability judgment:
@@ -371,8 +139,10 @@ func LoadAdminSettings(path string) {
 		finalizeRewriteSeedIdentities()
 		return
 	}
-	var s AdminSettings
-	if err := json.Unmarshal(data, &s); err != nil {
+	s, err := adminsettings.Decode(data)
+	if err != nil {
+		adminSettingClaims.Store(0)
+		adminSettingsChoiceUnavailable.Store(true)
 		// Present-but-corrupt settings. Previously this logged and returned — and the
 		// NEXT SaveAdminSettings (any admin mutation) then atomically OVERWROTE the
 		// corrupt file with a defaults-only snapshot, destroying the only copy of the
@@ -387,6 +157,10 @@ func LoadAdminSettings(path string) {
 		return
 	}
 
+	// The file decoded, so applyAdmin* below installs the operator's saved
+	// choices — except a list choice that this file itself records as lost on
+	// an earlier boot (CHAOS-152).
+	adminSettingsChoiceUnavailable.Store(s.ThreatFeedChoiceUnknown)
 	// F3a-1: initialize the SaaS feed-config schema boundary before applying admin
 	// services. Idempotent (marker-guarded), backed up before mutation, atomic, and
 	// fail-safe — a failure logs and this boot proceeds with the pre-migration
@@ -394,11 +168,15 @@ func LoadAdminSettings(path string) {
 	// URL the legacy syncer reads, so there is no live behavior change here.
 	if rep, mErr := migrateSaaSFeedStore(&s, path, data, time.Now); mErr != nil {
 		if errors.Is(mErr, ErrSaaSSchemaTooNew) {
-			// A feed-store schema newer than this binary supports: fail CLOSED to the
-			// compiled baseline. Clear the persisted feed URL in memory so the legacy
-			// syncer below does NOT consume a field from a schema we just declared
-			// unsafe (the file is left untouched — the migration refused to write).
-			s.SaaSFeedURL = ""
+			// A feed-store schema newer than this binary supports: fail CLOSED.
+			// The five feed values this binary knows are kept unchanged in the
+			// holder (the file is left untouched — the migration refused to
+			// write — and an unrelated save writes them back for a later
+			// re-upgrade; fields only the newer schema defines are not kept), and
+			// resolveSaaSFeedConfigFrom refuses the newer schema, so every
+			// consumer sees an invalid configuration and the feed stays off.
+			// Blanking the URL here did neither: it enabled the built-in URL and
+			// the next save erased the operator's value.
 			logger.Printf("AdminSettings: SaaS feed store schema newer than supported (%v) — failing closed to the baseline feed config", mErr)
 		} else {
 			logger.Printf("AdminSettings: SaaS feed store migration not applied (%v); outcome=%s", mErr, rep.Outcome)
@@ -408,9 +186,12 @@ func LoadAdminSettings(path string) {
 			rep.ToSchema, rep.URLClass, rep.ProtocolReset, sanitizeLog(rep.BackupPath))
 	}
 
+	// The settings this file owns (ADR-0066 RC3): every later save keeps
+	// their sentinels, including the legacy-LDAP save just below.
+	adminSettingClaims.Store(uint32(claimsFromAdminSettings(&s)))
+
 	applyAdminSecurity(&s)
 	applyAdminServices(&s)
-	applyLegacyLDAPRetirement(&s)
 	applyAdminNetwork(&s)
 	applyAdminYARA(&s)
 	applyAdminScanDecompressRatio(&s) // CHAOS-106 ratio override; out-of-range refused, default kept
@@ -428,6 +209,12 @@ func LoadAdminSettings(path string) {
 	// every unrelated field and ownership sentinel (the earlier omnibus
 	// SaveAdminSettings here stamped unrelated surfaces saved-authoritative).
 	finalizeRewriteSeedIdentities()
+	// LAST, after every applier and the rewrite-identity pass: the cutover
+	// may persist through an omnibus save, which snapshots the LIVE globals.
+	// Run any earlier and that snapshot records init() defaults for every
+	// setting not yet applied (YARA, decompression ratio, upstream pool, …),
+	// so the next restart silently reverts them.
+	applyLegacyLDAPRetirement(&s)
 
 	logger.Printf("AdminSettings: loaded from %s", path)
 }
@@ -442,21 +229,9 @@ func applyAdminSecurity(s *AdminSettings) {
 	// there is no YAML seed to protect, so a pre-feature settings file (field
 	// absent ⇒ false) correctly lands on live-write mode.
 	setRequireCommit(s.RequireCommit)
-	if s.IPFilterMode != "" {
-		ipf.SetMode(s.IPFilterMode)
-		// Bulk load: one pass, one view publish (an Add loop is quadratic).
-		// Invalid entries stay silently skipped, as the Add loop did.
-		_ = ipf.AddAll(s.IPFilterList)
-	}
-	if s.RateLimitRPM > 0 {
-		rl.Configure(s.RateLimitRPM, time.Minute)
-		// Bulk load: one pass, one view publish (an AddExemption loop is
-		// quadratic). Invalid entries stay silently skipped, as the loop did.
-		_ = rl.AddExemptions(s.RateLimitExemptions)
-	}
-	if s.ConnLimitEnabled && s.ConnLimitMaxPerIP > 0 {
-		connLimiter.Enable(s.ConnLimitMaxPerIP)
-	}
+	applyAdminIPFilter(s)
+	applyAdminRateLimit(s)
+	applyAdminConnLimit(s)
 	if s.BlockPageHTML != "" {
 		_ = setBlockPageHTML(s.BlockPageHTML)
 	}
@@ -468,7 +243,7 @@ func applyAdminSecurity(s *AdminSettings) {
 	// the count is recorded so LoadAdminSettings can persist the migrated
 	// identities immediately (a restart before the next save must not
 	// re-identify them — 2D-C §21).
-	if s.RewriteRulesSaved || len(s.RewriteRules) > 0 {
+	if ownsRewriteRules(s) {
 		rewriteSettingsOwnedAtLoad = true
 		// The settings restore is a TRUST BOUNDARY like every other door
 		// (2D-C recovery correction §1–§2): a hand-edited/corrupt file must
@@ -490,6 +265,60 @@ func applyAdminSecurity(s *AdminSettings) {
 	// Identity ledger for YAML-seeded rules (2D-C final §7): captured here,
 	// consumed by finalizeRewriteSeedIdentities at the end of the load.
 	rewriteSeedLedgerAtLoad = s.RewriteSeedIdentities
+}
+
+// ownsRewriteRules reports whether this settings file owns the rewrite rule
+// set: the saved-authoritative sentinel, or a legacy sentinel-less file with a
+// non-empty list (the historical len>0 gate). Start-up restores an owned set
+// over the YAML seed (applyAdminSecurity), and a SIGHUP reload leaves an owned
+// set in place (publishReloadedRewriteRules), so reload and restart agree.
+func ownsRewriteRules(s *AdminSettings) bool {
+	return s.RewriteRulesSaved || len(s.RewriteRules) > 0
+}
+
+// applyAdminIPFilter restores the IP filter. The decision (saved-authoritative
+// replace, or the legacy append) is the admission owner's, IPFilter.ApplySaved,
+// so the MGT-001 harness reloads this file through the same decision instead of
+// restating it. Invalid entries stay silently skipped.
+func applyAdminIPFilter(s *AdminSettings) {
+	_ = ipf.ApplySaved(admission.SavedIPFilter{Saved: s.IPFilterSaved, Mode: s.IPFilterMode, Entries: s.IPFilterList})
+}
+
+// applyAdminRateLimit restores the per-IP rate limit and its exemptions. The
+// decision is the admission owner's, RateLimiter.ApplySaved; this wrapper only
+// logs a stored limit the owner refuses. Invalid exemptions stay silently
+// skipped.
+func applyAdminRateLimit(s *AdminSettings) {
+	saved := admission.SavedRateLimit{Saved: s.RateLimitSaved, RPM: s.RateLimitRPM, Exemptions: s.RateLimitExemptions}
+	if saved.Refused() {
+		logger.Printf("AdminSettings: ignoring invalid persisted rate_limit_rpm %d — keeping the start-up rate limit", s.RateLimitRPM)
+	}
+	_ = rl.ApplySaved(saved)
+}
+
+// applyAdminConnLimit restores the per-IP connection limit. Saved-
+// authoritative (RC3): the persisted cap is restored and the persisted
+// enablement wins, so a limit the admin disabled stays off even when
+// config.yaml seeded max_conns_per_ip. An enabled limit with no positive cap
+// can only come from a hand-edited file; it is refused and the start-up
+// state is kept. A sentinel-less legacy file keeps the historical gate
+// (enable only, never disable).
+func applyAdminConnLimit(s *AdminSettings) {
+	if !s.ConnLimitSaved {
+		if s.ConnLimitEnabled && s.ConnLimitMaxPerIP > 0 {
+			connLimiter.Enable(s.ConnLimitMaxPerIP)
+		}
+		return
+	}
+	switch {
+	case !s.ConnLimitEnabled:
+		connLimiter.SetMaxPerIP(s.ConnLimitMaxPerIP) // no-op for a non-positive cap
+		connLimiter.Disable()
+	case s.ConnLimitMaxPerIP > 0:
+		connLimiter.Enable(s.ConnLimitMaxPerIP)
+	default:
+		logger.Printf("AdminSettings: ignoring invalid persisted connection limit (enabled with max %d) — keeping the start-up connection limit", s.ConnLimitMaxPerIP)
+	}
 }
 
 // restoreSettingsRewriteRules installs a settings-owned rewrite slice read
@@ -524,6 +353,19 @@ var (
 	rewriteSettingsSliceRefusedAtLoad error
 	rewriteSeedLedgerAtLoad           []RewriteRule
 )
+
+// adminSettingsChoiceUnavailable latches when LoadAdminSettings found an
+// EXISTING settings file it could not read or could not decode, so every
+// durable GUI-saved choice in it reverted to a compiled default. It is not a
+// diagnostics surface — noteStateFileUnreadable and quarantineCorruptStateFile
+// already own that — it is the input a startup step needs to tell "there was
+// no saved choice" (the defaults ARE the operator's position) from "the saved
+// choice could not be read" (this node does not know it). CHAOS-152: the
+// threat-list source gate released on both and contacted a supplier the
+// operator had turned off. Written by LoadAdminSettings, saved with every
+// settings write (threat_feed_choice_unknown) so a restart does not forget it,
+// and cleared when an admin chooses the lists again.
+var adminSettingsChoiceUnavailable atomic.Bool
 
 // applySessionTimeoutHours applies a persisted session lifetime. Clamp BEFORE
 // converting: a persisted/restored file is not range-checked by the API, and
@@ -570,14 +412,15 @@ func applyAdminSyslog(s *AdminSettings) {
 // applyAdminServices applies logging, monitoring, and session settings.
 func applyAdminServices(s *AdminSettings) {
 	applyAdminSyslog(s)
-	if s.OTLPEndpoint != "" {
-		globalOTLP.Configure(s.OTLPEndpoint, s.OTLPHeaders)
-		globalOTLPTraces.Configure(s.OTLPEndpoint, s.OTLPHeaders)
-	}
-	if s.MetricsToken != "" {
+	applyAdminOTLP(s)
+	if s.MetricsTokenSaved || s.MetricsToken != "" {
+		// Saved-authoritative (RC3): a token the admin cleared stays cleared
+		// (/metrics open, the admin's explicit choice). Legacy files without
+		// the sentinel restore only a non-empty token, as before.
 		metricsToken = s.MetricsToken
 	}
 	applyAdminTrafficPseudonym(s)
+	applyAdminThreatFeedSources(s)
 	if s.LogLevel != "" {
 		SetLogLevel(ParseLogLevel(s.LogLevel))
 	}
@@ -602,11 +445,21 @@ func applyAdminServices(s *AdminSettings) {
 	})
 }
 
-// BlocklistFeedSetting is the persisted form of one blocklist feed.
-type BlocklistFeedSetting struct {
-	URL      string `json:"url"`
-	Interval string `json:"interval,omitempty"` // Go duration; "0s" = auto-sync disabled
+// applyAdminOTLP restores OTLP export. Saved-authoritative (RC3): a persisted
+// empty endpoint stops the exporters even when config.yaml or a flag set one,
+// so export the admin disabled stays disabled. A sentinel-less legacy file
+// restores only a non-empty endpoint, as before.
+func applyAdminOTLP(s *AdminSettings) {
+	switch {
+	case s.OTLPEndpoint != "":
+		configureOTLPPair(s.OTLPEndpoint, s.OTLPHeaders) // one transition for the pair (CHAOS-130)
+	case s.OTLPSaved:
+		stopOTLPPair()
+	}
 }
+
+// BlocklistFeedSetting is the persisted form of one blocklist feed.
+type BlocklistFeedSetting = adminsettings.BlocklistFeedSetting
 
 // applyBlocklistFeeds restores blocklist feeds into blFeedSyncer. Settings
 // files written before the multi-feed rework carry a single
@@ -650,7 +503,9 @@ func applyBlocklistFeeds(s *AdminSettings) {
 // provider from THIS boot is deactivated here via the shared enforcement
 // path. The reverse reconciliation also lives here: a cutover observed
 // earlier in boot (registry profile present before the settings path was
-// known) persists now.
+// known) persists now. Both persists (the synchronous one inside
+// markLegacyLDAPRetired and the omnibus adminSettingsSave below) snapshot the
+// live globals, so LoadAdminSettings calls this only after every applier.
 func applyLegacyLDAPRetirement(s *AdminSettings) {
 	if s.LegacyLDAPRetired {
 		legacyLDAPRetiredFlag.Store(true)
@@ -738,17 +593,23 @@ func applyAdminLogStore(s *AdminSettings) {
 
 // applyAdminNetwork applies UI access, TLS, and network settings.
 func applyAdminNetwork(s *AdminSettings) {
-	if len(s.UIAllowIPs) > 0 {
+	// Saved-authoritative (RC3): once the network settings were saved, the
+	// persisted allow-list, base URL, SANs and forwarded-header trust REPLACE
+	// the YAML/flag seed — an empty allow-list, URL or SAN list and trust OFF
+	// included. Sentinel-less legacy files keep the truthy-only restore. An
+	// invalid persisted allow-list is refused by SetUIAllowedCIDRs, which then
+	// changes nothing (the start-up list stays), as before.
+	if s.UIAllowIPsSaved || len(s.UIAllowIPs) > 0 {
 		noteAccessCIDRResult(accessCIDRUIAllow, SetUIAllowedCIDRs(s.UIAllowIPs))
 	}
-	if s.BaseURL != "" {
+	if s.NetworkSettingsSaved || s.BaseURL != "" {
 		SetProxyBaseURL(s.BaseURL)
 	}
-	if len(s.UISANs) > 0 {
+	if s.UISANsSaved || len(s.UISANs) > 0 {
 		uiExtraSANs = s.UISANs
 	}
-	if s.TrustForwardedHeaders {
-		trustForwardedHeaders = true
+	if s.NetworkSettingsSaved || s.TrustForwardedHeaders {
+		trustForwardedHeaders = s.TrustForwardedHeaders
 	}
 	if s.TrustedProxyCIDRsSaved {
 		// Authoritative replace (empty list wipes the YAML seed), mirroring the
@@ -767,27 +628,69 @@ func applyAdminNetwork(s *AdminSettings) {
 	applyUpstreamV2(s)
 }
 
+// yaraRefusedPersisted names (comma-separated) the persisted YARA engine
+// settings the last load REFUSED as outside the admin API's accepted range;
+// nil when none. checkYARAEnginePosture surfaces it, and a successful settings
+// PUT clears it (the admin's saved posture is then the live one).
+var yaraRefusedPersisted atomic.Pointer[string]
+
 // applyAdminYARA restores YARA engine settings saved via the Admin GUI.
 // Only applied when YARASettingsSaved is true, preventing zero-value bools
 // from disabling YARA on installations that pre-date this feature.
+//
+// Each persisted value is held to the SAME bounds the admin PUT enforces
+// (validateYARASettings): a restored backup or a hand edit must not install a
+// value the API would refuse (an in-flight cap past the fail-closed bound, or
+// a posture string GET would echo while enforcement silently treats it as
+// fail_closed). An out-of-range or unknown value is refused individually and
+// the field keeps its current (default) value. A zero / empty field is
+// absent (omitempty) and keeps the current value silently, as before.
 func applyAdminYARA(s *AdminSettings) {
+	yaraRefusedPersisted.Store(nil)
 	if !s.YARASettingsSaved {
 		return
 	}
 	yaraSetEnabled(s.YARAEnabled)
-	if s.YARATimeoutSecs > 0 {
-		yaraSetTimeoutSecs(s.YARATimeoutSecs)
-	}
-	if s.YARAMaxInflight > 0 {
-		yaraSetMaxInflight(s.YARAMaxInflight)
-	}
-	if s.YARAOnTimeout != "" {
-		yaraSetOnTimeout(s.YARAOnTimeout)
-	}
-	if s.YARAOnSaturation != "" {
-		yaraSetOnSaturation(s.YARAOnSaturation)
-	}
+	refused := make([]string, 0, 4)
+	refused = applyPersistedYARAInt(refused, "timeout_secs", s.YARATimeoutSecs, validateYARATimeoutSecs, yaraGetTimeoutSecs, yaraSetTimeoutSecs)
+	refused = applyPersistedYARAInt(refused, "max_inflight", s.YARAMaxInflight, validateYARAMaxInflight, yaraGetMaxInflight, yaraSetMaxInflight)
+	refused = applyPersistedYARAPosture(refused, "on_timeout", s.YARAOnTimeout, yaraGetOnTimeout, yaraSetOnTimeout)
+	refused = applyPersistedYARAPosture(refused, "on_saturation", s.YARAOnSaturation, yaraGetOnSaturation, yaraSetOnSaturation)
 	yaraSetAlertDegraded(s.YARAAlertDegraded)
+	if len(refused) > 0 {
+		names := strings.Join(refused, ", ")
+		yaraRefusedPersisted.Store(&names)
+	}
+}
+
+// applyPersistedYARAInt installs one persisted integer YARA setting when it is
+// in range; an out-of-range value is logged, recorded in refused, and the
+// current value is kept.
+func applyPersistedYARAInt(refused []string, field string, v int64, validate func(int64) error, get func() int64, set func(int64)) []string {
+	if v == 0 {
+		return refused
+	}
+	if err := validate(v); err != nil {
+		logger.Printf("AdminSettings: ignoring out-of-range persisted YARA %s %d (%v) — keeping %d", field, v, err, get())
+		return append(refused, field)
+	}
+	set(v)
+	return refused
+}
+
+// applyPersistedYARAPosture installs one persisted YARA posture string when it
+// is a known posture; an unknown value is logged (sanitized: it is file
+// content), recorded in refused, and the current posture is kept.
+func applyPersistedYARAPosture(refused []string, field, v string, get func() string, set func(string)) []string {
+	if v == "" {
+		return refused
+	}
+	if err := validateYARAPosture(field, v); err != nil {
+		logger.Printf("AdminSettings: ignoring unknown persisted YARA %s %q (%v) — keeping %q", field, sanitizeLog(v), err, get())
+		return append(refused, field)
+	}
+	set(v)
+	return refused
 }
 
 // applyAdminAutoExcludeTunables restores the adaptive decryption-exclusion tunables
@@ -798,6 +701,7 @@ func applyAdminYARA(s *AdminSettings) {
 // file) is refused and the engine keeps its defaults (fail-closed), rather than
 // letting an out-of-bounds value through the engine's weaker last-resort clamp.
 func applyAdminAutoExcludeTunables(s *AdminSettings) {
+	autoExcludeTunablesRefusedAtLoad.Store(false)
 	if !s.AutoExcludeTunablesSaved {
 		return
 	}
@@ -810,6 +714,7 @@ func applyAdminAutoExcludeTunables(s *AdminSettings) {
 	})
 	if err := validateAutoExcludeTunables(resolved); err != nil {
 		logger.Printf("AdminSettings: ignoring invalid persisted auto-exclusion tunables (%v) — keeping engine defaults", err)
+		autoExcludeTunablesRefusedAtLoad.Store(true) // diagnostics row admin_settings_refused
 		return
 	}
 	autoExclude().Reconfigure(resolved.engineConfig())
@@ -1018,6 +923,9 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 	defer completeAdminSaveTicket(issueAdminSaveTicket())
 	adminSettingsMu.Lock()
 	defer adminSettingsMu.Unlock()
+	// ADR-0066 RC3: the claims are read before any runtime value (see
+	// loadAdminSettingClaims for why this order is the safe one).
+	claims := loadAdminSettingClaims()
 	if ov.precondition != nil {
 		if err := ov.precondition(); err != nil {
 			return err
@@ -1069,24 +977,28 @@ func saveAdminSettingsWithOverrides(ov adminSaveOverrides) error {
 	}
 
 	s := AdminSettings{
-		DefaultAction:          persistedAdminDefaultAction(), // raw non-canonical value kept until an explicit set
-		RequireCommit:          requireCommitEnabled(),
-		IPFilterMode:           ipf.Mode(),
-		IPFilterList:           ipf.List(),
-		RateLimitRPM:           rl.Limit(),
-		RateLimitExemptions:    rl.ListExemptions(),
-		ConnLimitEnabled:       connLimiter.Enabled(),
-		ConnLimitMaxPerIP:      connLimiter.MaxPerIP(),
-		BlockPageHTML:          getBlockPageHTML(),
-		MetricsToken:           metricsToken,
-		LogLevel:               effectiveAdminLogLevel().String(),
-		SessionTimeoutHours:    int(getSessionTTL().Hours()),
-		UIAllowIPs:             ListUIAllowedCIDRs(),
-		TrustForwardedHeaders:  trustForwardedHeaders,
-		TrustedProxyCIDRs:      ListTrustedProxyCIDRs(),
-		TrustedProxyCIDRsSaved: true, // once saved, the persisted list is authoritative (incl. empty)
-		LegacyLDAPRetired:      legacyLDAPRetired(),
+		DefaultAction:         persistedAdminDefaultAction(), // raw non-canonical value kept until an explicit set
+		RequireCommit:         requireCommitEnabled(),
+		IPFilterMode:          ipf.Mode(),
+		IPFilterList:          ipf.List(),
+		RateLimitRPM:          rl.Limit(),
+		RateLimitExemptions:   rl.ListExemptions(),
+		ConnLimitEnabled:      connLimiter.Enabled(),
+		ConnLimitMaxPerIP:     connLimiter.MaxPerIP(),
+		BlockPageHTML:         getBlockPageHTML(),
+		MetricsToken:          metricsToken,
+		LogLevel:              effectiveAdminLogLevel().String(),
+		SessionTimeoutHours:   int(getSessionTTL().Hours()),
+		UIAllowIPs:            ListUIAllowedCIDRs(),
+		TrustForwardedHeaders: trustForwardedHeaders,
+		TrustedProxyCIDRs:     ListTrustedProxyCIDRs(),
+		LegacyLDAPRetired:     legacyLDAPRetired(),
 	}
+	snapshotThreatFeedSources(&s)
+	// ADR-0066 RC3: the trusted-proxy and RC3 sentinels are stamped per
+	// setting — only those a door has claimed (this request's or an earlier
+	// one, or the loaded file's), never all of them because this save ran.
+	stampAdminSettingClaims(&s, claims)
 
 	snapshotAdminEndpoints(&s)
 
@@ -1294,12 +1206,24 @@ var adminSettingsSaveWG sync.WaitGroup
 func adminSettingsSave() {
 	ticket := issueAdminSaveTicket()
 	adminSettingsSaveWG.Add(1)
-	go func() {
+	save := func() {
 		defer adminSettingsSaveWG.Done()
 		defer completeAdminSaveTicket(ticket)
 		_ = SaveAdminSettings()
-	}()
+	}
+	if start := adminSettingsSaveStartHook.Load(); start != nil {
+		(*start)(save)
+		return
+	}
+	go save()
 }
+
+// adminSettingsSaveStartHook, when set, launches the detached save body in
+// place of the goroutine. Test-only seam (nil in production): running the
+// save inline at the moment it is requested pins the worst scheduling of
+// the detached save, so an ordering hazard reproduces deterministically.
+// Atomic because detached saves from other callers may read it concurrently.
+var adminSettingsSaveStartHook atomic.Pointer[func(save func())]
 
 // syslogConfigured is declared in ui.go (line 2404).
 // SetProxyBaseURL is declared in store.go (line 1502).

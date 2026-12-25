@@ -582,7 +582,7 @@ type authMatchScratch struct {
 	ctx     RequestContext
 	norm    string // normalizeHost(ctx.Host), computed on the first dest check
 	normSet bool
-	addr    net.IP // net.ParseIP(ctx.ClientIP); nil = unparseable (fails closed)
+	addr    net.IP // parseClientNetIP(ctx.ClientIP); nil = unparseable (fails closed)
 	addrSet bool
 	// cat carries the same lazy contract for the host→category fusion, shared
 	// with the Stage-2 access scan via matchDestNorm (policy_hostcat.go). Bound
@@ -613,7 +613,7 @@ func (s *authMatchScratch) hostCat() *hostCatScratch {
 
 func (s *authMatchScratch) clientAddr() net.IP {
 	if !s.addrSet {
-		s.addr = net.ParseIP(s.ctx.ClientIP)
+		s.addr = parseClientNetIP(s.ctx.ClientIP)
 		s.addrSet = true
 	}
 	return s.addr
@@ -767,13 +767,13 @@ func incAuthSSORequired() {
 // the identity-dependent predicates that belong on access rules — fails closed,
 // as does a nil/empty selector or an unparseable client IP.
 func matchSubject(sm *SubjectMatch, clientIP string) bool {
-	return matchSubjectAddr(sm, clientIP, net.ParseIP(clientIP))
+	return matchSubjectAddr(sm, clientIP, parseClientNetIP(clientIP))
 }
 
 // matchSubjectAddr is matchSubject's core. clientAddr MUST be
-// net.ParseIP(clientIP) (nil = unparseable, fails closed); the runtime resolver
+// parseClientNetIP(clientIP) (nil = unparseable, fails closed); the runtime resolver
 // parses it once per request and reuses it across every auth rule's CIDR
-// predicates (previously net.ParseIP ran per rule and again per value on the
+// predicates (previously the parse ran per rule and again per value on the
 // no-credentials path).
 func matchSubjectAddr(sm *SubjectMatch, clientIP string, clientAddr net.IP) bool {
 	if sm == nil || sm.SchemaVersion < 1 || len(sm.All) == 0 {
@@ -798,7 +798,7 @@ func matchSubjectAddr(sm *SubjectMatch, clientIP string, clientAddr net.IP) bool
 
 // cidrPredicateMatches reports whether the client is contained by ANY of the
 // predicate's values (each a CIDR or bare IP). An empty value list fails closed.
-// clientAddr MUST be net.ParseIP(clientIP) (nil = unparseable, fails closed on
+// clientAddr MUST be parseClientNetIP(clientIP) (nil = unparseable, fails closed on
 // the CIDR branch); the resolver parses it once per request.
 //
 // It reads the predicate's precomputed nets when present and falls back to the

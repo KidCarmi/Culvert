@@ -13,10 +13,7 @@ package main
 // forwarded-for value can. If the unmap is lost, a Drop or credential-required
 // rule for the address silently stops matching it.
 
-import (
-	"net"
-	"testing"
-)
+import "testing"
 
 func TestSourceLiteral_MappedClientIsTheSameAddress(t *testing.T) {
 	cases := []struct {
@@ -32,14 +29,20 @@ func TestSourceLiteral_MappedClientIsTheSameAddress(t *testing.T) {
 		{"10.0.0.5", "::ffff:10.0.0.6", false},
 		{"10.0.0.5", "10.0.0.6", false},
 		{"2001:db8::10", "2001:db8::11", false},
-		// A zoned client is never folded into a zone-free literal.
-		{"fe80::1", "fe80::1%eth0", false},
+		// A link-local client carries the zone of the interface it is on; the
+		// zone is not part of the address. No other zone is folded.
+		{"fe80::1", "fe80::1%eth0", true},
+		{"fe80::2", "fe80::1%eth0", false},
+		{"2001:db8::10", "2001:db8::10%eth0", false},
+		// A rule that names the interface keeps matching only that one.
+		{"fe80::1%eth0", "fe80::1%eth0", true},
+		{"fe80::1%eth0", "fe80::1%eth1", false},
 	}
 	for _, c := range cases {
 		if got := matchIPOrCIDR(c.literal, c.client); got != c.want {
 			t.Errorf("matchIPOrCIDR(%q, %q) = %v, want %v", c.literal, c.client, got, c.want)
 		}
-		if got := matchIPOrCIDRAddr(c.literal, c.client, net.ParseIP(c.client)); got != c.want {
+		if got := matchIPOrCIDRAddr(c.literal, c.client, parseClientNetIP(c.client)); got != c.want {
 			t.Errorf("matchIPOrCIDRAddr(%q, %q) = %v, want %v", c.literal, c.client, got, c.want)
 		}
 	}

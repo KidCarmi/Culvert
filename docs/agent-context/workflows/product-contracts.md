@@ -58,3 +58,6 @@ or grow `debt`. Entering a low-requirement class or adding an exemption needs
 the owner's signature: do not sign, and never edit
 `contracts/approvals/allowed_signers`. Design and classes:
 [MANAGEMENT-SURFACE-CONTRACT.md](../../engineering/MANAGEMENT-SURFACE-CONTRACT.md).
+Current status, blockers and owner-only actions (read before continuing ADR-0066
+work, and update it in the same change):
+[MANAGEMENT-SURFACE-CONTRACT-STATUS.md](../../engineering/MANAGEMENT-SURFACE-CONTRACT-STATUS.md).

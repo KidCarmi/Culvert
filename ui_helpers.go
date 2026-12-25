@@ -56,23 +56,28 @@ func auditActor(r *http.Request) string {
 	// RISK-019: attribute to the real client behind a configured trusted proxy
 	// so audit lines don't all name the reverse proxy (falls back to the peer).
 	actor := realClientIP(r)
-	name := ""
-	if sess, err := readUISessionCookie(r); err == nil && sess != nil {
-		name = sess.Sub
-		if name == "" {
-			name = sess.Email
-		}
-	}
-	if name == "" {
-		// Basic-auth fallback: programmatic/CLI admin access carries no session
-		// cookie, so without this the audit ring records the bare IP for an
-		// action whose actor the middleware already authenticated.
-		name = uiUser(r)
-	}
-	if name != "" {
+	if name := adminPrincipalName(r); name != "" {
 		actor = name + "@" + actor
 	}
 	return actor
+}
+
+// adminPrincipalName returns the authenticated admin's name WITHOUT the client
+// address: the session subject (or email), else the Basic-auth username the
+// middleware authenticated (programmatic/CLI access carries no session cookie).
+// Empty when the request carries neither, which only the first-time-setup
+// bootstrap window admits. This is the value to compare for identity;
+// auditActor's "name@ip" is the audit rendering of it.
+func adminPrincipalName(r *http.Request) string {
+	if sess, err := readUISessionCookie(r); err == nil && sess != nil {
+		if sess.Sub != "" {
+			return sess.Sub
+		}
+		if sess.Email != "" {
+			return sess.Email
+		}
+	}
+	return uiUser(r)
 }
 
 // auditEventDiff records an audit event with optional before/after JSON snapshots.
@@ -121,6 +126,23 @@ func jsonOK(w http.ResponseWriter, v any) {
 		// Response headers already sent; can't write an HTTP error at this point.
 		logger.Printf("ERROR: jsonOK encode failed: %v", err)
 	}
+}
+
+// refuseManagedDataPlaneWrite writes the established managed-DP ownership
+// refusal (F3a-2 / 2E-A-2 §4: the DPI, domain-allowlist, SaaS-feed and PAC
+// doors) and reports true when this node is an enrolled data plane. A door
+// whose state the Control Plane distributes in ConfigSnapshot calls it after
+// its role check and BEFORE any mutation, persistence, audit or version: a
+// local edit would persist on this node and diverge from the fleet until the
+// CP next publishes a newer version, which then silently overwrites it.
+// subject names the CP-owned state, singular ("the X is control-plane
+// managed ...").
+func refuseManagedDataPlaneWrite(w http.ResponseWriter, subject string) bool {
+	if !isManagedDataPlane() {
+		return false
+	}
+	http.Error(w, subject+" is control-plane managed on this data-plane node", http.StatusConflict)
+	return true
 }
 
 // isValidBlocklistWildcard checks that a wildcard blocklist entry uses only the
@@ -425,6 +447,50 @@ func checkScheduleTimezone(name string) error {
 	return &noTimezoneDatabaseError{zone: name}
 }
 
+// checkScheduleWindow refuses a schedule whose days or time bounds the matcher
+// would read as something other than what is written. Like the timezone, it is
+// refused and never "installed with a warning", because nothing downstream is
+// fail-closed about it (matchScheduleMemo, policy.go):
+//
+//   - a day that is not one of Mon..Sun (any case) equals no weekday, so
+//     "Thursday" makes the rule inert: a Drop drops nothing;
+//   - a bound that is not zero-padded 24-hour "HH:MM" is compared as TEXT
+//     (scheduleTimeMatchLegacy), so "9:00"-"17:00" is active 00:00-16:59: an
+//     Allow for office hours is open overnight.
+//
+// An empty bound stays accepted: it is the documented "any". It is an INGRESS
+// check and deliberately not part of checkRuleShape, which also judges stored
+// rules (config-version rollback, the rules a draft inherited): refusing one
+// there would drop it or strand the draft. Stored rules keep matching exactly
+// as before.
+func checkScheduleWindow(s *PolicySchedule) error {
+	for _, d := range s.Days {
+		if !scheduleDayKnown(d) {
+			return fmt.Errorf("invalid schedule days: %q is not a day (use Mon, Tue, Wed, Thu, Fri, Sat or Sun)", sanitizeLog(boundedRuleName(d)))
+		}
+	}
+	for _, b := range [...]struct{ field, value string }{{"timeStart", s.TimeStart}, {"timeEnd", s.TimeEnd}} {
+		if b.value == "" {
+			continue
+		}
+		if _, ok := parseClockMinutes(b.value); !ok {
+			return fmt.Errorf(`invalid schedule %s: %q is not a 24-hour "HH:MM" time (for example "09:00")`, b.field, sanitizeLog(boundedRuleName(b.value)))
+		}
+	}
+	return nil
+}
+
+// scheduleDayKnown reports whether d is a day name scheduleDayMatchWeekday can
+// ever match: a weekday's three-letter form, in any case.
+func scheduleDayKnown(d string) bool {
+	for wd := time.Sunday; wd <= time.Saturday; wd++ {
+		if strings.EqualFold(d, wd.String()[:3]) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkAccessRule validates the Stage-2 subset of a policy rule (RuleType
 // "" or "access" — named "access" rather than "policy" to stay distinct from
 // the validatePolicyRule dispatcher above, which covers both Stage-1 and
@@ -553,28 +619,57 @@ func validateRuleIngress(rule PolicyRule) error {
 	return checkRuleIngress(context.Background(), rule).strict()
 }
 
-// checkRuleIngress is checkRuleShape plus two state-independent checks:
+// checkRuleIngress is checkRuleShape plus these state-independent checks:
 //
+//   - the schedule window (checkScheduleWindow), for every rule type;
+//   - the destination pattern (validateRuleDestFQDN), for every rule type: an
+//     auth rule scopes its destination through the same matcher;
 //   - the reserved-"Any" door (POL-008), for every rule type: an auth rule
 //     scopes its destination through the same matcher (matchDestNorm), so a
 //     destCategory "any" is as inert there as on an access rule;
 //   - the source literal check, for an access rule only; an auth rule scopes
-//     clients with subjectMatch, which validateAuthRule covers.
+//     clients with subjectMatch, which validateAuthRule covers;
+//   - the sslAction check, for an access rule only (validateRuleSSLAction).
 //
-// Being in the core, both reach every operator-facing door, the ruleset
+// Being in the core, all of them reach every operator-facing door, the ruleset
 // import included (policy_ruleset_ingress.go). The stored and wire doors do
 // not run it: a stored reserved-name variant keeps loading and is reported by
 // the unresolved-reference diagnostics (policy_category_health.go), never
 // rewritten.
 func checkRuleIngress(ctx context.Context, rule PolicyRule) ruleCheck {
 	c := checkRuleShape(ctx, rule)
+	if c.err == nil && rule.Schedule != nil {
+		c.err = checkScheduleWindow(rule.Schedule)
+	}
 	if c.err == nil {
 		c.err = validateDestCategoryNotReservedVariant(rule.DestCategory)
+	}
+	if c.err == nil {
+		c.err = validateRuleDestFQDN(rule.DestFQDN)
 	}
 	if c.err == nil && ruleTypeOf(&rule) != ruleTypeAuth {
 		c.err = validateRuleSourceIP(rule.SourceIP)
 	}
+	if c.err == nil && ruleTypeOf(&rule) != ruleTypeAuth {
+		c.err = validateRuleSSLAction(rule.SSLAction)
+	}
 	return c
+}
+
+// validateRuleSSLAction refuses an access rule's sslAction that is not exactly
+// "Inspect", "Bypass" or absent (absent is a bypass).
+//
+// The tunnel decision compares the stored value exactly (resolveSSLDecision,
+// proxy.go): only "Inspect" inspects. Nothing checked the value on the way in,
+// so "inspect" (the spelling the request log prints) or any other string was
+// accepted, listed as written and never decrypted. Exact for the reason the
+// action check is (checkAccessRule): there is a caller to tell. The value is
+// never canonicalized, and a stored rule keeps loading and deciding as before.
+func validateRuleSSLAction(a SSLAction) error {
+	if a == "" || a == SSLInspect || a == SSLBypass {
+		return nil
+	}
+	return fmt.Errorf("sslAction must be %s or %s", SSLInspect, SSLBypass)
 }
 
 // validateDestCategoryNotReservedVariant refuses a destCategory that case-folds
@@ -621,6 +716,41 @@ func validateRuleSourceIP(sourceIP string) error {
 	}
 	if _, err := netip.ParseAddr(sourceIP); err != nil {
 		return fmt.Errorf("sourceIP %q must be a single IP address or a CIDR", sourceIP)
+	}
+	return nil
+}
+
+// validateRuleDestFQDN reports whether a destFQDN is one the matcher can ever
+// match against a destination the proxy can dial. The matcher compares the
+// pattern with the request HOST (a DNS name or an IP literal: no scheme, port
+// or path) and knows one wildcard, a leading "*." (hostutil.MatchFQDNNorm).
+// Anything else ("https://evil.example", "evil.example:443", ".evil.example",
+// "evil.*", a list) was accepted and never matched, which is fail-open for a
+// Drop rule under first-match-wins.
+//
+// It judges the pattern in the form publication stores it (normalizeHost: case
+// folded, one root dot removed), and refuses only what no such host can equal
+// or end with. The value is never rewritten.
+func validateRuleDestFQDN(destFQDN string) error {
+	pattern := normalizeHost(destFQDN)
+	if destFQDN == "" || pattern == "*" {
+		return nil
+	}
+	const use = `use a host name ("example.com", which also covers its subdomains), "*.example.com", an IP address or "*"`
+	shown := sanitizeLog(boundedRuleName(destFQDN))
+	if strings.Contains(pattern, ":") {
+		// Only an IP literal holds a colon; publication compares it by address.
+		if _, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(pattern, "["), "]")); err != nil {
+			return fmt.Errorf("destFQDN %q is matched against the destination host only, without a scheme or port; %s", shown, use)
+		}
+		return nil
+	}
+	name := strings.TrimPrefix(pattern, "*.")
+	if strings.ContainsAny(name, "*/\\,;?#@[]% \t\r\n") {
+		return fmt.Errorf("destFQDN %q is not a host pattern: the only wildcard is a leading \"*.\", and a URL, path, list or space never matches; %s", shown, use)
+	}
+	if name == "" || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") {
+		return fmt.Errorf("destFQDN %q has an empty label, which no host name has; %s", shown, use)
 	}
 	return nil
 }

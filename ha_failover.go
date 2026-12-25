@@ -236,6 +236,31 @@ func (h *HAState) autoPromoteBlockedLocked() string {
 	return reason
 }
 
+// autoPromoteListenerBlocked is the standby-side status line for the OTHER
+// standing refusal on the lease path: leaseAutoPromote never promotes a node
+// whose own Control Plane gRPC listener is dark (CHAOS-71) — typically an
+// ex-leader that self-fenced because that listener died. That refusal used to
+// be only an "HA: auto-promotion refused" log line, so a synced standby read as
+// failover-ready on the HA panel while it would in fact stay standby if the
+// leader were lost. Display only: leaseAutoPromote still decides, from the same
+// haLeaseRenewWithheld predicate. "" for a leader, legacy mode, or a listener
+// that is serving or was never requested on this node.
+func (h *HAState) autoPromoteListenerBlocked() string {
+	h.mu.RLock()
+	leaseStandby := h.role == "standby" && h.lease != nil
+	h.mu.RUnlock()
+	if !leaseStandby {
+		return ""
+	}
+	// Outside h.mu: the listener health has its own lock.
+	reason, dark := haLeaseRenewWithheld()
+	if !dark {
+		return ""
+	}
+	return reason + " — automatic failover to this standby is refused until the listener serves again " +
+		"(see the cp_grpc_listener row on Diagnostics); manual promotion remains available"
+}
+
 // manualPromoteSyncWarning describes, for the operator performing a MANUAL
 // promotion, the state this standby would be promoted on when it fails the
 // automatic path's eligibility predicate; "" when it passes. Manual promotion is

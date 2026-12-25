@@ -21,6 +21,11 @@
 // unchanged; a bare instance is differentially pinned equal to a constructed
 // one.
 //
+// IPFilter.ApplySaved and RateLimiter.ApplySaved own the restore decision for
+// the values admin_settings.json stores (main decodes the file, through
+// internal/adminsettings, and calls them at boot); a test that reloads the
+// file uses the same methods instead of restating what the values mean.
+//
 // ClusterFreshness derives the verdict from the current window and receipt
 // stamp. ObserveClusterFreshness additionally owns diagnostic episode accounting;
 // callers render its result and serialize observation/logging in their loop.

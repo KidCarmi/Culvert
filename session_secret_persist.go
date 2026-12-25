@@ -175,7 +175,9 @@ func resolveSessionSigningKey(cfg sessionStartupConfig) {
 		// No data directory wiring (direct test construction): the
 		// historical env > config file > random order.
 		if !envSet {
-			initSessionSecretFromConfig(cfg.Secret)
+			applyConfigSessionSecretAtBoot(cfg.Secret)
+		} else {
+			recordSessionKeyBoot(sessionKeySourceEnv, false)
 		}
 		return
 	}
@@ -186,11 +188,13 @@ func resolveSessionSigningKey(cfg sessionStartupConfig) {
 		if key != nil || err != nil || len(sessionSecretQuarantineSiblings(path)) > 0 {
 			logger.Printf("Session: CULVERT_SESSION_SECRET overrides the session secret rotated via the admin GUI and persisted in the data directory")
 		}
+		recordSessionKeyBoot(sessionKeySourceEnv, false)
 		return
 	}
 	switch {
 	case err != nil:
 		failClosedPersistedSessionSecret(path, err)
+		recordSessionKeyBoot(sessionKeySourceRandom, false)
 	case key != nil:
 		warnPermissiveSessionSecretFile(path)
 		session.SetSigningKey(key)
@@ -198,6 +202,7 @@ func resolveSessionSigningKey(cfg sessionStartupConfig) {
 			logger.Printf("Session: the session secret rotated via the admin GUI overrides session_secret in the config file")
 		}
 		logger.Printf("Session: using the signing key rotated via the admin GUI (persisted in the data directory)")
+		recordSessionKeyBoot(sessionKeySourcePersisted, false)
 	case len(sessionSecretQuarantineSiblings(path)) > 0:
 		// #2170 Codex P1: a quarantine from an earlier boot is unreconciled
 		// and no valid file replaced it. The canonical file being absent is
@@ -205,8 +210,9 @@ func resolveSessionSigningKey(cfg sessionStartupConfig) {
 		// rotated-away key on the second boot after the corruption.
 		logger.Printf("Session: a quarantined session secret (%q) is unreconciled and no valid replacement exists — NOT falling back to session_secret from the config file; using a fresh random signing key. Rotate the session secret from the admin GUI (this deletes the quarantined copy) or set CULVERT_SESSION_SECRET.",
 			sanitizeLog(path+".corrupt.*"))
+		recordSessionKeyBoot(sessionKeySourceRandom, false)
 	default:
-		initSessionSecretFromConfig(cfg.Secret)
+		applyConfigSessionSecretAtBoot(cfg.Secret)
 	}
 }
 

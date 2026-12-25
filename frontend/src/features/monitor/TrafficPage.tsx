@@ -34,6 +34,7 @@ import {
 import type { TimePreset } from "./timeRange";
 import {
   TRAFFIC_STATUS_FILTERS,
+  trafficInspectionMeaning,
   trafficStatusMeaning,
   trafficStatusTone,
 } from "./trafficStatus";
@@ -78,8 +79,10 @@ function fmtBytes(n: number): string {
 
 function RowDetail({ e }: { e: TrafficEntry }): JSX.Element {
   const meaning = trafficStatusMeaning(e.status);
+  const inspection = trafficInspectionMeaning(e.inspection);
   const items: Array<readonly [string, JSX.Element | string]> = [
     ...(meaning === "" ? [] : [["Status meaning", meaning] as const]),
+    ...(inspection === "" ? [] : [["Content inspection", inspection] as const]),
     ["Rule", e.ruleMatched === "" ? "—" : e.ruleMatched],
     [
       "Rule ID",

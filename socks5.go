@@ -474,7 +474,7 @@ func handleSOCKS5(conn net.Conn) {
 
 	atomic.AddInt64(&statTotal, 1)
 	recordSOCKS5Established(who, host, grant)
-	logger.Printf("SOCKS5 OK %s -> %q", clientIP, sanitizeLog(target))
+	logger.Printf("SOCKS5 OK %s -> %q", clientIP, logDestHost(target))
 
 	socks5RelayPrefixed(conn, destConn, early, who, grant.match, host)
 }
@@ -509,7 +509,7 @@ func socks5DestinationRejected(conn net.Conn, who ProxyIdentity, host string) bo
 		atomic.AddInt64(&statBlocked, 1)
 		socks5Reply(conn, 0x02)
 		recordRequestAuth(clientIP, "SOCKS5", host, "INVALID_HOST", invalid, "", who.Identity, socks5LogFields(who))
-		logger.Printf("SOCKS5 INVALID_HOST %s -> %q {action=block source=%s}", clientIP, sanitizeLog(host), sanitizeLog(invalid))
+		logger.Printf("SOCKS5 INVALID_HOST %s -> %q {action=block source=%s}", clientIP, logDestHost(host), sanitizeLog(invalid))
 		return true
 	}
 	// CHAOS-69 canonical tier: refuse a destination that cannot be a DNS name.
@@ -542,7 +542,7 @@ func socks5DrainFenced(conn net.Conn, who ProxyIdentity, host string) bool {
 	noteTunnelFenceRefusal()
 	socks5Reply(conn, 0x01)
 	recordRequestAuth(clientIP, "SOCKS5", host, "SHUTTING_DOWN", "", "", who.Identity, socks5LogFields(who))
-	logger.Printf("SOCKS5 SHUTTING_DOWN %s -> %s (refused: node is draining)", clientIP, sanitizeLog(host))
+	logger.Printf("SOCKS5 SHUTTING_DOWN %s -> %s (refused: node is draining)", clientIP, logDestHost(host))
 	return true
 }
 
@@ -572,7 +572,7 @@ func socks5ContentBlocked(conn net.Conn, who ProxyIdentity, host string) bool {
 		atomic.AddInt64(&statBlocked, 1)
 		socks5Reply(conn, 0x02)
 		recordRequestAuth(clientIP, "SOCKS5", host, "BLOCKED", "", "", who.Identity, socks5LogFields(who))
-		logger.Printf("SOCKS5 BLOCKED %s -> %q", clientIP, sanitizeLog(host))
+		logger.Printf("SOCKS5 BLOCKED %s -> %q", clientIP, logDestHost(host))
 		return true
 	}
 	if globalSecScanner.Enabled() {
@@ -580,7 +580,7 @@ func socks5ContentBlocked(conn net.Conn, who ProxyIdentity, host string) bool {
 			atomic.AddInt64(&statBlocked, 1)
 			socks5Reply(conn, 0x02)
 			recordRequestAuth(clientIP, "SOCKS5", host, "THREAT_BLOCKED", result.Source, result.Reason, who.Identity, socks5LogFields(who))
-			logger.Printf("SOCKS5 THREAT_BLOCKED %s -> %q (%q)", clientIP, sanitizeLog(host), sanitizeLog(result.Reason))
+			logger.Printf("SOCKS5 THREAT_BLOCKED %s -> %q (%q)", clientIP, logDestHost(host), sanitizeLog(result.Reason))
 			return true
 		}
 	}
@@ -612,6 +612,24 @@ func recordSOCKS5Established(who ProxyIdentity, host string, g socks5Grant) {
 	recordRequestAuth(who.ClientIP, "SOCKS5", host, "OK", g.ruleMatched, g.actionTaken, who.Identity, fields)
 }
 
+// socks5StatusAbandoned is the request-log status for a connect phase the
+// CLIENT ended before the destination verdict was decided: the SSRF pre-flight
+// was still resolving when the client hung up, so nothing was demonstrated
+// about the destination and nothing was dialled.
+//
+// A non-verdict status, like the sibling SHUTTING_DOWN / CONN_LIMITED /
+// NOT_READY rows this listener already writes, and deliberately NOT "BLOCKED":
+// charging an SSRF refusal that was never demonstrated is what
+// ssrf.lookupAbandoned exists to avoid. The Traffic console leaves an
+// unlisted status neutral with no stated meaning
+// (frontend/src/features/monitor/trafficStatus.ts), which is the honest
+// rendering for an undecided outcome.
+//
+// It exists so the ROW survives: the attempt itself — client IP, destination,
+// timestamp — is the detection signal for internal-host probing over SOCKS5,
+// and a client must not be able to suppress it by closing the connection.
+const socks5StatusAbandoned = "ABANDONED"
+
 // socks5GuardAndDial runs the pre-flight SSRF guard and the upstream dial under
 // a context that ends when the client hangs up (socks5HangupWatch), and replies
 // to the client on every failure. On success it returns the connected
@@ -621,9 +639,10 @@ func recordSOCKS5Established(who ProxyIdentity, host string, g socks5Grant) {
 //
 // Verdicts are unchanged: an undetermined destination still fails closed (no
 // dial), and ssrfControl still re-checks the resolved address at connect time.
-// The only new outcome is a client that left mid-check — it is logged, not
-// recorded as an SSRF BLOCKED, because nothing was decided about the
-// destination (the same reason ssrf.ErrLookupBudget is not ErrBlocked).
+// The only new outcome is a client that left mid-check — it is recorded as
+// socks5StatusAbandoned rather than as an SSRF BLOCKED, because nothing was
+// decided about the destination (the same reason ssrf.ErrLookupBudget is not
+// ErrBlocked), but it IS recorded.
 func socks5GuardAndDial(conn net.Conn, who ProxyIdentity, host, target string, readDeadline time.Time) (net.Conn, []byte, bool) {
 	clientIP := who.ClientIP
 	ctx, watch := watchSOCKS5Hangup(conn, readDeadline)
@@ -635,16 +654,22 @@ func socks5GuardAndDial(conn net.Conn, who ProxyIdentity, host, target string, r
 	// for the OS resolver budget, even after the client had gone.
 	if err := isPrivateHostBounded(ctx, target); err != nil {
 		watch.stop(readDeadline)
-		// A demonstrated private destination is ALWAYS recorded, even if the
-		// client left in the same instant: only an undecided check is waived.
+		// A demonstrated private destination is ALWAYS recorded as BLOCKED,
+		// even if the client left in the same instant: only the VERDICT is
+		// waived for an undecided check, never the request-log row. Returning
+		// with a log line alone would let a client suppress the row by hanging
+		// up on a cache-miss destination (ssrf.lookupAbandoned is never
+		// ErrBlocked), and before the connect phase became cancellable the
+		// guard always ran to completion and always recorded one.
 		if socks5ClientGone(ctx) && !errors.Is(err, errSSRFBlocked) {
-			logger.Printf("SOCKS5 client closed during SSRF pre-flight %s -> %q", clientIP, sanitizeLog(target))
+			logger.Printf("SOCKS5 client closed during SSRF pre-flight %s -> %q", clientIP, logDestHost(target))
+			recordRequestAuth(clientIP, "SOCKS5", host, socks5StatusAbandoned, "", "", who.Identity, socks5LogFields(who))
 			return nil, nil, false
 		}
 		socks5Reply(conn, 0x02) // Connection not allowed by ruleset
 		// The error embeds the destination, so it carries the same client-chosen
 		// bytes the target does and is sanitised for the same reason.
-		logger.Printf("SOCKS5 SSRF block %s -> %q: %q", clientIP, sanitizeLog(target), sanitizeLog(err.Error()))
+		logger.Printf("SOCKS5 SSRF block %s -> %q: %q", clientIP, logDestHost(target), sanitizeLog(logDestErr(err, target)))
 		recordRequestAuth(clientIP, "SOCKS5", host, "BLOCKED", "", "", who.Identity, socks5LogFields(who))
 		return nil, nil, false
 	}
@@ -656,11 +681,11 @@ func socks5GuardAndDial(conn net.Conn, who ProxyIdentity, host, target string, r
 	early := watch.stop(readDeadline)
 	if err != nil {
 		if socks5ClientGone(ctx) && !errors.Is(err, errSSRFBlocked) {
-			logger.Printf("SOCKS5 client closed during dial %s -> %q", clientIP, sanitizeLog(target))
+			logger.Printf("SOCKS5 client closed during dial %s -> %q", clientIP, logDestHost(target))
 			return nil, nil, false
 		}
 		socks5Reply(conn, 0x05)
-		logger.Printf("SOCKS5 dial error %q: %q", sanitizeLog(target), sanitizeLog(err.Error()))
+		logger.Printf("SOCKS5 dial error %q: %q", logDestHost(target), sanitizeLog(logDestErr(err, target)))
 		return nil, nil, false
 	}
 	return destConn, early, true

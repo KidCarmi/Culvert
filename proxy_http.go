@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/secscan"
 	"github.com/KidCarmi/Culvert/internal/upstream"
 )
 
@@ -183,7 +184,11 @@ func prepareHTTPForward(w http.ResponseWriter, r *http.Request) (string, *counti
 
 // handleHTTP forwards a plain-HTTP request. id is the TYPED server-resolved
 // identity context (F6) — identity/provenance never rides a header.
-func handleHTTP(w http.ResponseWriter, r *http.Request, id ProxyIdentity) {
+//
+// match is the policy decision that allowed the request (nil = default allow).
+// It decides nothing here; it attributes the follow-up row written when the
+// response is forwarded without a completed content inspection.
+func handleHTTP(w http.ResponseWriter, r *http.Request, match *PolicyMatch, id ProxyIdentity) {
 	host, reqCounter := prepareHTTPForward(w, r)
 
 	// Forward through the transport, not through an http.Client: a forward proxy
@@ -223,7 +228,7 @@ func handleHTTP(w http.ResponseWriter, r *http.Request, id ProxyIdentity) {
 		// carrying the target; name the host explicitly so the line keeps its
 		// context. Host only, never the full URL — query strings routinely carry
 		// tokens and PII (same rule as policyLogURI).
-		logger.Printf("upstream request error for %q: %v", sanitizeLog(r.Host), err)
+		logger.Printf("upstream request error for %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 		if isDNSError(err) {
 			fireDNSFailureAlert(r.Host, err)
 		}
@@ -245,7 +250,8 @@ func handleHTTP(w http.ResponseWriter, r *http.Request, id ProxyIdentity) {
 	}
 
 	// Security body scan (magic/polyglot + ClamAV/YARA) for non-tunnel responses.
-	if handled, scanReadErr := scanHTTPResponseBody(w, r, resp, id); handled {
+	var scan httpScanTrack
+	if handled, scanReadErr := scanHTTPResponseTracked(w, r, resp, id, &scan); handled {
 		// scanReadErr is non-nil only when the parent-side body read failed
 		// while buffering (the CHAOS-17 fail-closed 502) — charge that;
 		// block-page outcomes are parent successes.
@@ -262,7 +268,7 @@ func handleHTTP(w http.ResponseWriter, r *http.Request, id ProxyIdentity) {
 	tracked := &readErrTracker{r: resp.Body}
 	respBytes, err := io.Copy(w, tracked)
 	if err != nil {
-		logger.Printf("HTTP response copy error for %q: %v", sanitizeLog(r.Host), err)
+		logger.Printf("HTTP response copy error for %q: %v", logDestHost(r.Host), logDestErr(err, r.Host))
 	}
 	// CHAOS-11 (Codex P1): success is recorded only now — a parent that
 	// returns headers then drops/truncates the body is charged, so it can be
@@ -274,6 +280,12 @@ func handleHTTP(w http.ResponseWriter, r *http.Request, id ProxyIdentity) {
 		atomic.AddInt64(&statBytesSent, reqCounter.count)
 	}
 	atomic.AddInt64(&statBytesRecv, respBytes)
+
+	// The allow row was written at the policy decision, before this response
+	// existed. If the body just relayed went out without a completed
+	// inspection, say so now (F-018); for every other response this is three
+	// failed compares.
+	recordHTTPScanException(r, match, id, &scan)
 }
 
 // serveHTTPFileBlock records a response-header file block and serves the block
@@ -283,7 +295,7 @@ func serveHTTPFileBlock(w http.ResponseWriter, r *http.Request, ext, source stri
 	atomic.AddInt64(&statFileBlocked, 1)
 	atomic.AddInt64(&statBlocked, 1)
 	recordRequestAuthURI(cip, r.Method, r.Host, "FILE_BLOCKED", ext, "", id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
-	logger.Printf("FILE_BLOCKED (%s) %s -> %q%q (ext=%q)", source, cip, sanitizeLog(r.Host), sanitizeLog(boundRetainedPath(r.URL.Path)), sanitizeLog(ext))
+	logger.Printf("FILE_BLOCKED (%s) %s -> %q%q (ext=%q)", source, cip, logDestHost(r.Host), sanitizeLog(logDestText(boundRetainedPath(r.URL.Path), r.Host)), sanitizeLog(ext))
 	serveBlockPage(w, r.Host+r.URL.Path, "File Block", ext)
 }
 
@@ -316,20 +328,48 @@ func blockedByResponseHeaders(w http.ResponseWriter, r *http.Request, resp *http
 // also returned (upstreamReadErr) so the caller can charge the upstream
 // breaker attribution (CHAOS-11); it is nil for every other outcome.
 func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Response, id ProxyIdentity) (handled bool, upstreamReadErr error) {
+	return scanHTTPResponseTracked(w, r, resp, id, nil)
+}
+
+// scanHTTPResponseTracked is scanHTTPResponseBody for a caller that relays the
+// body afterwards and completes the traffic record: track receives what
+// content inspection did with a body that is NOT handled here (F-018), for the
+// follow-up row that caller writes once the relay is over. track is written on
+// branches the pipeline takes anyway and decides nothing; with a nil track
+// this is the pipeline exactly as it was.
+func scanHTTPResponseTracked(w http.ResponseWriter, r *http.Request, resp *http.Response, id ProxyIdentity, track *httpScanTrack) (handled bool, upstreamReadErr error) {
 	// Skip buffering if Content-Length signals the response exceeds the scan
 	// limit — avoids wasting memory and I/O on oversized bodies.
 	scanActive := globalRemoteScanner.Enabled() || globalSecScanner.BodyScanEnabled()
 	// Tier 3.3: admin-managed host allowlist short-circuits the whole pipeline
 	// so known-good hosts (e.g. internal content mirrors) aren't buffered.
-	if scanActive && globalScanExclusions.IsHostExcluded(r.Host) {
-		scanActive = false
+	// CHAOS-129: it now has to be consulted even when no scanner is active,
+	// because the content-shape stage below is reached in that case too — and
+	// this exemption covers that stage as well, exactly as it does on the
+	// inspect leg (scanInspectBody). An excluded host is the ONE case that
+	// leaves this function without a shape verdict.
+	if globalScanExclusions.IsHostExcluded(r.Host) {
+		return false, nil
 	}
 	if scanActive && resp.ContentLength > globalSecScanner.MaxBytes() {
 		cip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		logScanLimitExceeded(r.Host, cip, globalSecScanner.MaxBytes())
+		// The engines will not see this body: its declared length is past
+		// the scan window. Unless the shape stage below refuses it, it is
+		// forwarded unscanned — until now only the line above said so.
+		// A HEAD response declares the resource's length and carries no
+		// body, so nothing is forwarded unscanned and no exception is noted.
+		if r.Method != http.MethodHead {
+			track.set(secscan.OutcomeSkippedSize)
+		}
 	}
+	// CHAOS-129: both arms used to `return false, nil` — no scanner configured,
+	// and a declared length past the scan window — which is how the two
+	// content-shape blocks (archive magic, polyglot) came to be gated on a
+	// scanner they do not use. They are evaluated over a bounded prefix
+	// instead; see content_shape.go.
 	if !scanActive || (resp.ContentLength >= 0 && resp.ContentLength > globalSecScanner.MaxBytes()) {
-		return false, nil
+		return scanHTTPContentShape(w, r, resp, id)
 	}
 
 	// Buffer the scan window; if the body runs past it, the deferred overflow
@@ -349,7 +389,7 @@ func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Res
 		// Fail closed (CHAOS-17): before this fix the error path returned
 		// false, silently forwarding the response unscanned AND truncated
 		// (the consumed prefix was never reassembled).
-		logger.Printf("HTTP scan: body read error for %q: %v — failing closed", sanitizeLog(r.Host), readErr)
+		logger.Printf("HTTP scan: body read error for %q: %v — failing closed", logDestHost(r.Host), logDestErr(readErr, r.Host))
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return true, readErr
 	}
@@ -361,44 +401,37 @@ func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Res
 		// nothing downstream can inspect what this response would deliver.
 		cip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		atomic.AddInt64(&statBlocked, 1)
-		recordRequestAuthURI(cip, r.Method, r.Host, "SCAN_BLOCKED", scanDecompressSource, scanDecompressReason, id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
-		logger.Printf("SCAN_BLOCKED %s -> %q (%q: %q)", cip, sanitizeLog(r.Host), scanDecompressSource, scanDecompressReason)
+		recordRequestAuthURI(cip, r.Method, r.Host, "SCAN_BLOCKED", scanDecompressSource, scanDecompressReason, id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource, Inspection: secscan.OutcomeBlocked})
+		logger.Printf("SCAN_BLOCKED %s -> %q (%q: %q)", cip, logDestHost(r.Host), scanDecompressSource, scanDecompressReason)
 		scanBlock(w, r.Host, scanDecompressReason, scanDecompressSource)
 		return true, nil
 	}
 
-	// F4: Archive magic byte detection — block archives even if the
-	// URL/Content-Disposition doesn't reveal the true format.
-	if archType := IsBlockedArchive(scanData); archType != "" {
-		cip, _, _ := net.SplitHostPort(r.RemoteAddr)
-		atomic.AddInt64(&statFileBlocked, 1)
-		atomic.AddInt64(&statBlocked, 1)
-		recordRequestAuthURI(cip, r.Method, r.Host, "FILE_BLOCKED", "magic:"+archType, "", id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
-		logger.Printf("FILE_BLOCKED (magic) %s -> %q (type=%s)", cip, sanitizeLog(r.Host), archType)
-		serveBlockPage(w, r.Host+r.URL.Path, "File Block", "magic:"+archType)
-		return true, nil
-	}
-	// F5: Polyglot detection — block files whose Content-Type doesn't match
-	// their actual magic bytes (disguised executables).
-	if reason := CheckMagicVsContentType(scanData, resp.Header.Get("Content-Type")); reason != "" {
-		cip, _, _ := net.SplitHostPort(r.RemoteAddr)
-		atomic.AddInt64(&statFileBlocked, 1)
-		atomic.AddInt64(&statBlocked, 1)
-		recordRequestAuthURI(cip, r.Method, r.Host, "POLYGLOT_BLOCKED", reason, "", id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
-		logger.Printf("POLYGLOT_BLOCKED %s -> %q (%s)", cip, sanitizeLog(r.Host), sanitizeLog(reason))
-		serveBlockPage(w, r.Host+r.URL.Path, "Polyglot Detection", reason)
+	// F4/F5: the two content-shape blocks — archive magic bytes and
+	// Content-Type/magic polyglots. Shared with the bounded shape-only path
+	// (content_shape.go) so the two cannot drift in what they count, log or
+	// serve; the bookkeeping is unchanged from when it was inline here.
+	if httpMagicStage(w, r, scanData, resp.Header.Get("Content-Type"), id) {
 		return true, nil
 	}
 
-	if scanResult := safeScanBodyWithCT(scanData, resp.Header.Get("Content-Type")); scanResult != nil {
+	// The outcome separates the two reasons a scan refuses a body — a finding
+	// (blocked) and a scan that did not finish (failed_closed) — on the block
+	// row. A body that is NOT refused produces no row here: this path's allow
+	// row was written at the policy decision, before the upstream was contacted,
+	// so the outcome is handed to the caller, which writes a follow-up row after
+	// the relay if the body went out without a completed inspection
+	// (see scan_inspection_outcome.go).
+	scanResult, inspection := safeScanBodyOutcome(scanData, resp.Header.Get("Content-Type"))
+	if scanResult != nil {
 		cip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		atomic.AddInt64(&statBlocked, 1)
 		// Fire scan_timeout alert for infrastructure monitoring (Finding 8.3).
 		if scanResult.Source == "timeout" {
 			fireScanTimeoutAlert(cip, r.Host, scanResult.Reason)
 		}
-		recordRequestAuthURI(cip, r.Method, r.Host, "SCAN_BLOCKED", scanResult.Source, scanResult.Reason, id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource})
-		logger.Printf("SCAN_BLOCKED %s -> %q (%q: %q)", cip, sanitizeLog(r.Host), sanitizeLog(scanResult.Source), sanitizeLog(scanResult.Reason))
+		recordRequestAuthURI(cip, r.Method, r.Host, "SCAN_BLOCKED", scanResult.Source, scanResult.Reason, id.Identity, "inspect", "", AuthLogFields{AuthSource: id.AuthSource, Inspection: inspection})
+		logger.Printf("SCAN_BLOCKED %s -> %q (%q: %q)", cip, logDestHost(r.Host), sanitizeLog(scanResult.Source), sanitizeLog(scanResult.Reason))
 		scanBlock(w, r.Host, scanResult.Reason, scanResult.Source)
 		return true, nil
 	}
@@ -411,6 +444,7 @@ func scanHTTPResponseBody(w http.ResponseWriter, r *http.Request, resp *http.Res
 	// read that could stall on a pausing origin.
 	//
 	// Reassemble: buffered prefix + the unread remainder.
+	track.scanned(inspection, rest)
 	resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(buffered), rest))
 	return false, nil
 }

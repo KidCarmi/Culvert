@@ -836,8 +836,8 @@ func legacySetAuthDurably(user, pass string) error {
 // The observation the first draft got wrong is that SetAuth's bcrypt hash runs
 // BEFORE it touches the roster, so any fixed sleep shorter than that cost
 // observes an untouched roster whether or not the lock is held. The wait is
-// therefore derived from a measured DefaultCost hash on this machine, not from
-// a constant: under the fix SetAuthDurably cannot return at all while the
+// therefore derived from a hash measured on this machine, at the cost SetAuth
+// uses, not from a constant: under the fix SetAuthDurably cannot return at all while the
 // transaction is held, under the defect it returns after roughly one hash plus
 // one write.
 func TestChaos70_CredentialedSetupWaitsForTheTransaction(t *testing.T) {
@@ -845,10 +845,10 @@ func TestChaos70_CredentialedSetupWaitsForTheTransaction(t *testing.T) {
 	resetRosterPersistCountersForTest()
 	t.Cleanup(resetRosterPersistCountersForTest)
 
-	// Calibrate against this machine: SetAuth spends one DefaultCost hash
-	// before it reaches the roster at all.
+	// Calibrate against this machine: SetAuth spends one hash, at the cost it
+	// generates with, before it reaches the roster at all.
 	hashStart := time.Now()
-	if _, err := bcrypt.GenerateFromPassword([]byte("calibration"), bcrypt.DefaultCost); err != nil {
+	if _, err := bcrypt.GenerateFromPassword([]byte("calibration"), credentialBcryptCost()); err != nil {
 		t.Fatalf("calibration hash: %v", err)
 	}
 	wait := 4 * time.Since(hashStart)

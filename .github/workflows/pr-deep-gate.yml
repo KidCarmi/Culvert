@@ -106,6 +106,12 @@ jobs:
               Dockerfile*|docker-compose*.yml|.dockerignore|.trivyignore) docker=true ;;
               .github/scripts/assert-static-binary.sh|.github/scripts/trivy-suppression-report.sh|.github/scripts/security-exceptions.py|.github/scripts/test/security-evidence-test.py|.github/scripts/candidate-verify-contents.sh)
                 docker=true ;;
+              # The image compliance check reads the registry, the declared
+              # package inventory and its own script and tool: a change to any
+              # of them must re-run the check it feeds, or a bad inventory
+              # merges green and breaks the next unrelated image PR.
+              compliance/*|internal/compliance/*|cmd/compliancecheck/*|.github/scripts/image-compliance.sh)
+                docker=true ;;
             esac
             case "$f" in
               go.mod|go.sum) deps=true ;;
@@ -217,6 +223,13 @@ jobs:
             go version -m "image-evidence/$binary" > "image-evidence/$binary-buildinfo.txt"
             rm "image-evidence/$binary"
           done
+
+      # Legal Compliance Gate, artifact level (compliance/README.md): the image
+      # this run built must carry the notices of the binaries inside it, and
+      # only the operating-system packages compliance/packages/container.txt
+      # declares. Reads the image without running it; reuses the artifact.
+      - name: Legal compliance (notices and package inventory of the built image)
+        run: bash .github/scripts/image-compliance.sh culvert:ci-smoke image-evidence/compliance
 
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.2.0
         with:
@@ -344,10 +357,23 @@ jobs:
   # Any *_test.go change triggers this: CLAUDE.md's test-authoring rules
   # (audit-ring saturation etc.) rely on this gate to flush order-dependent
   # tests BEFORE they land and start breaking unrelated PRs.
+  #
+  # Two legs, one contract (CI-REDESIGN §33). `go test` already runs every
+  # package as its own process, so giving the root package its own runner
+  # changes no test's process, order or neighbours in that process; root only
+  # stops competing with the other packages for CPU. `rest` is derived as
+  # `go list ./...` minus root, so a new package joins it by itself.
+  # One matrix job, not two jobs: the trigger, command and aggregate entry
+  # cannot drift apart, and any failed or cancelled leg fails `needs`.
   determinism:
-    name: "Deep · determinism (shuffle, count=2)"
+    name: "Deep · determinism (shuffle, count=2) · ${{ matrix.scope }}"
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      # A failure in one leg must not cancel the other's evidence.
+      fail-fast: false
+      matrix:
+        scope: [root, rest]
     needs: changes
     if: needs.changes.outputs.tests == 'true' || needs.changes.outputs.proxy_core == 'true' || needs.changes.outputs.security == 'true' || needs.changes.outputs.release == 'true' || needs.changes.outputs.maint == 'true'
     steps:
@@ -356,15 +382,33 @@ jobs:
       - name: Shuffled double run (no -race, matches qa-determinism contract)
         env:
           TEST_SEED: "20260421"
+          SCOPE: ${{ matrix.scope }}
         # Budget: the root package alone measured 1150-1193s of a 1200s -timeout
         # (Dec 2026, count=2), so 20m failed on runner variance, not on a hang.
         # 35m keeps a hang backstop with headroom; the tests, -count and -shuffle
         # are unchanged. Re-measure before tightening.
         run: |
-          set -o pipefail
-          go test -count=2 -shuffle=on -timeout=35m ./... 2>&1 | tee determinism.log \
+          set -euo pipefail
+          root="$(go list .)"
+          all="$(go list ./...)"
+          case "$SCOPE" in
+            root) pkgs=("$root") ;;
+            rest) mapfile -t pkgs < <(grep -vxF -- "$root" <<<"$all") ;;
+            *) echo "::error::unknown determinism scope '$SCOPE'"; exit 1 ;;
+          esac
+          # Fail closed: root is exactly one listed package and `rest` is every
+          # other one, so the two legs together are `./...`, nothing dropped.
+          total="$(wc -l <<<"$all")"
+          roots="$(grep -cxF -- "$root" <<<"$all" || true)"
+          want=1; [ "$SCOPE" = root ] || want=$((total - 1))
+          if [ -z "$root" ] || [ "$roots" -ne 1 ] || [ "$want" -lt 1 ] || [ "${#pkgs[@]}" -ne "$want" ]; then
+            echo "::error::determinism scope '$SCOPE' selected ${#pkgs[@]} package(s), expected $want of $total"
+            exit 1
+          fi
+          echo "scope $SCOPE: ${#pkgs[@]} of $total packages"
+          go test -count=2 -shuffle=on -timeout=35m "${pkgs[@]}" 2>&1 | tee determinism.log \
             || { grep -m1 -- "-test.shuffle " determinism.log || true; \
-                 echo "::error::determinism failure — reproduce with the printed -test.shuffle seed (log artifact: deep-determinism-log)"; exit 1; }
+                 echo "::error::determinism failure — reproduce with the printed -test.shuffle seed (log artifact: deep-determinism-log-$SCOPE)"; exit 1; }
 
       - name: Annotate determinism failures
         if: failure()
@@ -388,6 +432,8 @@ jobs:
           PY
 
       - name: Build determinism (release binaries are byte-reproducible)
+        # Once per run, on the shorter leg.
+        if: matrix.scope == 'rest'
         # The release builds' reproducibility underpins verifiable SLSA provenance
         # (an independent rebuild must hash-match the signed subjects). Two builds
         # with the exact release flags must be byte-identical. -buildvcs=false
@@ -423,7 +469,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: deep-determinism-log
+          name: deep-determinism-log-${{ matrix.scope }}
           path: determinism.log
           retention-days: 14
 

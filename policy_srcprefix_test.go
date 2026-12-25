@@ -101,10 +101,12 @@ var divergenceShapes = []struct {
 	// Non-CIDR literals take the matchIPOrCIDR arm (no precompute at all).
 	{"203.0.113.7", []string{"203.0.113.7", "203.0.113.8", "2001:db8::1", ""}},
 	{"2001:db8::1", []string{"2001:db8::1", "2001:db8::2"}},
-	// Malformed / hostile client addresses, and a zoned address — which
-	// net.ParseIP rejects and netip.ParseAddr would have accepted.
+	// Malformed / hostile client addresses, and zoned ones — which net.ParseIP
+	// rejects and netip.ParseAddr accepts. The one deliberate difference from
+	// the legacy matcher, a link-local client against a rule that covers it, is
+	// in policy_source_linklocal_test.go.
 	{"10.0.0.0/8", []string{"", "not-an-ip", "10.0.0.1%eth0", "fe80::1%eth0", "010.0.0.1", "10.0.0.1:8080", "[10.0.0.1]"}},
-	{"fe80::/10", []string{"fe80::1%eth0", "fe80::1%1"}},
+	{"::/0", []string{"2001:db8::1%eth0", "::1%lo", "::ffff:10.0.0.1%eth0"}},
 	// A CIDR net.ParseCIDR rejects: no precompute, matchIPOrCIDR arm.
 	{"10.0.0.0/99", []string{"10.0.0.1"}},
 	{"garbage/24", []string{"10.0.0.1"}},

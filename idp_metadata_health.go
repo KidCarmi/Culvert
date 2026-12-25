@@ -751,6 +751,14 @@ func resetIdPMetadataHealthForTest() {
 	idpServedMu.Lock()
 	idpServed = nil
 	idpServedMu.Unlock()
+	// The two once-per-interval log stamps are process-global, so without this
+	// a test's first IDP_AUTHZ_ENDPOINT_UNVERIFIED / IDP_RECOVERY_SUPERSEDED
+	// line was logged or suppressed depending on whether an earlier test in the
+	// same process had stamped it — which, for the shard runner, depended on
+	// how the partition grouped the tests (CI-REDESIGN §29). The counters are
+	// left alone: they are cumulative since boot and tests read them as deltas.
+	idpAuthzUnverifiedLogLast.Store(0)
+	idpRecoverySupersededLogLast.Store(0)
 }
 
 // checkIdPMetadata is the `idp_metadata` operator-contract row.
@@ -997,9 +1005,27 @@ var idpAnyProfileDark = func() bool {
 // in the crash plane (culvert_crash_records_total{component="idp_metadata_watchdog"}).
 const crashComponentIdPMetadataWatchdog = "idp_metadata_watchdog"
 
-func runIdPMetadataDegradationWatchdog(ctx context.Context) {
+// idpWatchdogTicks is the watchdog's tick source: the channel it waits on and
+// the function that releases it.
+type idpWatchdogTicks struct {
+	C    <-chan time.Time
+	stop func()
+}
+
+// idpMetadataWatchdogTicker is the production tick source: a time.Ticker at
+// idpMetadataWatchdogInterval.
+func idpMetadataWatchdogTicker() idpWatchdogTicks {
 	t := time.NewTicker(idpMetadataWatchdogInterval)
-	defer t.Stop()
+	return idpWatchdogTicks{C: t.C, stop: t.Stop}
+}
+
+// runIdPMetadataDegradationWatchdog runs one guarded round per tick of the
+// source newTicks builds, until ctx ends. Startup passes
+// idpMetadataWatchdogTicker; a test passes its own source, so no package
+// state is swapped while a watchdog started by an earlier test may be running.
+func runIdPMetadataDegradationWatchdog(ctx context.Context, newTicks func() idpWatchdogTicks) {
+	t := newTicks()
+	defer t.stop()
 	for {
 		select {
 		case <-ctx.Done():

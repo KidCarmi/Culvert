@@ -108,8 +108,10 @@ func TestIPFilterView_DifferentialAgainstLegacy(t *testing.T) {
 		// Parser-divergence probes. netip.ParseAddr and net.ParseIP are
 		// different parsers, and the view swaps one for the other, so every
 		// shape where they might disagree has to produce the same verdict.
-		// Zones are the known divergence: netip accepts them, net rejects
-		// them, and a rejected parse means "matches nothing".
+		// Zones are the known divergence: net rejects them. The filter drops
+		// the zone of a link-local peer on purpose (ParseClientAddr), so the
+		// oracle is asked about "fe80::1" there; every other zone matches
+		// nothing on both sides.
 		"fe80::1%eth0", "::ffff:10.0.0.1%eth0", "fe80::1%", "%eth0",
 		"0:0:0:0:0:ffff:10.0.0.1", // long-form IPv4-mapped
 		"::ffff:0:10.0.0.1",       // IPv4-compatible-ish, not 4-in-6
@@ -123,7 +125,11 @@ func TestIPFilterView_DifferentialAgainstLegacy(t *testing.T) {
 		for _, mode := range modes {
 			f, single, nets := buildFilter(t, mode, entries)
 			for _, probe := range probes {
-				want := legacyAllowed(mode, single, nets, probe)
+				oracleProbe := probe
+				if probe == "fe80::1%eth0" {
+					oracleProbe = "fe80::1"
+				}
+				want := legacyAllowed(mode, single, nets, oracleProbe)
 				got := f.Allowed(probe)
 				if got != want {
 					t.Errorf("Allowed(%q) = %v, legacy = %v (mode=%q entries=%v)",
@@ -359,6 +365,31 @@ var ipFilterRepublishCases = []struct {
 		}
 		if f.Allowed("198.51.100.7") {
 			t.Error("Replace did not republish: newly blocked range still allowed")
+		}
+	}},
+	{name: "ApplySaved", mutator: "ApplySaved", run: func(t *testing.T, f *IPFilter) {
+		if err := f.Add("203.0.113.47"); err != nil {
+			t.Fatal(err)
+		}
+		f.ApplySaved(SavedIPFilter{Mode: "block", Entries: []string{"198.51.100.0/24"}})
+		if f.Allowed("203.0.113.47") {
+			t.Error("ApplySaved did not republish: the restored blocklist mode is not enforced")
+		}
+		if f.Allowed("198.51.100.7") {
+			t.Error("ApplySaved did not republish: the restored blocked range is still allowed")
+		}
+	}},
+	{name: "ReplaceEntries", mutator: "ReplaceEntries", run: func(t *testing.T, f *IPFilter) {
+		f.SetMode("allow")
+		if err := f.Add("203.0.113.47"); err != nil {
+			t.Fatal(err)
+		}
+		f.ReplaceEntries([]string{"198.51.100.0/24"})
+		if f.Allowed("203.0.113.47") {
+			t.Error("ReplaceEntries did not republish: discarded allowlist entry still admits")
+		}
+		if !f.Allowed("198.51.100.7") {
+			t.Error("ReplaceEntries did not republish: new allowlist range still denied")
 		}
 	}},
 }

@@ -64,7 +64,11 @@ type obsRig struct {
 	store  *runtimehealth.Store
 	docker *obsDocker
 	ready  atomic.Int32 // HTTP status /ready answers
-	state  string
+	// body, when set, is the /ready body (CHAOS-132: the failing rows and
+	// their scopes are what the observer attributes a failure to). Empty
+	// serves no body, so the status code decides alone, as before.
+	body  atomic.Value
+	state string
 }
 
 func newObsRig(t *testing.T) *obsRig {
@@ -74,6 +78,9 @@ func newObsRig(t *testing.T) *obsRig {
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/ready" {
 			w.WriteHeader(int(r.ready.Load()))
+			if b, _ := r.body.Load().(string); b != "" {
+				_, _ = w.Write([]byte(b))
+			}
 			return
 		}
 		w.WriteHeader(http.StatusOK)

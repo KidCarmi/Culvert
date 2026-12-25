@@ -154,9 +154,17 @@ func (c *decFailureCounter) record(category, stage string) {
 		atomic.AddInt64(&ll.n, 1)
 		return
 	}
+	c.recordSlow(k, category, stage)
+}
+
+// recordSlow is record's locked path for a series the read-locked lookup did
+// not find. It re-checks under the write lock: a concurrent record of the same
+// series may have created it between the two locks, and must not be created
+// twice.
+func (c *decFailureCounter) recordSlow(k, category, stage string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if ll, ok = c.counts[k]; ok {
+	if ll, ok := c.counts[k]; ok {
 		atomic.AddInt64(&ll.n, 1)
 		return
 	}

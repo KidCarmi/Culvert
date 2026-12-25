@@ -45,6 +45,34 @@ func checkPACLegacyNewer() []OperatorContractCheck {
 	}}
 }
 
+// pacExceptionsLoadFailedAtBoot records that startup could not load the
+// DIRECT-exception governance store (pac_exceptions.json was unreadable, or
+// corrupt and quarantined to pac_exceptions.json.corrupt). Either way the store
+// started EMPTY, so every DIRECT-capable profile now reads "ungoverned" and the
+// owner/reason/expiry an admin recorded is gone from the GUI. Boot-time fact,
+// cleared by the next start that loads the store cleanly.
+var pacExceptionsLoadFailedAtBoot atomic.Bool
+
+// checkPACExceptionsLoadFailed surfaces that startup finding in the operator
+// contract. Previously it was one startup log line, so an operator who found
+// every DIRECT bypass suddenly "ungoverned" could not tell a lost store from a
+// colleague clearing the records without SSH and the server log. Report-only:
+// governance metadata never changes the served PAC, and the message names no
+// file paths or record contents.
+func checkPACExceptionsLoadFailed() []OperatorContractCheck {
+	if !pacExceptionsLoadFailedAtBoot.Load() {
+		return nil
+	}
+	return []OperatorContractCheck{{
+		Code:   "pac_exceptions_load_failed",
+		Status: diagWarn,
+		Message: "the PAC DIRECT-exception governance records could not be loaded at startup (the file was unreadable, or corrupt and set aside) — " +
+			"the store started empty, so DIRECT-capable profiles show as ungoverned and their recorded owner, reason and expiry are not shown; the served PAC is unaffected",
+		OperatorAction: "Re-enter owner, reason and expiry for each DIRECT bypass in the PAC panel's DIRECT Bypass Inventory card (Govern), " +
+			"or have the records recovered from a backup or the quarantined pac_exceptions.json.corrupt copy; the row clears at the next start that loads the store cleanly.",
+	}}
+}
+
 func checkPACDegraded() []OperatorContractCheck {
 	snap := pacDegradedSnapshot()
 	if len(snap) == 0 {

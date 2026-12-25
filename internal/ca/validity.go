@@ -20,6 +20,7 @@ package ca
 // so the traffic was already dead. What changes is that the appliance now knows.
 
 import (
+	"crypto/ecdsa"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -39,6 +40,21 @@ const caClockSkewTolerance = 5 * time.Minute
 // errors.Is; the wrapped text carries the operator-actionable detail (which
 // bound was violated, and when) and contains no key material.
 var ErrCAUnusable = errors.New("root CA unusable")
+
+// ErrCAKeyMismatch is the ErrCAUnusable case where the loaded private key is not
+// the loaded certificate's key. ImportBundle parses the two PEM blocks
+// independently, so a hand-merged or half-replaced bundle loads; and
+// x509.CreateCertificate then refuses every sign, because the signer is not the
+// parent's key. The bundle still LOADS — refusing it there would leave no CA
+// installed, which the CONNECT dispatcher answers by forwarding uninspected —
+// and is reported here instead, so inspection fails closed and is counted.
+var ErrCAKeyMismatch = fmt.Errorf("%w: private key does not match the certificate", ErrCAUnusable)
+
+// keyMatchesCert reports whether key is the private half of cert's public key.
+func keyMatchesCert(cert *x509.Certificate, key *ecdsa.PrivateKey) bool {
+	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	return ok && key != nil && pub.Equal(&key.PublicKey)
+}
 
 // UnusableObserver is invoked (with mu NOT held) every time the sign path
 // refuses because the Root CA is outside its validity window. Publish-once:
@@ -85,7 +101,11 @@ var RotationPersistSuccessObserver func()
 func (cm *Manager) Usable() error {
 	cm.mu.RLock()
 	cert := cm.caCert
+	mismatch := cm.keyMismatch
 	cm.mu.RUnlock()
+	if cert != nil && mismatch {
+		return ErrCAKeyMismatch
+	}
 	return caUsable(cert, time.Now())
 }
 

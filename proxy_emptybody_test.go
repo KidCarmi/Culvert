@@ -130,7 +130,7 @@ func forwardedUpstreamRequest(t *testing.T, raw string) *http.Request {
 	req := serverShapedRequest(t, strings.ReplaceAll(raw, "ORIGIN", origin.URL))
 	req.Host = strings.TrimPrefix(origin.URL, "http://")
 	rr := httptest.NewRecorder()
-	handleHTTP(rr, req, ProxyIdentity{})
+	handleHTTP(rr, req, nil, ProxyIdentity{})
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("proxy status = %d, want 200 (body %q)", rr.Code, rr.Body.String())

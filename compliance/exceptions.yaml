@@ -1,0 +1,8 @@
+# Exceptions suspend ONE fast-gate check for ONE exact target for a bounded
+# time (at most 366 days from `reviewed`). Kinds: module-license (target is a
+# module path), egress-host (target is a host). Every field is required:
+# id, kind, target, reason, evidence, owner, approved_by, reviewed, expires,
+# review. An exception never applies to `compliancecheck binary` or
+# `compliancecheck release`: it cannot create a third-party right.
+version: 1
+exceptions: []

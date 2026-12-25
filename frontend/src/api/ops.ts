@@ -216,6 +216,9 @@ export interface TrafficEntry {
   bytesRecv: number;
   sslAction: string;
   durationMs: number;
+  /** content-inspection outcome recorded on this row; "" = none recorded
+   * (never "clean") */
+  inspection: string;
   authSource: string;
   authOutcome: string;
   dec: TrafficDec | null;
@@ -262,6 +265,7 @@ export const decodeTrafficEntry: Decoder<TrafficEntry> = (v, path = "$") => {
     bytesRecv: field(o, "bytesRecv", optNum, path) ?? 0,
     sslAction: field(o, "sslAction", optStr, path) ?? "",
     durationMs: field(o, "durationMs", optNum, path) ?? 0,
+    inspection: field(o, "inspection", optStr, path) ?? "",
     authSource: field(o, "auth_source", optStr, path) ?? "",
     authOutcome: field(o, "auth_outcome", optStr, path) ?? "",
     dec,

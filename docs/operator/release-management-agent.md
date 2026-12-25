@@ -162,17 +162,18 @@ docker compose exec proxy ls -l /run/culvert-maint/culvert-maint.sock
 ## What the health gate requires (`/ready`)
 
 Every step of the agent that asks whether the proxy is healthy (the upgrade
-health gate, an image rollback's gate, the health check after a restore or a
+health gate, an image rollback's gate, the health gate after a restore or a
 data rollback, the startup reconcile, a resumed gate, and the runtime health
 observer) polls the proxy's `/ready` for up to 30 seconds and reads each row's
 class from the body ([readiness classes](../OPERATIONS.md#ready-checks-map)):
 
 - a **critical** row failing (the proxy answers `503`) fails the step; an
   upgrade then rolls back, and the runtime observer counts the sample as
-  `not_ready`;
+  `not_ready` — **unless every failing critical row is scoped `environment`**
+  (see below);
 - a **degraded** row failing (the proxy still answers `200`) lets the step
   complete, and the step's output says `WARNING degraded: <rows>` (for the
-  startup reconcile and a resumed health check, the record's `warnings` say
+  startup reconcile and a resumed health gate, the record's `warnings` say
   `readiness degraded: <rows>`, in the operation result and `GET /v1/status`); for the
   runtime observer the sample is healthy, so a degraded row never triggers a
   runtime recovery;
@@ -182,6 +183,40 @@ The agent never uses `/ready?strict=1`, and Docker's own `HEALTHCHECK`
 (`/health`) is liveness only: a container Docker calls healthy may still be
 not ready. A proxy image older than the classes reports rows without one; the
 agent then treats each failing row of a `200` answer as a warning.
+
+### When the fault is outside the image
+
+A critical row also says where its fault lives
+([fault scope](../OPERATIONS.md#fault-scope-chaos-132)): `image`, or
+`environment` for a fault outside the image. Today `clamav` is the only
+`environment` row — the daemon is a separate container, so its restart, its OOM
+and its signature load are neither caused nor cured by the proxy image.
+
+**Every step you asked for behaves exactly as above**: an upgrade, an image
+rollback and the health check after a restore or a data rollback still fail on
+a failing critical row of either scope, and the proxy still answers `503`, so
+the node stays out of rotation and never serves unscanned traffic. The scope
+only changes the two things the agent does **by itself**:
+
+- the **runtime health observer** records such a reading as `unhealthy` with
+  the reason `not_ready_environment`. The state, the log line, `GET /v1/status`
+  and the `maint_agent_runtime_unhealthy` webhook are unchanged — you are still
+  told the node is unhealthy — but it counts toward no recovery streak, so a
+  ClamAV outage no longer makes the agent put back the previous proxy image
+  (which could not have started the daemon anyway);
+- a **resumed health gate** keeps its record and reports
+  `recovery_required` / `resumed_gate_environment_not_ready` instead of rolling
+  back. It does **not** accept the image either: the gate did not pass. Submit
+  the upgrade again, or run the rollback yourself, once the dependency is back
+  — `GET /v1/status` lists the record until you do. This matters most after a
+  host reboot, because Docker's restart policy does not honour the compose
+  file's `depends_on: clamav: condition: service_healthy` (only `compose up`
+  does), so the proxy answers while `clamd` is still loading its signatures.
+
+Anything the agent cannot attribute to the environment behaves exactly as it
+always has: a proxy that does not answer at all, a body that is not the
+readiness report, a critical row with no scope (an older proxy image), and any
+`image`-scoped failing critical row.
 
 ## After the agent stops during an upgrade or rollback
 
@@ -213,15 +248,17 @@ Where to look:
 - The audit log has one `failed` / `agent_restart_interrupted` entry per
   interrupted operation.
 
-What an entry tells you:
+What an entry tells you. The **health gate** is the agent's check that the
+restarted proxy is healthy, which an image must pass before the agent treats it
+as serving; `gate` in the field and reason names below is the same term:
 
 | Field | Meaning |
 |---|---|
 | `journal_phase` | the last step the operation recorded |
 | `docker_state: unchanged` | it stopped before moving the image tag; submit it again if still wanted |
-| `docker_state: indeterminate` | it may have moved `culvert/proxy:pinned`, or started an image that was never health-checked |
+| `docker_state: indeterminate` | it may have moved `culvert/proxy:pinned`, or started an image that was never health-gated |
 | `died_in_command` | `compose up` or `compose down`: the agent process died **inside** that command of this operation (killed, out of memory, power loss, or stopped while the command was still running: a `systemctl stop` waits for a running operation only up to its drain deadline). Shown by the agent process that found it, until that agent restarts; a restarted agent no longer shows it, because the state of the stack can no longer be put down to that command. Absent when the command had returned before the agent stopped, when the operation is known to have ended (its final audit entry exists), when the agent could not write to its state directory when the command began (unless an earlier command of the same operation is still recorded, see next), and when an older agent version was started in between. One case is reported although the command had returned: the state directory could not be written from the moment the command returned until the agent process ended; if the same operation was by then inside a later command, the name shown is the earlier command's. Only in `GET /v1/status`. With `reconcile_on_startup = "off"` it is information only; with `"converge"` (the default) see below |
-| `gate_checkpoint` | the operation's last health check: `step` is `gate:target` (the new image) or `gate:prior` (the automatic rollback's check of the previous image), `image_id` the image it checked, `attempts` how often it was begun, `result` `passed`, `failed:<detail>`, or absent when the agent stopped during the check. A value this agent version does not recognise is shown as `unrecognised`. Information only: the agent does not act on it |
+| `gate_checkpoint` | the operation's last health gate: `step` is `gate:target` (the new image) or `gate:prior` (the automatic rollback's check of the previous image), `image_id` the image it checked, `attempts` how often it was begun, `result` `passed`, `failed:<detail>`, or absent when the agent stopped during the check. A value this agent version does not recognise is shown as `unrecognised`. Information only: the agent does not act on it |
 | `docker_state: data_indeterminate` | a restore or a data rollback: no image tag was involved; see [After the agent stops during a restore](#after-the-agent-stops-during-a-restore) |
 | `running_image` | what the proxy runs now: `target`, `prior`, `other`, or `unknown` if Docker could not be read |
 | `pinned_tag.matches_running` | `false` means the next `docker compose up` would start a different image than the one running. Reported on every status, with or without an interrupted operation. It is also `false` for a moment during a normal upgrade or rollback, between the tag move and the recreate: read it together with the lock holder / running operation |
@@ -279,11 +316,11 @@ start would, as its own `reconcile.startup` operation. An operation you
 submit first keeps the maintenance lock; the retry waits for it. An entry
 your operation cleared in the meantime is not touched.
 
-### Resuming an interrupted health check (`resume_interrupted_gate`)
+### Resuming an interrupted health gate (`resume_interrupted_gate`)
 
 On by default with `reconcile_on_startup = "converge"` (set or by default).
 An upgrade whose agent died **after** starting the new image and **before** its
-health check finished is then not only reported.
+health gate finished is then not only reported.
 `resume_interrupted_gate = false` is the override that keeps such an upgrade
 reported (`recovery_required`, `target_live_ungated`); with
 `reconcile_on_startup = "off"` it is off, and an explicit `true` together with
@@ -314,7 +351,7 @@ check again, on what it reads from Docker now:
 
 | Reconcile decision / reason | Meaning |
 |---|---|
-| `resume_gate/target_gate_interrupted` | the agent died during the health check; it is run again |
+| `resume_gate/target_gate_interrupted` | the agent died during the health gate; it is run again |
 | `resume_gate/target_gate_not_begun` | the agent died after the restart (recorded or not), before the check began; it is run |
 | `resume_gate/resumed_not_retired` | a previous start passed the resumed check and audited it, then died before clearing the entry; only the entry is cleared |
 | `resumed_gate_failed_unhealthy`, `resumed_gate_failed_verify` | the check failed; the rollback is recorded and, in the same start, the previous image is restored as for an armed rollback |
@@ -333,9 +370,9 @@ For `indeterminate`:
   `pinned_tag.matches_running` is `false`, the tag is ahead of it. Either submit
   the upgrade again, or roll back with
   `POST /v1/rollbacks {"mode":"image","image_ref":"<prior_ref>"}`. Both re-pin
-  the tag and run the health check.
+  the tag and run the health gate.
 - **`running_image: target`** — the new image is running but the agent never
-  health-checked it. Submitting the same upgrade again is reported as already
+  health-gated it. Submitting the same upgrade again is reported as already
   current and does **not** check it. Verify the proxy yourself, or roll back to
   `prior_ref`.
   By default (`resume_interrupted_gate` on) the next start does this check for
@@ -597,7 +634,7 @@ neither.
 
 A restore (`POST /v1/restores/commit`) and a data rollback (`POST /v1/rollbacks`
 with `mode=data`) run the same steps: a read-only preflight, `docker compose
-down`, the restore's commit command, `docker compose up -d`, a health check. An
+down`, the restore's commit command, `docker compose up -d`, a health gate. An
 agent that dies between them leaves the proxy **down**. The next start reports
 the operation in the same three places as above — `interrupted_operations`, the
 operation itself (`failed` / `agent_restart_interrupted`, no longer `404`), one
@@ -616,7 +653,7 @@ each step:
 | `stopping` | after asking Docker to stop the stack, before the commit command | `true` | `no` | `in_place` |
 | `committing` | after starting the commit command; its result was never recorded | `true` | `unknown` | `recoverable_at_next_proxy_start_or_manual` |
 | `commit_failed` | after the commit command returned an error, before the stack was started again | `true` | `unknown` | `recoverable_at_next_proxy_start_or_manual` |
-| `committed`, `starting`, `started` | after the commit command returned success, before the health check passed | `true` | `yes` | `kept_in_backup_dir` |
+| `committed`, `starting`, `started` | after the commit command returned success, before the health gate passed | `true` | `yes` | `kept_in_backup_dir` |
 | `unrecorded` | at a point the record does not give (written by, or passed through, an agent version that did not record it) | absent | `unknown` | `unknown` |
 
 `stack_touched` is what the operation did, not what Docker says now: read
@@ -624,7 +661,7 @@ each step:
 if you start the proxy now, and `operator_action` what to do. In short:
 
 - **`data_changed: no`** — the data directory is as it was. If the proxy is
-  down, submit the restore again (it stops, restores, starts and health-checks
+  down, submit the restore again (it stops, restores, starts and health-gates
   the stack) or start the stack yourself.
 - **`data_changed: unknown`** — the agent cannot tell whether the data
   directory holds its previous content, the restored content or an unfinished
@@ -643,7 +680,7 @@ if you start the proxy now, and `operator_action` what to do. In short:
   **before** starting anything.
 - **`data_changed: yes`** — the restore committed; the previous content is kept
   in the restore's backup directory (`--list-restore-leftovers`). Nobody has
-  health-checked the proxy on the restored data. If it is down, start the stack
+  health-gated the proxy on the restored data. If it is down, start the stack
   and check it. Do not submit the restore again only to start the stack: it
   would restore the same backup a second time.
 
@@ -655,7 +692,7 @@ check, and with the proxy down there is no running image for
 `pinned_tag.matches_running` to compare it with.
 
 The entry stays until a later restore or data rollback commits **and** passes
-its health check (that operation's result lists it under
+its health gate (that operation's result lists it under
 `superseded_interrupted_ops`, and the audit log gets a
 `<kind>:interrupted_superseded` entry), or until a later upgrade or image
 rollback succeeds. A restore never clears the entry of an interrupted upgrade
@@ -665,7 +702,7 @@ A restore whose commit succeeded but could not be recorded in the agent's
 journal ends `failed` with `failure_reason: command_error`, a
 `run_cli_restore_commit` stage output that says the data directory was
 replaced, and `result.restore_committed: true`. The stack is still started and
-health-checked. Do not repeat that restore because it "failed".
+health-gated. Do not repeat that restore because it "failed".
 
 If the agent will not start and its log says `another culvert-maint process
 holds the instance lock on state_dir …`, a second agent is configured with the

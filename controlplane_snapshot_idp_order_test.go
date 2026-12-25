@@ -19,6 +19,16 @@ func snapshotIdPOrderFixture(t *testing.T) (snap ConfigSnapshot, policyPath stri
 	bindFreshAdmissionOwners(t)
 	refGateSetup(t)
 	withTestIdPRegistry(t)
+	// Start from an empty synced blocklist and restore it afterwards. The delta
+	// tests below compute their target fingerprint over the delta's hosts
+	// alone, so they assume an empty starting set; and the delta apply mutates
+	// the shared blocklist in place. Without this, a blocklist left behind by
+	// an earlier test (or by a previous -count iteration of these tests) sent
+	// the IdP-refusal delta down the drift return instead, and the test still
+	// passed because it only checked for a non-nil error.
+	feed := bl.FeedList()
+	bl.ReplaceFeedEntries(nil)
+	t.Cleanup(func() { bl.ReplaceFeedEntries(feed) })
 	prevDefault := defaultPolicyAction()
 	setDefaultPolicyAction("allow")
 	t.Cleanup(func() { setDefaultPolicyAction(prevDefault) })
@@ -96,8 +106,12 @@ func TestSnapshotIdPRefusal_DeltaApplyLeavesPolicyUntouched(t *testing.T) {
 	snap, policyPath := snapshotIdPOrderFixture(t)
 	chain := []blocklistDelta{{Added: []string{"delta-added.example"}}}
 	target := blocklist.FeedSetFingerprint([]string{"delta-added.example"})
-	if err := applyBlocklistDeltaSnapshot(snap, chain, target); err == nil {
-		t.Fatal("premise: the IdP sync must refuse this delta")
+	err := applyBlocklistDeltaSnapshot(snap, chain, target)
+	if err == nil || !strings.HasPrefix(err.Error(), "idp sync: ") {
+		t.Fatalf("premise: the IdP sync must refuse this delta, got %v", err)
+	}
+	if !bl.IsBlocked("delta-added.example") || bl.SyncedFingerprint() != target {
+		t.Error("an IdP refusal must leave the in-memory blocklist at the CP's verified target")
 	}
 	assertSnapshotIdPRefusalChangedNothing(t, policyPath)
 }
@@ -113,11 +127,11 @@ func TestSnapshotDeltaDrift_LeavesIdPAndExternalAuthUntouched(t *testing.T) {
 	trustForwardedHeaders = false
 
 	snap.IdPProfiles = []*IdPProfile{ldapTestProfile("ldap-good", "Good AD")}
-	snap.ProxyBaseURL = "https://new.example"
-	snap.TrustForwardedHeaders = true
+	snap.ProxyBaseURL = presencePtr("https://new.example")
+	snap.TrustForwardedHeaders = presencePtr(true)
 	chain := []blocklistDelta{{Added: []string{"delta-added.example"}}}
-	if err := applyBlocklistDeltaSnapshot(snap, chain, "deadbeefdeadbeef"); err == nil {
-		t.Fatal("premise: a wrong target fingerprint must be refused as drift")
+	if err := applyBlocklistDeltaSnapshot(snap, chain, "deadbeefdeadbeef"); err == nil || !strings.Contains(err.Error(), "blocklist drift") {
+		t.Fatalf("premise: a wrong target fingerprint must be refused as drift, got %v", err)
 	}
 	if n := len(idpRegistry.All()); n != 0 {
 		t.Errorf("%d IdP profile(s) registered from a delta refused for drift, want 0", n)

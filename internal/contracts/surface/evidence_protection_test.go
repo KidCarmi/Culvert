@@ -306,12 +306,12 @@ func TestEvidence_Fingerprint_RealHarnessIsSound(t *testing.T) {
 			phases[phase] = true
 		}
 	}
-	for _, p := range []string{"rbac", "invalid", "applies", "persists", "audit", "converges", "-"} {
+	for _, p := range []string{"rbac", "invalid", "applies", "persists", "restarts", "audit", "converges", "datapath", "-"} {
 		if !phases[p] {
 			t.Errorf("no assertion site fingerprinted in phase %q (phases %v): the comparison would be vacuous there", p, phases)
 		}
 	}
-	for _, want := range []string{"row " + dpiCapability + " Engine.Synced=true", "elt []mgmtSelfTestCase: {\"drop-apply\", []string{\"applies\"}}"} {
+	for _, want := range []string{"row " + dpiCapability + " Engine.Synced=true", "elt []mgmtSelfTestCase: {\"drop-apply\", []string{\"applies\"}, nil}"} {
 		if !hasProblem(atoms, want) {
 			t.Errorf("fingerprint lacks %q", want)
 		}
@@ -342,7 +342,7 @@ func TestEvidence_Fingerprint_NeuteringIsCaught(t *testing.T) {
 		{"deleting the requireSound call", "mgmt_surface_bindings_test.go", "\t\t\trec.requireSound(t, b)\n", "\t\t\t_ = rec\n",
 			"TestManagementSurfaceConformance does not call requireSound"},
 		{"deleting one phase's assertion", harnessFile,
-			"\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n", "",
+			"\trec.check(phase, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n", "",
 			"harness evidence removed or rewritten: site [converges] $1.check(\"converges\", lastConfigSnapshotApplyOK())"},
 		{"neutering a checked expression", harnessFile,
 			"rec.check(mgmtPhaseApplies, got == v, ", "rec.check(mgmtPhaseApplies, got == got, ",
@@ -351,8 +351,8 @@ func TestEvidence_Fingerprint_NeuteringIsCaught(t *testing.T) {
 			"\n\tgot := b.Engine.Effective(v)\n", "\n\tgot := v\n",
 			"site [applies] $1.check(\"applies\", ($2 == $4))"},
 		{"wrapping an assertion in a dead branch", harnessFile,
-			"\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n",
-			"\tif false {\n\t\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n\t}\n",
+			"\trec.check(phase, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n",
+			"\tif false {\n\t\trec.check(phase, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n\t}\n",
 			"site [converges] $1.check(\"converges\", lastConfigSnapshotApplyOK()) |  |"},
 		{"an early return before the phase", harnessFile,
 			"\tcpFP := b.Engine.Fingerprint()\n", "\tif b.Engine.Synced {\n\t\treturn\n\t}\n\tcpFP := b.Engine.Fingerprint()\n",
@@ -374,13 +374,15 @@ func TestEvidence_Fingerprint_NeuteringIsCaught(t *testing.T) {
 			"\t\tp = append(p, mgmtPhaseConverges)\n", "",
 			"helper binding.requiredPhases "},
 		{"dropping a self-test fault", selftestFile,
-			"\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}},\n", "",
-			"elt []mgmtSelfTestCase: {\"drop-apply\", []string{\"applies\"}}"},
+			"\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}, nil},\n", "",
+			"elt []mgmtSelfTestCase: {\"drop-apply\", []string{\"applies\"}, nil}"},
 		{"un-syncing a cluster-synced row", harnessFile,
 			"\t\tSynced: true,\n", "",
 			"row " + dpiCapability + " Engine.Synced=true"},
 		{"lowering a row's writer to admin", "mgmt_surface_bindings_test.go",
-			"\t\t\tWriter:     RoleOperator,\n", "\t\t\tWriter:     RoleAdmin,\n",
+			// The DPI row (two managed rows are operator-written).
+			"\t\t\tWriter:     RoleOperator,\n\t\t\tWrite:      mgmtWriteAdds,\n\t\t\tEngine:     mgmtDPIPatternsEngine(),\n",
+			"\t\t\tWriter:     RoleAdmin,\n\t\t\tWrite:      mgmtWriteAdds,\n\t\t\tEngine:     mgmtDPIPatternsEngine(),\n",
 			"row " + dpiCapability + " Writer=RoleOperator"},
 		{"discarding the record a phase writes to", harnessFile,
 			"\tmgmtInvalidPhase(t, s, b, files, rec)\n", "\tmgmtInvalidPhase(t, s, b, files, newMgmtRecord())\n",
@@ -404,10 +406,10 @@ func TestEvidence_Fingerprint_NeuteringIsCaught(t *testing.T) {
 func TestEvidence_Fingerprint_CosmeticChangesAndAdditionsPass(t *testing.T) {
 	for _, c := range []struct{ name, file, old, repl string }{
 		{"reworded message", harnessFile, "\"the data plane's snapshot apply was rejected\"", "\"the snapshot apply on the data plane was rejected\""},
-		{"a statement that cannot leave its block", harnessFile, "\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), ", "\tif false {\n\t}\n\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), "},
-		{"comment and layout", harnessFile, "\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), ", "\t// still checked\n\trec.check(\n\t\tmgmtPhaseConverges,\n\t\t(lastConfigSnapshotApplyOK()), "},
-		{"an added assertion", harnessFile, "\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), ", "\trec.check(mgmtPhaseConverges, cpVersion > 0, \"no version\")\n\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), "},
-		{"an added self-test fault", selftestFile, "\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}},\n", "\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}},\n\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies, mgmtPhaseAudit}},\n"},
+		{"a statement that cannot leave its block", harnessFile, "\trec.check(phase, lastConfigSnapshotApplyOK(), ", "\tif false {\n\t}\n\trec.check(phase, lastConfigSnapshotApplyOK(), "},
+		{"comment and layout", harnessFile, "\trec.check(phase, lastConfigSnapshotApplyOK(), ", "\t// still checked\n\trec.check(\n\t\tphase,\n\t\t(lastConfigSnapshotApplyOK()), "},
+		{"an added assertion", harnessFile, "\trec.check(phase, lastConfigSnapshotApplyOK(), ", "\trec.check(phase, cpVersion > 0, \"no version\")\n\trec.check(phase, lastConfigSnapshotApplyOK(), "},
+		{"an added self-test fault", selftestFile, "\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}, nil},\n", "\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies}, nil},\n\t\t{mgmtFaultDropApply, []string{mgmtPhaseApplies, mgmtPhaseAudit}, nil},\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := realHarness(t)
@@ -439,7 +441,7 @@ func TestEvidence_Fingerprint_CosmeticChangesAndAdditionsPass(t *testing.T) {
 // HarnessRecordDigest the owner approved; the digest binds the transition.
 func TestEvidence_Fingerprint_ShrinkNeedsAnApprovedRecord(t *testing.T) {
 	h := realHarness(t)
-	mutate(t, h, harnessFile, "\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n", "")
+	mutate(t, h, harnessFile, "\trec.check(phase, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n", "")
 	reg := string(h.RegistryHead)
 	const anchor = "amended:\n"
 	if strings.Count(reg, anchor) != 1 {
@@ -461,13 +463,13 @@ func TestEvidence_Fingerprint_ShrinkNeedsAnApprovedRecord(t *testing.T) {
 		t.Fatalf("an approved record did not excuse its shrink: %v", ps)
 	}
 	// The digest binds the exact transition: a further removal voids it.
-	mutate(t, h, harnessFile, "rec.check(mgmtPhaseConverges, cpVersion > publishedBefore, ", "rec.check(mgmtPhaseConverges, true, ")
+	mutate(t, h, harnessFile, "rec.check(phase, cpVersion > publishedBefore, ", "rec.check(phase, true, ")
 	if ps := compareReal(t, h, d); !hasProblem(ps, "is not approved") {
 		t.Fatalf("an approval for one shrink excused a larger one: %v", ps)
 	}
 	// A record already in the base excuses nothing.
 	h = realHarness(t)
-	mutate(t, h, harnessFile, "\trec.check(mgmtPhaseConverges, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n", "")
+	mutate(t, h, harnessFile, "\trec.check(phase, lastConfigSnapshotApplyOK(), \"the data plane's snapshot apply was rejected\")\n", "")
 	h.RegistryHead, h.RegistryBase = []byte(withRecord), []byte(withRecord)
 	base, head = harnessPrints(h)
 	if ps := compareReal(t, h, HarnessRecordDigest(rec, base.lines(), head.lines())); !hasProblem(ps, "no new amended/retired MGT-001 record") {

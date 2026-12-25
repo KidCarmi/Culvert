@@ -15,7 +15,12 @@ func withAdminSettingsDurableState(t *testing.T) {
 	adminSettingsMu.Lock()
 	prevPath := adminSettingsPath
 	adminSettingsMu.Unlock()
+	// The per-setting saved claims (ADR-0066 RC3) are process state every
+	// save reads: start from none and give back the caller's set.
+	prevClaims, prevPending := adminSettingClaims.Swap(0), haPendingSettingClaims.Swap(0)
 	t.Cleanup(func() {
+		adminSettingClaims.Store(prevClaims)
+		haPendingSettingClaims.Store(prevPending)
 		adminSettingsOverriddenSurfaces.Store(prevSurfaces)
 		adminSettingsMu.Lock()
 		adminSettingsPath = prevPath
@@ -117,6 +122,14 @@ func TestSnapshotOverriddenSurfaces(t *testing.T) {
 		{AdminSettings{LogRetentionSaved: true}, "log retention"},
 		{AdminSettings{LogStoreEnabledSaved: true}, "log-store enable"},
 		{AdminSettings{TrustedProxyCIDRsSaved: true}, "trusted-proxy CIDRs"},
+		{AdminSettings{RateLimitSaved: true}, "rate limit"},
+		{AdminSettings{IPFilterSaved: true}, "IP filter"},
+		{AdminSettings{ConnLimitSaved: true}, "connection limit"},
+		{AdminSettings{NetworkSettingsSaved: true}, "network settings (base URL, forwarded-header trust)"},
+		{AdminSettings{UISANsSaved: true}, "UI SANs"},
+		{AdminSettings{UIAllowIPsSaved: true}, "admin-UI IP allow-list"},
+		{AdminSettings{OTLPSaved: true}, "OTLP export"},
+		{AdminSettings{MetricsTokenSaved: true}, "metrics token"},
 		{AdminSettings{BlocklistFeedsSaved: true}, "blocklist feeds"},
 		{AdminSettings{UpstreamProxiesSaved: true}, "upstream proxy pool"},
 		{AdminSettings{YARASettingsSaved: true}, "YARA engine settings"},
