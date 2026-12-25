@@ -21,7 +21,8 @@ func checkPolicyInertDestinations(rules []PolicyRule) []OperatorContractCheck {
 		if !ruleIsEnabled(r) || validateRuleDestFQDN(r.DestFQDN) == nil {
 			continue
 		}
-		if total++; total <= maxInertDestRulesShown {
+		total++
+		if total <= maxInertDestRulesShown {
 			name := r.Name
 			if name == "" {
 				name = r.ID

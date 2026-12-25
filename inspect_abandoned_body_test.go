@@ -46,6 +46,39 @@ func startEndlessOrigin(t *testing.T, contentType, head string) (addr string, st
 	return srv.Listener.Addr().String(), ch
 }
 
+// setInspectScanner turns content scanning on with a 4 KiB window, or off.
+func setInspectScanner(t *testing.T, on bool) {
+	t.Helper()
+	withScanLimit(t, 4096)
+	if !on {
+		globalSecScanner = secscan.New(secscan.Deps{}) // withScanLimit restores it
+	}
+	if bodyNeedsBuffering("text/plain") != on {
+		t.Fatalf("fixture: scanner active = %v, want %v", !on, on)
+	}
+}
+
+func blockExeForTest(t *testing.T, block bool) {
+	t.Helper()
+	if !block {
+		return
+	}
+	prev := fileBlocker
+	fileBlocker = fileblock.NewBlocker()
+	t.Cleanup(func() { fileBlocker = prev })
+	fileBlocker.Add(".exe")
+}
+
+func requireReleasedEarly(t *testing.T, answered, busy time.Duration) {
+	t.Helper()
+	if answered > abandonedOriginRun/2 {
+		t.Errorf("the answer took %s: it waited for a body nobody would receive", answered)
+	}
+	if busy > abandonedOriginRun/2 {
+		t.Errorf("the origin was kept streaming for %s after its response was abandoned", busy)
+	}
+}
+
 func TestInspectH1_AbandonedResponseReleasesTheOrigin(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, contentType, head string
@@ -63,19 +96,8 @@ func TestInspectH1_AbandonedResponseReleasesTheOrigin(t *testing.T) {
 			_, roots := setupInspectCA(t)
 			proxyURL := startTestProxy(t)
 			inspectRule(true)
-			withScanLimit(t, 4096)
-			if !tc.scanner {
-				globalSecScanner = secscan.New(secscan.Deps{}) // withScanLimit restores it
-			}
-			if bodyNeedsBuffering("text/plain") != tc.scanner {
-				t.Fatalf("fixture: scanner active = %v, want %v", !tc.scanner, tc.scanner)
-			}
-			if tc.path == "/setup.exe" {
-				prev := fileBlocker
-				fileBlocker = fileblock.NewBlocker()
-				t.Cleanup(func() { fileBlocker = prev })
-				fileBlocker.Add(".exe")
-			}
+			setInspectScanner(t, tc.scanner)
+			blockExeForTest(t, tc.path == "/setup.exe")
 			if tc.wantStatus == http.StatusForbidden && tc.scanner {
 				if err := dpiScanner.Add("abandoned-body-needle"); err != nil {
 					t.Fatal(err)
@@ -104,14 +126,7 @@ func TestInspectH1_AbandonedResponseReleasesTheOrigin(t *testing.T) {
 				}
 				_ = conn.Close()
 			}
-			busy := <-stopped
-			t.Logf("answered in %s, origin kept busy %s", answered.Round(time.Millisecond), busy.Round(time.Millisecond))
-			if answered > abandonedOriginRun/2 {
-				t.Errorf("the answer took %s: it waited for a body nobody would receive", answered)
-			}
-			if busy > abandonedOriginRun/2 {
-				t.Errorf("the origin was kept streaming for %s after its response was abandoned", busy)
-			}
+			requireReleasedEarly(t, answered, <-stopped)
 		})
 	}
 }
@@ -123,10 +138,7 @@ func TestInspectH1_DeliveredResponsesKeepTheOriginConnection(t *testing.T) {
 		_, roots := setupInspectCA(t)
 		proxyURL := startTestProxy(t)
 		inspectRule(true)
-		withScanLimit(t, 4096)
-		if !scannerOn {
-			globalSecScanner = secscan.New(secscan.Deps{}) // withScanLimit restores it
-		}
+		setInspectScanner(t, scannerOn)
 		body := strings.Repeat("ordinary text ", 4096) // past the scan window
 		peers := make(chan string, 4)
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +152,7 @@ func TestInspectH1_DeliveredResponsesKeepTheOriginConnection(t *testing.T) {
 		t.Cleanup(srv.Close)
 		origin := srv.Listener.Addr().String()
 		conn, _ := connectTLSWithProto(t, proxyURL.Host, origin, "inspect.test", roots, []string{"http/1.1"})
-		defer conn.Close()
+		t.Cleanup(func() { _ = conn.Close() })
 		br := bufio.NewReader(conn)
 		first := ""
 		for _, path := range []string{"/plain", "/chunked", "/plain", "/chunked"} {
