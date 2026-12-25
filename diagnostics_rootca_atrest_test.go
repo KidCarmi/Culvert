@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -166,7 +167,7 @@ func TestRC7_RootCARowAdviceKeepsAnImportedCA(t *testing.T) {
 	if row := rc7RootCARow(t); row.Status != diagOK {
 		t.Fatalf("root_ca status = %q after the same CA was uploaded with a passphrase set, want %q (message %q)", row.Status, diagOK, row.Message)
 	}
-	if string(certMgr.CACertPEM()) != string(before) || certMgr.Provenance() != ca.ProvenanceImported {
+	if !bytes.Equal(certMgr.CACertPEM(), before) || certMgr.Provenance() != ca.ProvenanceImported {
 		t.Fatal("uploading the same CA changed the certificate clients trust")
 	}
 	rc7AssertNoKeyMaterial(t, row, path)
