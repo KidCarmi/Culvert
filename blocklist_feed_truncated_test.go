@@ -12,6 +12,9 @@ package main
 // global they touch.
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -112,5 +115,52 @@ func TestTruncatedRowSitsBesideTheFailureRows(t *testing.T) {
 	noteBlocklistFeedSync(blocklistfeed.SyncOutcome{ConsecutiveFailures: 1, Interval: time.Hour})
 	if len(*fired) != 1 || strings.Contains((*fired)[0], "TRUNCATED") {
 		t.Errorf("want one stale alert describing staleness, not truncation, got %q", *fired)
+	}
+}
+
+// TestFeedListNamesTheTruncatedFeed is the operator half of the finding: the
+// diagnostics row and the gauge only COUNT truncated feeds (they name none, a
+// feed URL may embed a token), so the per-feed list is where an operator
+// learns WHICH feed to split. Before this, the only way was to fetch every
+// origin from the node and count its lines. A viewer gets the mark too: it
+// says nothing about the origin, whose URL stays role-redacted.
+func TestFeedListNamesTheTruncatedFeed(t *testing.T) {
+	now := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+	bs := blFeedHealthTest(t, now)
+	const big, small = "https://feeds.example.com/huge.txt", "https://feeds.example.com/small.txt"
+	bs.SetFeed(big, 24*time.Hour)
+	bs.SetFeed(small, 24*time.Hour)
+	bs.seedStatus(big, now.Add(-30*time.Minute), now.Add(-30*time.Minute), "")
+	bs.seedStatus(small, now.Add(-30*time.Minute), now.Add(-30*time.Minute), "")
+	bs.markTruncated(big)
+
+	for _, role := range []UIRole{RoleAdmin, RoleViewer} {
+		w := httptest.NewRecorder()
+		blocklistFeedList(w, role)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d; want 200", role, w.Code)
+		}
+		var resp struct {
+			Feeds []struct {
+				Truncated *bool `json:"truncated"`
+			} `json:"feeds"`
+		}
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatalf("%s: decode: %v", role, err)
+		}
+		// Feeds() is in configuration order: big, then small.
+		if len(resp.Feeds) != 2 || resp.Feeds[0].Truncated == nil || resp.Feeds[1].Truncated == nil {
+			t.Fatalf("%s: want two feeds each carrying truncated, got %+v", role, resp.Feeds)
+		}
+		if !*resp.Feeds[0].Truncated || *resp.Feeds[1].Truncated {
+			t.Errorf("%s: want only the oversized feed marked truncated, got %v, %v",
+				role, *resp.Feeds[0].Truncated, *resp.Feeds[1].Truncated)
+		}
+	}
+
+	// The row that sends the operator looking must say where the mark is.
+	trunc := truncatedRows(checkBlocklistFeeds())
+	if len(trunc) != 1 || !strings.Contains(trunc[0].OperatorAction, "Policy → Blocklist → Feeds") {
+		t.Errorf("the truncation row must point at the feed list, got %+v", trunc)
 	}
 }

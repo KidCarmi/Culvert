@@ -12258,10 +12258,14 @@ async function fetchBlocklistFeed() {
         : (f.last_error ? '' : 'Not yet synced');
       const err = f.last_error
         ? `<span style="color:var(--red)" title="${escHtml(f.last_error)}">sync failed</span>` : '';
+      // The diagnostics row and the truncated gauge only COUNT oversized feeds;
+      // this is where the operator learns which one it is.
+      const trunc = f.truncated
+        ? '<span style="color:var(--yellow)" title="The latest successful sync reached the feed line cap: entries past the cap were not imported, so the destinations they list are not blocked. Split this list into smaller feeds or trim it at the source; Refresh will not import the rest.">truncated</span>' : '';
       html += `<tr>
         <td style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(f.url)}">${escHtml(f.url)}</td>
         <td>${escHtml(fmtFeedInterval(f.interval))}</td>
-        <td>${escHtml(last)} ${err}</td>
+        <td>${escHtml(last)} ${err} ${trunc}</td>
         <td>${f.imported_count || 0}</td>
         <td>${f.attributed_count || 0}</td>
         <td class="text-right" style="white-space:nowrap">

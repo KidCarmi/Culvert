@@ -687,7 +687,7 @@ func blocklistFeedTruncatedRow(snap blocklistFeedSnapshot) OperatorContractCheck
 		Status: diagWarn,
 		Message: fmt.Sprintf("%d of %d blocklist feed(s) exceed the %d-line feed cap — their latest sync succeeded but was TRUNCATED, so entries past the cap are not imported and the destinations those entries list are not being blocked",
 			snap.TruncatedFeeds, snap.Feeds, blocklistfeed.MaxFeedLines()),
-		OperatorAction: fmt.Sprintf("Split each oversized list into several feeds of fewer than %d entries each (or trim it at the source); the cap is fixed, and retrying or Sync Now will not import the missing entries. Already-imported entries stay enforced.",
+		OperatorAction: fmt.Sprintf("Open Policy → Blocklist → Feeds: each oversized feed is marked \"truncated\" in its Last Sync column. Split each oversized list into several feeds of fewer than %d entries each (or trim it at the source); the cap is fixed, and retrying or Sync Now will not import the missing entries. Already-imported entries stay enforced.",
 			blocklistfeed.MaxFeedLines()),
 	}
 }

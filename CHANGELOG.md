@@ -36,6 +36,14 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **The blocklist feed list names the feed that is too long.** A feed longer
+  than 1,000,000 lines is imported only up to that line, so the destinations
+  after it are not blocked. Diagnostics reported how many feeds were cut short
+  but not which, and the only way to find out was to fetch every feed from the
+  node and count its lines. Policy → Blocklist → Feeds now marks each such feed
+  "truncated", `GET /api/blocklist/feed` carries the same per-feed `truncated`
+  field, and the Diagnostics row points there. Nothing about importing or
+  blocking changes.
 - **The maintenance agent says by itself when a stuck upgrade needs an
   operator.** An interrupted or failed upgrade, rollback or restore was
   reported to the admin console only, which runs in the container the upgrade
