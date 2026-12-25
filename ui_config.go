@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/alerts"
 	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Culvert/internal/pac"
 	"github.com/KidCarmi/Culvert/internal/reqlog"
@@ -2884,10 +2885,13 @@ func apiOTLPConfigPost(w http.ResponseWriter, r *http.Request) {
 	headers := resolveOTLPHeaders(body.AuthHeaderName, body.AuthHeaderValue)
 	configureOTLPPair(body.Endpoint, headers)
 	claimAdminSettings(claimOTLP)
-	if !saveAdminSettingsForDoor(w, r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export setting") {
+	// Origin only: the audit log is viewer-readable and GET /api/otlp is not.
+	// A collector URL can carry its credential in userinfo, path or query.
+	auditObject := alerts.URLOrigin(body.Endpoint)
+	if !saveAdminSettingsForDoor(w, r, "settings.otlp", auditObject, "OTLP export setting") {
 		return
 	}
-	auditEvent(r, "settings.otlp", sanitizeLog(body.Endpoint), "OTLP export enabled (metrics + traces)")
+	auditEvent(r, "settings.otlp", auditObject, "OTLP export enabled (metrics + traces)")
 	pubErr := publishClusterSettingChange("settings.otlp")
 	writeClusterSettingResult(w, map[string]any{"ok": true, "enabled": true, "endpoint": body.Endpoint}, pubErr)
 }
