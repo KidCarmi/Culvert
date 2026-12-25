@@ -565,6 +565,14 @@ func warnInertSourceIP(r *PolicyRule) {
 	}
 }
 
+// warnInertDestFQDN is the same notice for a destFQDN no destination host can
+// match (see validateRuleDestFQDN), for every rule type. The rule is KEPT.
+func warnInertDestFQDN(r *PolicyRule) {
+	if err := validateRuleDestFQDN(r.DestFQDN); err != nil {
+		logWarnf("Policy: rule %q never matches any destination — %s; fix or remove it", sanitizeLog(r.Name), sanitizeLog(err.Error()))
+	}
+}
+
 // adoptMissingPath is Load's branch for a configured path with no file yet:
 // a fresh install, or a hot
 // reload (applyHotReload) that just turned persistence on for a
@@ -1035,11 +1043,13 @@ func (ps *PolicyStore) warnNewlyRetained(r *PolicyRule, announced map[string]Pol
 }
 
 // warnLoadedRule emits the per-rule operator warnings for a rule Load keeps:
-// an inert source literal, and a retained unknown action. One call so that
+// an inert source literal or destination pattern, and a retained unknown
+// action. One call so that
 // Load, already past the statement bound, does not grow by a line per warning.
 func warnLoadedRule(r *PolicyRule) {
 	warnRetainedUnknownAction(r, "load")
 	warnInertSourceIP(r)
+	warnInertDestFQDN(r)
 }
 
 // warnRetainedUnknownAction tells the operator that an access rule whose action

@@ -29,18 +29,18 @@ disagree:
 | | Count | Entries |
 |---|---|---|
 | Findings in the register | 43 | |
-| CONFIRMED | 11 | F-003, F-004, F-006, F-007, F-010, F-013, F-027, F-029, F-031, F-042, F-043 |
+| CONFIRMED | 8 | F-006, F-007, F-010, F-013, F-027, F-031, F-042, F-043 |
 | PARTIALLY_CONFIRMED | 3 | F-030, F-032, F-033 |
 | UNVERIFIED | 1 | F-037 |
 | EXTERNAL_LICENSE_REQUIRED | 2 | F-008, F-009 |
 | LEGAL_REVIEW_REQUIRED | 7 | F-011, F-034, F-036, F-038, F-039, F-040, F-041 |
 | OWNER_DECISION_REQUIRED | 4 | F-014, F-021, F-028, F-035 |
-| ENGINEERING_REMEDIATED | 12 | F-001, F-002, F-005, F-012, F-015, F-016, F-017, F-018, F-019, F-020, F-022, F-023 |
+| ENGINEERING_REMEDIATED | 15 | F-001, F-002, F-003, F-004, F-005, F-012, F-015, F-016, F-017, F-018, F-019, F-020, F-022, F-023, F-029 |
 | FALSE_POSITIVE | 3 | F-024, F-025, F-026 |
 | Original audit findings mapped | 24 of 24 | |
 | Suppliers recorded | 21 | |
 | Go modules declared | 140 | |
-| Hosts declared | 22 | |
+| Hosts declared | 23 | |
 | npm packages declared (admin UI bundle) | 8 | |
 | Embedded files recorded | 8 | |
 | Embedded-file open items | 4 | see `compliancecheck verify` |

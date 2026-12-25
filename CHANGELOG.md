@@ -9,6 +9,32 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **Diagnostics names saved policy rules whose destination can never match.** A
+  `policy_inert_destination` row warns while an active rule's destination is not
+  a host pattern (for example `https://example.com` or `example.com:443`): such a
+  rule has no effect, whatever its action.
+- **Diagnostics warns before a SAML identity provider's signing certificate
+  expires.** An assertion signed by a certificate past its expiry is rejected,
+  so on that date every browser SSO sign-in through the provider, admin-console
+  SSO included, starts failing. The date is in the IdP metadata from the day the
+  provider is configured, but nothing reported it. Diagnostics now adds a
+  `saml_idp_signing_cert` row per affected live provider: `warn` when its
+  latest-expiring signing certificate is within 30 days, `fail` once all have
+  expired, with the provider's name, the date and what to do. An older
+  certificate published beside a newer one (an IdP mid-rotation) is not
+  reported. Assertion validation is unchanged.
+- **An enrollment of a CDR instance that did not finish can be settled from the
+  console.** When the answer from Sluice is lost, or the issued credential
+  cannot be saved, the node keeps a record of the operation, and Sluice may
+  trust a credential the node does not hold. Settling that needed
+  `POST /api/cdr/instances/enroll/recover` and a revoke by fingerprint, which
+  the console did not offer; the failed enrollment only showed a passing
+  message naming the API path. CDR → Instances now shows an "Enrollments that
+  need attention" panel while such a record exists. An admin can ask Sluice
+  what happened and reads the answer in plain words, and can revoke a
+  credential that was issued but not stored. The panel is hidden when nothing
+  is unsettled. It calls the existing endpoints; no API, enrollment or
+  revocation behaviour changes.
 - **Diagnostics and the dashboard say when nothing is scanning.** Three
   additions, none of which changes scanning, blocking, failure behaviour or
   `/health` and `/ready`. A node that sends content to a remote scan service
@@ -50,6 +76,22 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Fixed
 
+- **A blocked file on an inspected HTTPS connection no longer has to finish
+  downloading before the block page appears.** On HTTP/1.1, Culvert read the
+  rest of the response from the origin before it answered, so a blocked large
+  file kept the user waiting for the whole transfer and a blocked endless stream
+  was never answered. The same happened, without anyone waiting, when a user
+  cancelled a download: the proxy went on fetching it. The origin connection is
+  now released at once in both cases. Responses that are delivered in full, and
+  connection reuse after them, are unchanged.
+- **A policy or authentication rule whose destination can never match is
+  refused.** The destination (`destFQDN`) is compared with the host name only,
+  but a URL, a host with a port, a network range, a list or a misplaced wildcard
+  was accepted: a Block rule written that way was listed as active and blocked
+  nothing. The policy and authentication rule API, the console and ruleset
+  import now answer `400` and say what to write (a merge import skips the rule
+  and reports it). Rules already saved keep loading unchanged; the log and
+  Diagnostics name them.
 - **More honestly labelled downloads are no longer refused as disguised files,
   and a label parameter no longer gets a disguised one through.** The polyglot
   block refused files under Amazon S3's default type (`binary/octet-stream`),
