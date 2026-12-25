@@ -799,6 +799,37 @@ mutants): 35 rows, 35 FAIL, 0 ERROR, exit 0 (1 h 57 m).
 | adopt_restarted | restarted_at_health_gate, restarted_at_verify, and both `_override` twins | |
 | the other 14 | the rows listed above for them (no_write_ahead 2, cl_standalone_unjournaled 2, cl_restore_no_settle 2, cl_probe_ignores_body 2, every other one 1) | |
 
+## No-effect credits (ADR-0068, AGT-900 amendment)
+
+An attempt that ended with the agent and changed nothing no longer uses up one
+of the two tries; at most three are excused, so at most five are ever begun.
+Two rows changed their expected end and one is new. The recorded results of
+the earlier runs in this file keep the old contract's end states.
+
+| Row | Before | Now |
+|---|---|---|
+| repeat_tag_ahead_exhaust | `reconcile_exhausted` after two cut attempts | the third start realigns, retired |
+| repeat_rollback_exhaust | `reconcile_exhausted`, the failed-gate image keeps running (GAP) | the third start finishes the rollback, retired |
+| ng_noeffect_bounded | new | five cut attempts, then `reconcile_exhausted` with no Docker command (GAP: OWNER-ungated) |
+
+### Recorded results: 2026-12-25
+
+Docker 29.10.1, Compose 5.8.1, the change merged on `origin/main` 044c618ef.
+The whole suite ran in one cell; the other two cells ran the 18 rows that
+exercise attempts, repeated starts and kills inside the reconcile. Their
+verdicts equal the root/containerd ones row by row. sudoers/classic was not
+run.
+
+| Mode / store | rows | PASS | FAIL | ERROR | GAP |
+|---|---|---|---|---|---|
+| root/containerd | 97 | 83 | 0 | 0 | 14 |
+| root/classic | 18 | 15 | 0 | 0 | 3 |
+| sudoers/containerd | 18 | 15 | 0 | 0 | 3 |
+
+Negative controls run for this change (root/containerd): `no_write_ahead`
+caught by 2 rows, `p2_credit_uncapped` caught by `ng_noeffect_bounded`; the
+other 17 mutants were not re-run.
+
 ## Recorded results: 2026-11-23, run 2 (both modes, both stores)
 
 **Environment:**

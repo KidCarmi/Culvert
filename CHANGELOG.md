@@ -47,6 +47,15 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   `maint_agent_recovery_required` alert and the Support panel use the same
   summary, in every mode. Reporting only: what the agent does to recover is
   unchanged.
+- **Startup recovery no longer gives up because the agent was killed while
+  waiting.** The maintenance agent stops acting on an interrupted upgrade after
+  two attempts, and it counted an attempt that was killed before it changed
+  anything. Two badly timed restarts could therefore leave the host on the
+  image that had failed its health check. An attempt that ended with the agent
+  and left the image tag and the containers exactly as recorded no longer uses
+  up a try. At most three attempts are excused this way, so there are never
+  more than five per record. Each one is logged and audited as
+  `credited_no_effect`.
 - **An unreadable command line of the maintenance agent now exits 64.** It
   exited 2, which `--recovery-status` uses for "recovery required".
 - **Diagnostics warns when the inspection CA's private key is stored
