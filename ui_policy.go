@@ -3288,12 +3288,7 @@ func apiSSLBypass(w http.ResponseWriter, r *http.Request) {
 		// with no audit entry, no config version, no persisted record and no
 		// cluster publication, created by a request this handler reported as
 		// rejected. AddAll is the owner's all-or-nothing append.
-		candidates := make([]string, 0, len(body.Patterns))
-		for _, p := range body.Patterns {
-			if p = strings.TrimSpace(p); p != "" {
-				candidates = append(candidates, p)
-			}
-		}
+		candidates := trimmedBypassCandidates(body.Patterns)
 		if _, err := sslBypass.AddAll(candidates); err != nil {
 			// Nothing was installed: the matcher is exactly as it was.
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -3410,4 +3405,18 @@ func registerPolicyRoutes(mux *http.ServeMux) {
 
 	// Block page template (shown to users blocked by a policy rule).
 	mux.HandleFunc("/api/blockpage", apiBlockPage) // GET template / PUT update
+}
+
+// trimmedBypassCandidates is the submitted SSL-bypass batch with surrounding
+// whitespace removed and blank entries dropped — the exact list AddAll judges
+// and installs as one all-or-nothing change (CHAOS-153). Extracted from
+// apiSSLBypass to keep that handler within the repository's cyclop threshold.
+func trimmedBypassCandidates(patterns []string) []string {
+	out := make([]string, 0, len(patterns))
+	for _, p := range patterns {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
