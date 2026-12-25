@@ -137,12 +137,14 @@ func relayDeclinedUpgrade(w http.ResponseWriter, r *http.Request, resp *http.Res
 	if blockedByResponseHeaders(w, r, resp, id) {
 		return
 	}
-	if handled, _ := scanHTTPResponseBody(w, r, resp, id); handled {
+	var scan httpScanTrack
+	if handled, _ := scanHTTPResponseTracked(w, r, resp, id, &scan); handled {
 		return
 	}
 	copyHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	io.Copy(w, resp.Body) //nolint:errcheck // best-effort relay; the client may have gone away
+	recordHTTPScanException(r, match, id, &scan)
 }
 
 // wsUpgradeTimeout bounds the plain-HTTP exchange a WebSocket upgrade starts
@@ -1454,12 +1456,11 @@ func readFinalInspectResponse(br *bufio.Reader, rq *http.Request) (*http.Respons
 //
 // This row is written AFTER the response was scanned and delivered, so it is the one
 // allow row that can say what content inspection did with the body (F-018): inspection
-// is the exchange's final outcome, including a scan window the body ran past.
+// is the exchange's final outcome, including a scan window the body ran past. When the
+// rule writes no such row, a response forwarded without a completed inspection gets the
+// SCAN_INCOMPLETE follow-up row instead (logInspectedDelivery).
 func logInspectedInnerRequest(clientIP string, req *http.Request, hostOnly string, match *PolicyMatch, id ProxyIdentity, decBlock *DecryptionBlock, inspection secscan.Outcome) {
-	if match == nil || match.Rule == nil || !match.Rule.LogFullURI || !ruleLogsTraffic(match.Rule) {
-		return
-	}
-	recordRequestLogOnly(clientIP, req.Method, hostOnly, "OK", match.Rule.Name, string(ActionAllow), id.Identity, "inspect", policyLogURI(hostOnly, req.URL.Path), AuthLogFields{RuleID: match.Rule.ID, Dec: decBlock, AuthSource: id.AuthSource, Inspection: inspection})
+	logInspectedDelivery(clientIP, req.Method, hostOnly, req.URL.Path, match, id, decBlock, inspection)
 }
 
 // exchangeOutcomeKind is the result of one protocol-neutral inspection exchange.
@@ -1601,6 +1602,7 @@ func runInspectExchange(ex *inspectExchange) exchangeOutcome {
 	removeHopHeaders(resp.Header)
 	if err := ex.deliver(resp); err != nil {
 		resp.Body.Close() //nolint:errcheck // best-effort cleanup on delivery failure
+		recordBrokenDeliveryScanException(ex)
 		return exchangeOutcome{kind: exDeliverError}
 	}
 	resp.Body.Close() //nolint:errcheck // best-effort cleanup after delivery

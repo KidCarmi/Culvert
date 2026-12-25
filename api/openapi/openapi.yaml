@@ -13293,10 +13293,22 @@ paths:
         failed_open (scan engine unavailable, body forwarded unscanned),
         skipped_size, skipped_type, skipped_disabled, skipped_excluded,
         not_applicable (no body). It is present only on rows written after
-        the body-scan stage — scan-stage block rows and the per-request row
-        of an inspected tunnel whose rule logs the full URL. A row written at
+        the body-scan stage — scan-stage block rows, the per-request row
+        of an inspected tunnel whose rule logs the full URL, and the
+        SCAN_INCOMPLETE follow-up row. A row written at
         the policy decision, and every record older than the field, omits
         it: absent means "not recorded on this row", never "clean".
+        A row with status SCAN_INCOMPLETE is a follow-up row, not a request
+        and not a block: it is written after the allow row of the same
+        request (same client, identity, host and rule; method and URL as the
+        allow row carries them) when the response was forwarded without a
+        completed inspection and no later row already says so. Its
+        `inspection` is failed_open, skipped_size or scanned_partial. No
+        follow-up row is written for scanned_clean or not_applicable, nor for
+        skipped_disabled, skipped_type and skipped_excluded, which are
+        configuration: for a request with an allow row and no follow-up row,
+        the response was scanned clean, had no body, or was not scanned
+        because of how the node is configured.
       security:
         - sessionCookie: []
         - basicAuth: []

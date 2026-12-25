@@ -39,6 +39,11 @@ const TRAFFIC_STATUS: Readonly<Record<string, TrafficStatusInfo>> = {
     meaning:
       "Blocked by the content scan (antivirus/YARA verdict or scan limits), not by an access rule.",
   },
+  SCAN_INCOMPLETE: {
+    tone: "warn",
+    meaning:
+      "Not a block: this response was forwarded without a completed content inspection. It follows the allow row of the same request (same client, host and rule); Content inspection below says why.",
+  },
   POLYGLOT_BLOCKED: {
     tone: "critical",
     meaning:
@@ -86,6 +91,7 @@ export const TRAFFIC_STATUS_FILTERS: readonly string[] = [
   "THREAT_BLOCKED",
   "FILE_BLOCKED",
   "SCAN_BLOCKED",
+  "SCAN_INCOMPLETE",
   "POLYGLOT_BLOCKED",
   "DPI_BLOCKED",
   "CDR_BLOCKED",

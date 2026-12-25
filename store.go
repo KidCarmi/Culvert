@@ -365,8 +365,9 @@ type AuthLogFields struct {
 	AuthSource string
 	// Inspection is the content-inspection outcome for the response body this
 	// row describes (secscan.Outcome; F-018). Set ONLY by a recorder that runs
-	// after the body-scan stage — the scan-stage block rows and the inspected
-	// inner-request row. The zero value leaves the wire byte-identical. It
+	// after the body-scan stage — the scan-stage block rows, the inspected
+	// inner-request row and the SCAN_INCOMPLETE follow-up row
+	// (recordScanException). The zero value leaves the wire byte-identical. It
 	// rides this carrier, like RuleID and Dec, so no recorder gains a
 	// positional parameter. Maps to LogEntry.Inspection.
 	Inspection secscan.Outcome

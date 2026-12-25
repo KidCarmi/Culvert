@@ -586,9 +586,9 @@ func handleH2StreamOutcome(w http.ResponseWriter, out exchangeOutcome, req *http
 	case exDelivered:
 		// Per-rule "log full URL" parity with the H1 path (log-only; the enclosing
 		// CONNECT was already counted at allow time).
-		if match != nil && match.Rule != nil && match.Rule.LogFullURI && ruleLogsTraffic(match.Rule) {
-			recordRequestLogOnly(clientIP, req.Method, hostOnly, "OK", match.Rule.Name, string(ActionAllow), id.Identity, "inspect", policyLogURI(hostOnly, reqPath), AuthLogFields{RuleID: match.Rule.ID, Dec: decBlock, AuthSource: id.AuthSource, Inspection: out.inspection})
-		}
+		// When the rule writes no such row, a response forwarded without a
+		// completed inspection gets the SCAN_INCOMPLETE follow-up row instead.
+		logInspectedDelivery(clientIP, req.Method, hostOnly, reqPath, match, id, decBlock, out.inspection)
 	case exBlocked:
 		// The h2 block responder already wrote the 403 to the stream.
 	}

@@ -391,10 +391,15 @@ findings:
     component: "logstore.go, internal/secscan"
     severity: "P1"
     confidence: "medium"
-    disposition: "CONFIRMED"
+    disposition: "ENGINEERING_REMEDIATED"
+    pr: "2498"
     evidence:
-      - "logstore.go:63-80: no inspection outcome field"
-      - "ScanBody returns nil for clean and for skipped"
+      - "Before: a response scanned clean, skipped, or forwarded after a scanner failed open all left nothing in the traffic record; a scan timeout carried the same status as a finding"
+      - "PR 2494 (merged): internal/logstore Entry.Inspection with a closed vocabulary (internal/secscan/outcome.go), set on every scan-stage block row and on the delivered row of inspected requests"
+      - "PR 2498: scan_inspection_outcome.go writes a SCAN_INCOMPLETE follow-up row when a response is forwarded with failed_open, skipped_size or scanned_partial; the allow row is not moved"
+      - "scan_exception_row_test.go and scan_inspection_outcome_test.go: each outcome per path, no duplicate row, every sink under destination privacy, counters not double-counted"
+      - "By design no row for clean scans or for configuration states (scanning disabled, excluded host, content type not scanned): absence of a follow-up row means clean or not scanned by configuration"
+      - "Not covered: CDR rows; on a node delegating to the remote scan service scanned_clean reflects the service's answer, not its engine state"
     commit: "5f3ca95f04aa73a74cf7422ad5ea536864d5b847"
     channels:
       - "binary"
