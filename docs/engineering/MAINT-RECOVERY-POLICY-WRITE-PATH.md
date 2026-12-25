@@ -372,7 +372,7 @@ Deviations from the text above, each deliberate:
   the agent version cannot apply console changes.
 
 Consequences the confirmation states (from the Recovery GAP workstream,
-ADR-0063): a start with `reconcile_on_startup` not `converge` or
+ADR-0068): a start with `reconcile_on_startup` not `converge` or
 `resume_interrupted_gate` off permanently ends the resume chain of every open
 (interrupted) record (P3b), so the API answers a `resume_chain_break` warning
 and the GUI confirmation warns when the change turns either key off while the

@@ -388,13 +388,13 @@ func closedPolicyPending(in map[string]string) map[string]string {
 
 // policyWriteWarnings states the consequences the admin should know.
 //
-// resume_chain_break (ADR-0063 P3b): one start with reconcile_on_startup not
+// resume_chain_break (ADR-0068 P3b): one start with reconcile_on_startup not
 // converge, or resume_interrupted_gate off, permanently ends the resume chain
 // of every open (interrupted) record. Raised when this change touches either
 // key, its next-start value is off, and the agent reports open records, or
 // cannot read its journal (then the warning says it is unknown).
 //
-// provenance_off (ADR-0063 P3a): runtime_health_interval off turns the health
+// provenance_off (ADR-0068 P3a): runtime_health_interval off turns the health
 // store off, so the next start records no image provenance for a later
 // runtime recovery.
 func policyWriteWarnings(doc *agentStatusDoc, set map[string]string, touched []string, pending map[string]string) []map[string]any {

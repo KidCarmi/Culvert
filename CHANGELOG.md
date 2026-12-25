@@ -36,6 +36,19 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Added
 
+- **The maintenance agent says by itself when a stuck upgrade needs an
+  operator.** An interrupted or failed upgrade, rollback or restore was
+  reported to the admin console only, which runs in the container the upgrade
+  may have broken, and no alert fired with `reconcile_on_startup = "off"`. The
+  agent now logs a warning every 5 minutes while an operator is needed, keeps
+  `recovery_status.json` in its state directory, and answers
+  `culvert-maint --recovery-status` on the host with the exit codes monitoring
+  plugins use (0 clear, 1 pending, 2 recovery required, 3 unknown). The
+  `maint_agent_recovery_required` alert and the Support panel use the same
+  summary, in every mode. Reporting only: what the agent does to recover is
+  unchanged.
+- **An unreadable command line of the maintenance agent now exits 64.** It
+  exited 2, which `--recovery-status` uses for "recovery required".
 - **Diagnostics warns when the inspection CA's private key is stored
   unencrypted.** The `root_ca` row was `ok` for a CA bundle written without
   `CULVERT_CA_PASSPHRASE`; only a startup log line said so. It is now `warn`
