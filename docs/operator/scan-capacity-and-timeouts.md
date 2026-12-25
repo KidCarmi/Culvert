@@ -168,7 +168,7 @@ In rough order of effectiveness:
    daemon is fast, four slots go a long way. CPU and RAM on the clamd host are
    usually the binding constraint.
 2. **Reduce what must be scanned.** Host-level scan exclusions and the SHA-256
-   allowlist both cut work before it reaches the queue; the hash cache already
+   allowlist both cut work before it reaches the queue; the scan verdict cache already
    removes repeat scans of identical content (`cache_hits` / `cache_misses` on
    the status API).
 3. **Lower `security.max_scan_bytes`** so very large bodies are skipped
