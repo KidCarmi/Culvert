@@ -9,6 +9,20 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
 
 ### Security
 
+- **A mistyped country in a rule is refused instead of silently never
+  matching.** A destination country such as `UK` (the code is `GB`), `USA` or
+  `Germany` was accepted and matched nothing, so a Block rule written that way
+  blocked nothing. The policy, sign-in and CDR rule APIs and the config import
+  now refuse it and name the code to use where there is one.
+- **CDR rules get the same checks as policy rules.** A CDR rule with a source
+  address, destination or category that can never match was accepted and never
+  fired. It is now refused with the reason.
+- **The OTLP collector's address no longer exposes its credential.** A collector
+  URL can carry a token in its user, path or query. Saving it wrote the whole
+  URL to the audit log, which viewers can read, and the process log printed it
+  at every start and on every failed push. Both now show only the scheme and
+  host. Entries written before this change keep the full URL: if yours carries
+  a credential, replace the credential.
 - **IP blocklists and source rules now apply to link-local IPv6 clients.** A
   client on the same network segment can connect from its link-local address,
   which the system reports with the interface name (`fe80::1%eth0`). That form
@@ -34,6 +48,13 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   assignment, or a `passphrase` or `kek` field are now blocked by the default
   profile, as `PASSWORD=` already was. Names such as `..._PASSPHRASE_FILE=`,
   `next_page_token` and `max_tokens` still pass.
+- **Diagnostics names saved policy rules the rule editor would refuse today.**
+  New rows warn while an active rule has a source IP that matches no client
+  (`policy_inert_source`), a country code that does not exist
+  (`policy_inert_country`), an SSL action other than Inspect or Bypass, so its
+  HTTPS traffic is not decrypted (`policy_ssl_action_unrecognized`), or a
+  schedule that cannot be read as written (`policy_schedule_invalid`). The rules
+  keep loading and deciding as before.
 - **Diagnostics names saved policy rules whose destination can never match.** A
   `policy_inert_destination` row warns while an active rule's destination is not
   a host pattern (for example `https://example.com` or `example.com:443`): such a

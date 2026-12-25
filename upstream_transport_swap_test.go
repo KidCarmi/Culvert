@@ -216,13 +216,49 @@ func (c *swapTrackedConn) Close() error {
 	return err
 }
 
+// swapTestTimeout bounds every wait of the idle-connection test below.
+const swapTestTimeout = 5 * time.Second
+
+// swapTrackedRequest sends one GET on tr and returns the response with the
+// connection that carried it.
+func swapTrackedRequest(t *testing.T, tr *http.Transport, target string, putIdle func(error)) (*http.Response, *swapTrackedConn) {
+	t.Helper()
+	var used *swapTrackedConn
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		GotConn:     func(info httptrace.GotConnInfo) { used = info.Conn.(*swapTrackedConn) },
+		PutIdleConn: putIdle,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: tr, Timeout: swapTestTimeout}).Do(req)
+	if err != nil {
+		t.Fatalf("request %s: %v", target, err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	if used == nil {
+		t.Fatalf("request %s did not report its connection", target)
+	}
+	return resp, used
+}
+
+func drainWant(t *testing.T, resp *http.Response, want string) {
+	t.Helper()
+	body, readErr := io.ReadAll(resp.Body)
+	closeErr := resp.Body.Close()
+	if readErr != nil || closeErr != nil || string(body) != want {
+		t.Fatalf("response body = %q, want %q; read %v, close %v", body, want, readErr, closeErr)
+	}
+}
+
 // TestUpstreamTransport_OldTransportClosesIdleConns verifies the synchronous
 // old-transport cleanup contract in UPSTREAM-TRANSPORT-OWNERSHIP-MODEL.md §2.3.
 func TestUpstreamTransport_OldTransportClosesIdleConns(t *testing.T) {
 	ensureMTLSOCSPTestLogger(t)
 	snapshotForRaceTests(t)
 
-	const timeout = 5 * time.Second
+	const timeout = swapTestTimeout
 	bodyGate := make(chan struct{})
 	releaseBody := sync.OnceFunc(func() { close(bodyGate) })
 	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -258,45 +294,14 @@ func TestUpstreamTransport_OldTransportClosesIdleConns(t *testing.T) {
 	t.Cleanup(preSwap.CloseIdleConnections)
 	t.Cleanup(releaseClose)
 
-	request := func(tr *http.Transport, path string, putIdle func(error)) (*http.Response, *swapTrackedConn) {
-		t.Helper()
-		var used *swapTrackedConn
-		trace := &httptrace.ClientTrace{
-			GotConn:     func(info httptrace.GotConnInfo) { used = info.Conn.(*swapTrackedConn) },
-			PutIdleConn: putIdle,
-		}
-		ctx := httptrace.WithClientTrace(t.Context(), trace)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, dst.URL+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := (&http.Client{Transport: tr, Timeout: timeout}).Do(req)
-		if err != nil {
-			t.Fatalf("request %s: %v", path, err)
-		}
-		t.Cleanup(func() { _ = resp.Body.Close() })
-		if used == nil {
-			t.Fatalf("request %s did not report its connection", path)
-		}
-		return resp, used
-	}
-	drain := func(resp *http.Response, want string) {
-		t.Helper()
-		body, readErr := io.ReadAll(resp.Body)
-		closeErr := resp.Body.Close()
-		if readErr != nil || closeErr != nil || string(body) != want {
-			t.Fatalf("response body = %q, want %q; read %v, close %v", body, want, readErr, closeErr)
-		}
-	}
-
-	stream, active := request(preSwap, "/stream", nil)
+	stream, active := swapTrackedRequest(t, preSwap, dst.URL+"/stream", nil)
 	var prefix [1]byte
 	if _, err := io.ReadFull(stream.Body, prefix[:]); err != nil || prefix[0] != 'a' {
 		t.Fatalf("stream prefix = %q, want a: %v", prefix, err)
 	}
 	putIdle := make(chan error, 1)
-	resp, idle := request(preSwap, "/idle", func(err error) { putIdle <- err })
-	drain(resp, "ok")
+	resp, idle := swapTrackedRequest(t, preSwap, dst.URL+"/idle", func(err error) { putIdle <- err })
+	drainWant(t, resp, "ok")
 	select {
 	case err := <-putIdle:
 		if err != nil {
@@ -341,14 +346,14 @@ func TestUpstreamTransport_OldTransportClosesIdleConns(t *testing.T) {
 	if postSwap.MaxIdleConns != 9876 {
 		t.Errorf("post-swap MaxIdleConns = %d; want 9876 (witness)", postSwap.MaxIdleConns)
 	}
-	fresh, next := request(postSwap, "/new", nil)
-	drain(fresh, "ok")
+	fresh, next := swapTrackedRequest(t, postSwap, dst.URL+"/new", nil)
+	drainWant(t, fresh, "ok")
 	if next == idle || next == active {
 		t.Error("post-swap request reused an old-generation connection")
 	}
 
 	releaseBody()
-	drain(stream, "b")
+	drainWant(t, stream, "b")
 
 	// Verify a second cleanup remains safe after the observations above.
 	preSwap.CloseIdleConnections()

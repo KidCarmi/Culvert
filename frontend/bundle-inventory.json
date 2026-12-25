@@ -7,14 +7,9 @@
       "bytes": 299
     },
     {
-      "path": "assets/GalleryPage-D1zPbztA.js",
-      "sha256": "a9306d2c6d4766d6452276306c9d418aa022164e31e6562ca6663d8de9a72227",
+      "path": "assets/GalleryPage-DN5E3UZd.js",
+      "sha256": "8661faf070549f98485d6fcd131b142850ccc22d9cf0a4d6ef06a8d634f26a2f",
       "bytes": 8804
-    },
-    {
-      "path": "assets/index-C6IHxyhh.js",
-      "sha256": "359732a121605bae875e3beb879862ff0b5f7afcc8ae9baeb915ea3396ad7657",
-      "bytes": 904913
     },
     {
       "path": "assets/index-rP_dbCju.css",
@@ -22,13 +17,18 @@
       "bytes": 40074
     },
     {
+      "path": "assets/index-yDtfCb0U.js",
+      "sha256": "c106a1841ccc6e40e814d36ca8631e53fa69fa6589e51f5b4396b6fddd0231b4",
+      "bytes": 904919
+    },
+    {
       "path": "index.html",
-      "sha256": "b7afcdcf81b45e2039277bc5ef92b0a5fac32080f56d1d9af4d085455487c7ad",
+      "sha256": "aceaf4fcac5737a46032bf103c2f166ae43c0966f381a385c5275b7bf63e79e6",
       "bytes": 859
     },
     {
       "path": "manifest.json",
-      "sha256": "c12fae7d3ee52ed5f9c4050a575d9e32636439e978a494d72ed17a6d06463202",
+      "sha256": "b7d11c4cba1667bfba6c97be69ec4ec4bee5ffd066d051744f052f9437496ac2",
       "bytes": 564
     }
   ],
@@ -39,9 +39,9 @@
       "version": "5.101.4",
       "license": "MIT",
       "modules": 18,
-      "bytes": 64601,
+      "bytes": 64925,
       "files": [
-        "assets/index-C6IHxyhh.js"
+        "assets/index-yDtfCb0U.js"
       ],
       "virtual": [],
       "license_files": [
@@ -56,9 +56,9 @@
       "version": "5.101.4",
       "license": "MIT",
       "modules": 8,
-      "bytes": 6770,
+      "bytes": 6914,
       "files": [
-        "assets/index-C6IHxyhh.js"
+        "assets/index-yDtfCb0U.js"
       ],
       "virtual": [],
       "license_files": [
@@ -73,9 +73,9 @@
       "version": "19.2.8",
       "license": "MIT",
       "modules": 4,
-      "bytes": 16345,
+      "bytes": 16417,
       "files": [
-        "assets/index-C6IHxyhh.js"
+        "assets/index-yDtfCb0U.js"
       ],
       "virtual": [],
       "license_files": [
@@ -90,9 +90,9 @@
       "version": "19.2.8",
       "license": "MIT",
       "modules": 4,
-      "bytes": 459727,
+      "bytes": 459799,
       "files": [
-        "assets/index-C6IHxyhh.js"
+        "assets/index-yDtfCb0U.js"
       ],
       "virtual": [],
       "license_files": [
@@ -107,9 +107,9 @@
       "version": "8.5.3",
       "license": "MIT",
       "modules": 22,
-      "bytes": 216765,
+      "bytes": 217161,
       "files": [
-        "assets/index-C6IHxyhh.js"
+        "assets/index-yDtfCb0U.js"
       ],
       "virtual": [],
       "license_files": [
@@ -126,7 +126,7 @@
       "modules": 1,
       "bytes": 1155,
       "files": [
-        "assets/index-C6IHxyhh.js"
+        "assets/index-yDtfCb0U.js"
       ],
       "virtual": [
         "rolldown/runtime.js"
@@ -143,9 +143,9 @@
       "version": "0.27.0",
       "license": "MIT",
       "modules": 2,
-      "bytes": 9212,
+      "bytes": 9248,
       "files": [
-        "assets/index-C6IHxyhh.js"
+        "assets/index-yDtfCb0U.js"
       ],
       "virtual": [],
       "license_files": [
@@ -162,7 +162,7 @@
       "modules": 2,
       "bytes": 4373,
       "files": [
-        "assets/index-C6IHxyhh.js"
+        "assets/index-yDtfCb0U.js"
       ],
       "virtual": [
         "vite/modulepreload-polyfill.js",

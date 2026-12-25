@@ -219,20 +219,20 @@ func TestDestFQDNIngress_StoredRuleKeepsLoadingAndIsReported(t *testing.T) {
 
 // A rule saved before the doors refused such a value shows on Diagnostics; a
 // disabled one and rules that can match do not.
-func TestCheckPolicyInertDestinations(t *testing.T) {
+func TestCheckStoredRuleFaults_Destination(t *testing.T) {
 	off := false
 	rules := []PolicyRule{
 		{Name: "fine", Action: ActionDrop, DestFQDN: "*.evil.example"},
 		{Name: "any", Action: ActionAllow},
 		{Name: "disabled", Action: ActionDrop, DestFQDN: "https://evil.example", Enabled: &off},
 	}
-	if got := checkPolicyInertDestinations(rules); len(got) != 0 {
+	if got := checkStoredRuleFaults(rules); len(got) != 0 {
 		t.Fatalf("want no row, got %+v", got)
 	}
-	for range maxInertDestRulesShown + 2 {
+	for range maxInertRulesShown + 2 {
 		rules = append(rules, PolicyRule{Name: "pasted-url", Action: ActionDrop, DestFQDN: "https://evil.example"})
 	}
-	got := checkPolicyInertDestinations(rules)
+	got := checkStoredRuleFaults(rules)
 	if len(got) != 1 || got[0].Status != diagWarn {
 		t.Fatalf("want one warning, got %+v", got)
 	}

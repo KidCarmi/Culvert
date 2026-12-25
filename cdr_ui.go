@@ -787,14 +787,19 @@ func shortFingerprint(fp string) string {
 // either: an unloadable timezone is evaluated in UTC, an unknown day name
 // matches no weekday (an ENFORCE rule never fires and the default mode
 // applies), and an unpadded bound is compared as text (a BYPASS_WITH_REPORT
-// window is open at the wrong hours). The checks are the ones
-// validateRuleIngress runs for the other two rule types.
+// window is open at the wrong hours). It also refuses a source, destination,
+// category or country the shared matchers can never match: an ENFORCE rule
+// holding one never fires. The checks are the ones validateRuleIngress runs for
+// the other two rule types.
 //
 // It is an ingress check only. CDRPolicyStore.Load and Replace keep accepting
 // stored rules as they are.
 func checkCDRRuleIngress(rule *CDRPolicyRule) error {
 	if strings.TrimSpace(rule.Name) == "" {
 		return errors.New("name is required")
+	}
+	if err := checkCDRRuleMatchable(rule); err != nil {
+		return err
 	}
 	if rule.Schedule == nil {
 		return nil
@@ -805,6 +810,19 @@ func checkCDRRuleIngress(rule *CDRPolicyRule) error {
 		}
 	}
 	return checkScheduleWindow(rule.Schedule)
+}
+
+func checkCDRRuleMatchable(rule *CDRPolicyRule) error {
+	if err := validateRuleSourceIP(rule.SourceIP); err != nil {
+		return err
+	}
+	if err := validateRuleDestFQDN(rule.DestFQDN); err != nil {
+		return err
+	}
+	if err := validateDestCategoryNotReservedVariant(rule.DestCategory); err != nil {
+		return err
+	}
+	return validateRuleDestCountry(rule.DestCountry)
 }
 
 // apiCDRPolicies handles GET (list), POST (add), and DELETE (remove).

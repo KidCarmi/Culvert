@@ -624,6 +624,8 @@ func validateRuleIngress(rule PolicyRule) error {
 //   - the schedule window (checkScheduleWindow), for every rule type;
 //   - the destination pattern (validateRuleDestFQDN), for every rule type: an
 //     auth rule scopes its destination through the same matcher;
+//   - the destination countries (validateRuleDestCountry), for every rule type,
+//     for the same reason;
 //   - the reserved-"Any" door (POL-008), for every rule type: an auth rule
 //     scopes its destination through the same matcher (matchDestNorm), so a
 //     destCategory "any" is as inert there as on an access rule;
@@ -646,6 +648,9 @@ func checkRuleIngress(ctx context.Context, rule PolicyRule) ruleCheck {
 	}
 	if c.err == nil {
 		c.err = validateRuleDestFQDN(rule.DestFQDN)
+	}
+	if c.err == nil {
+		c.err = validateRuleDestCountry(rule.DestCountry)
 	}
 	if c.err == nil && ruleTypeOf(&rule) != ruleTypeAuth {
 		c.err = validateRuleSourceIP(rule.SourceIP)
