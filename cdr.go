@@ -121,6 +121,20 @@ type CDRClientConfig struct {
 	// Empty string = no active rotation (single-pin mode).
 	SecondaryFingerprintHx string
 	SecondaryValidUntil    time.Time
+
+	// RequireClientCert makes the mTLS client identity MANDATORY for this
+	// dial. buildCDRTLSConfig attaches a client certificate only when both
+	// ClientCertPEM and ClientKeyPEM are non-empty, a deliberate exception for
+	// the Enroll bootstrap's chicken-and-egg (no credential exists yet). That
+	// exception is silent, so it also swallowed a credential that was LOST:
+	// os.ReadFile returns no error for a zero-length file — the canonical
+	// post-crash shape of an unsynced create — and an emptied client.pem is
+	// then indistinguishable from "not enrolled yet", so the instance dialled
+	// successfully with no identity at all (CHAOS-154). Callers that know a
+	// credential is supposed to exist — an enrolled registry entry, or an
+	// operator-configured certs dir — set this so the absence fails closed
+	// here instead of becoming an anonymous client in the pool.
+	RequireClientCert bool
 }
 
 // CDRClient is a pooled mTLS gRPC client to a single Sluice instance.
@@ -213,6 +227,33 @@ func newCDRClientFromConn(conn *grpc.ClientConn, cfg CDRClientConfig) *CDRClient
 
 // ─── TLS / TOFU fingerprint pinning ─────────────────────────────────────────
 
+// cdrClientCertificates resolves the mTLS client identity for a dial.
+//
+// The identity is OPTIONAL for the Enroll bootstrap path (chicken-and-egg:
+// no credential exists until Sluice issues one), which is why an absent
+// keypair is not an error on its own. CHAOS-154: that silence also swallowed a
+// credential that was LOST — os.ReadFile returns no error for a zero-length
+// file, the canonical post-crash shape of an unsynced create, so an emptied
+// client.pem was indistinguishable from "not enrolled yet" and the instance
+// dialled with no identity at all. cfg.RequireClientCert lets a caller that
+// KNOWS a credential should exist turn that absence into a refusal. Checked
+// after the keypair parse, so an empty cert, an empty key and an unparseable
+// pair are all refused by the one gate, before any dial.
+func cdrClientCertificates(cfg CDRClientConfig) ([]tls.Certificate, error) {
+	if len(cfg.ClientCertPEM) > 0 && len(cfg.ClientKeyPEM) > 0 {
+		cert, err := tls.X509KeyPair(cfg.ClientCertPEM, cfg.ClientKeyPEM)
+		if err != nil {
+			return nil, fmt.Errorf("client keypair: %w", err)
+		}
+		return []tls.Certificate{cert}, nil
+	}
+	if cfg.RequireClientCert {
+		return nil, errors.New("client certificate required but absent or unreadable" +
+			" (expected an enrolled mTLS credential; refusing to connect anonymously)")
+	}
+	return nil, nil
+}
+
 // buildCDRTLSConfig constructs a *tls.Config that:
 //   - enforces TLS 1.3 (matches Sluice's minimum)
 //   - presents the enrolled client cert for mTLS
@@ -220,16 +261,9 @@ func newCDRClientFromConn(conn *grpc.ClientConn, cfg CDRClientConfig) *CDRClient
 //   - skips stdlib hostname verification (Sluice may be accessed by IP in
 //     docker-compose); fingerprint pin is the authoritative identity check
 func buildCDRTLSConfig(cfg CDRClientConfig) (*tls.Config, error) {
-	// Client cert (mTLS).  Optional for the Enroll bootstrap path (chicken-
-	// and-egg) — callers that don't have certs yet pass nil and rely on the
-	// fingerprint pin alone.
-	var clientCerts []tls.Certificate
-	if len(cfg.ClientCertPEM) > 0 && len(cfg.ClientKeyPEM) > 0 {
-		cert, err := tls.X509KeyPair(cfg.ClientCertPEM, cfg.ClientKeyPEM)
-		if err != nil {
-			return nil, fmt.Errorf("client keypair: %w", err)
-		}
-		clientCerts = []tls.Certificate{cert}
+	clientCerts, err := cdrClientCertificates(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	// CA pool — used only when CACertPEM is supplied.  When fingerprint pin

@@ -49,6 +49,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/fileutil"
 	"github.com/KidCarmi/Sluice/pkg/sluiceauth"
 	pb "github.com/KidCarmi/Sluice/proto/sluicev1"
 )
@@ -637,6 +638,15 @@ func persistCDREnrollmentUnrecorded(req cdrEnrollRequest, resp *pb.EnrollRespons
 	if mkerr := os.MkdirAll(dir, 0o700); mkerr != nil {
 		return CDREnrolledInstance{}, fmt.Errorf("create certs dir: %w", mkerr)
 	}
+	// CHAOS-154: AtomicWrite below fsyncs `dir` (the files' own parent), which
+	// makes the three directory entries durable WITHIN it — but not the entry
+	// for `dir` itself in cdrCertsRoot. Without this the whole subtree can be
+	// absent after a crash even though every file in it was written durably.
+	// Reported, not swallowed: a credential this call cannot make durable must
+	// fail the enrollment rather than register an instance that may lose it.
+	if serr := fileutil.SyncDir(filepath.Dir(dir)); serr != nil {
+		return CDREnrolledInstance{}, fmt.Errorf("sync certs root: %w", serr)
+	}
 	caPath := filepath.Join(dir, "ca.pem")
 	certPath := filepath.Join(dir, "client.pem")
 	keyPath := filepath.Join(dir, "client.key")
@@ -701,11 +711,22 @@ func (p *writtenPaths) cleanup() {
 
 // writeCertFile writes pem content to path with 0600 perms, tracking the
 // written path in `seen` so the caller can clean up on failure.
+//
+// CHAOS-154: the write goes through fileutil.AtomicWrite, the durable-write
+// chokepoint (temp file → content fsync → rename over the target → parent
+// directory fsync), not a bare os.WriteFile. These three files ARE the
+// instance's mTLS identity, and cdrInstances.Add persists the registry entry
+// that names them through the same chokepoint immediately afterwards. With an
+// unsynced write the program order (credential, then registry) and the
+// DURABILITY order come apart: AtomicWrite's fsync flushes the registry and
+// nothing else, so a power loss inside the writeback window left a durable
+// registry entry pointing at a credential that never reached the disk.
+// writtenPaths.cleanup rolls back ERRORS; it cannot roll back a crash.
 func writeCertFile(path string, pem []byte, seen *writtenPaths) error {
 	if len(pem) == 0 {
 		return fmt.Errorf("empty PEM for %s", filepath.Base(path))
 	}
-	if err := os.WriteFile(path, pem, 0o600); err != nil {
+	if err := fileutil.AtomicWrite(path, pem, 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	seen.add(path)

@@ -425,6 +425,13 @@ func dialEnrolledInstance(inst CDREnrolledInstance, cfg CDRConfig, oldPool []*cd
 		ServerFingerprintHx: inst.ServerFingerprint,
 		CACertPEM:           ca,
 		ClientCertPEM:       cert,
+		// CHAOS-154: this instance is ENROLLED — the registry records the
+		// fingerprint of the credential Sluice issued it — so a missing or
+		// emptied client.pem/client.key is a lost credential, not the Enroll
+		// bootstrap's legitimate keyless state. Require the identity here so
+		// the dial fails closed instead of putting an anonymous client in the
+		// pool, which is what a crash during enrollment used to produce.
+		RequireClientCert: true,
 	}
 	// Carry forward an active dual-pin window so the dialled client
 	// accepts EITHER fingerprint until the grace window expires.
@@ -497,6 +504,11 @@ func dialSingleFromConfig(cfg CDRConfig) (*cdrPooledClient, error) {
 		}
 		clientCfg.CACertPEM = ca
 		clientCfg.ClientCertPEM = cert
+		// CHAOS-154: the operator pointed cdr.certs_dir at a credential, so an
+		// empty or unreadable one fails closed rather than dialling anonymously.
+		// The keyless branch below is the genuine no-credential path and keeps
+		// the exception.
+		clientCfg.RequireClientCert = true
 		// Key stays sealed until NewCDRClient parses it into a tls.Certificate;
 		// zeroized on return (see dialEnrolledInstance).
 		err = keySealed.WithPlaintext(func(key []byte) error {

@@ -60,6 +60,64 @@ amendment: `CHAOS-153` is the highest id anywhere on `origin/main` (at
 #1536, #1528) contains no chaos sweep and claims no chaos id. This sweep took
 154 and will not move.**
 
+The 2026-12-26 round is recorded in
+[the dated review](../docs/engineering/CHAOS-ENGINEERING-REVIEW-2026-12-26.md) —
+CHAOS-154 (THE CREDENTIAL THE REGISTRY PROMISED AND THE DISK DID NOT KEEP). Two
+halves, each independently real. The WRITE half: enrollment wrote the three PEMs
+with a bare `os.WriteFile` and then persisted the registry entry naming them
+through `fileutil.AtomicWrite`, so the program order (credential, then registry)
+and the DURABILITY order came apart — measured through the production call, the
+only path reaching the chokepoint was `cdr_instances.json`, with `ca.pem`,
+`client.pem` and `client.key` each `durable=false`. The READ half is why that
+was silent rather than fail-closed: `os.ReadFile` returns no error for a
+zero-length file, and `buildCDRTLSConfig` attaches a client certificate only
+when BOTH PEMs are non-empty — a deliberate Enroll-bootstrap exception — so an
+emptied credential was indistinguishable from "not enrolled yet" and
+`dialEnrolledInstance` returned **err=nil**, putting a client with no mTLS
+identity into the pool while `grpc.NewClient`'s lazy dial deferred the
+consequence to the first document. Measured both shapes: files-absent already
+failed closed, zero-length (the shape an unsynced write actually produces) did
+not. Three readers of that file each treat unreadable as no-information —
+`reconcileCredentialLineage` inspects only `cdrCredStaged` and an enrollment's
+generation is `cdrCredActive` Seq 1; `maybeRenewExpiringClients` continues with
+no log line; `cdrClientCertExpiryRows` continues under a comment saying the
+panel shows "-" too — so nothing reconciled it and nothing reported it. Closed
+by making the credential durable (`AtomicWrite` + an fsync of `cdrCertsRoot`,
+reported rather than swallowed, since `AtomicWrite` cannot make the
+per-instance directory's OWN entry durable) and by making the bootstrap
+exception EXPLICIT: `CDRClientConfig.RequireClientCert`, enforced in the
+extracted `cdrClientCertificates` after the keypair parse so empty cert, empty
+key and unparseable pair are one gate, and set by every enrolled dial and the
+`cdr.certs_dir` path. Nine gates, differential both ways; the three controls
+that pass in BOTH directions are the ones that matter — the Enroll bootstrap
+must keep dialling keyless or enrollment is impossible, a healthy enrolled
+instance must keep dialling or the fix is an outage, and the durability gate
+fails if its own measurement stops observing the registry.
+
+**Posture change, stated plainly:** an enrolled instance whose credential is
+absent or empty is now REFUSED at dial where it previously joined the pool
+anonymously. Under `cdr.fail_mode: closed` that is a blocked download for an
+operator who was unknowingly running without client authentication — they were
+already not being sanitized by that instance; they now find out.
+
+**The full-tree complexity pass earned its keep this round:** it caught a
+regression this change introduced — `buildCDRTLSConfig` 15 → 16 against a
+threshold of 15 — that `--new-from-rev` structurally cannot see, because
+`cyclop` attributes to the declaration line. Extracting `cdrClientCertificates`
+resolved it.
+
+**Open, carried forward:** the reporting gap (CDR-154d) is NOT closed — the
+dial now logs, but `checkCDRClientCertExpiry` still reports nothing for an
+UNREADABLE credential as opposed to an expiring one, and the instances panel
+still shows "-"; no metric moves for a refused dial, so it cannot be alerted or
+trended; and the gate requires an identity rather than the RIGHT identity —
+`inst.ClientCertFingerprint` is available and unchecked, deliberately, because
+`cdr_lineage.go`'s renewal sequence has a legitimate window where disk and
+registry disagree and a naive equality check would refuse mid-rotation, so
+closing it means accepting any fingerprint in `inst.Credentials` and belongs
+with CDR-154d. Same class, unaudited by this round: `bootstrap_resolve.go:268`,
+`ui_support.go:1065`, `main.go:1672`.
+
 **2026-11-27 — `CHAOS-130` CLAIMED (placeholder, commit one). Domain: the OTLP
 EXPORT PLANE'S LIFECYCLE OWNERSHIP — not what the exporters do with a batch
 (CHAOS-126 settled that) but WHO OWNS THE PUSH LOOP, and what the pair becomes
