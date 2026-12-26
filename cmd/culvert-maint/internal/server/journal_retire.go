@@ -139,6 +139,9 @@ func (s *Server) retireRecords(byOpID, actor, what string, retire func(*journal.
 		desc := DescribeInterrupted(rec, s.opts.Cfg.ProxyRepo)
 		params := desc.AuditParams()
 		params["superseded_by"] = byOpID
+		if creditUnaudited(rec) {
+			creditAuditParams(params, rec.ReconcileAttempts, rec.ReconcileNoEffect)
+		}
 		if werr := s.opts.Audit.Write(audit.Event{
 			Actor:     actor,
 			OpID:      rec.OpID,

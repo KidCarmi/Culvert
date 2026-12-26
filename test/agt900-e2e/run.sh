@@ -196,8 +196,10 @@ declare -A MUTANT_CASES=(
   [rs_default_off]='^(up_done_unrecorded|restarted_at_health_gate|restarted_at_verify|standalone_rb_up_done|cl_srb_gate_resume_default)$'
   [rs_override_ignored]='^(up_done_unrecorded_override|restarted_at_health_gate_override|restarted_at_verify_override|standalone_rb_up_done_override|cl_srb_gate_resume_off|rs_override_false_mode_absent)$'
   [rs_epoch_unchecked]='^(rs_ckpt_refused_after_override_start|rs_ckpt_refused_after_killed_start)$'
+  # ADR-0068 Phase 2: the no-effect credit
+  [p2_credit_uncapped]='^(ng_noeffect_bounded)$'
 )
-MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked"
+MUTANTS_ALL="adopt_restarted no_write_ahead retire_before_audit standalone_partial_noop data_as_image no_deadline_check no_running_check rr_compat_always_ok rr_installed_any_image rr_no_trigger cl_standalone_unjournaled cl_restore_no_settle cl_retry_not_queued cl_attribution_not_returned cl_probe_ignores_body rs_default_off rs_override_ignored rs_epoch_unchecked p2_credit_uncapped"
 apply_mutant() { # name dir
   local srv="$2/internal/server" f
   case "$1" in
@@ -257,6 +259,9 @@ PY
     rs_override_ignored) # an explicit resume_interrupted_gate = false is treated as true
       f="$2/internal/config/config.go"
       sed -i 's/^\treturn \*v, nil$/\treturn true, nil \/\/ NEGATIVE CONTROL: explicit false treated as true/' "$f" ;;
+    p2_credit_uncapped) # no-effect credits are unbounded
+      f="$srv/startup_reconcile.go"
+      sed -i 's/^const maxNoEffectCredits = 3$/const maxNoEffectCredits = 1000 \/\/ NEGATIVE CONTROL: uncapped/' "$f" ;;
     rs_epoch_unchecked) # resume admission no longer requires checkpoint epoch == interrupted_seen-1
       f="$srv/reconcile_resume.go"
       sed -i 's/^\t\tc\.Epoch != in\.Seen-1, c\.Attempts < 1, c\.Attempts >= resumeMaxGateRuns:$/\t\tc.Attempts < 1, c.Attempts >= resumeMaxGateRuns: \/\/ NEGATIVE CONTROL: epoch not checked/' "$f" ;;
