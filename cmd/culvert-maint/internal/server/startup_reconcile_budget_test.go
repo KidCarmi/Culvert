@@ -326,3 +326,43 @@ func TestBudget_AFailedWriteAheadDropsItsCredit(t *testing.T) {
 		t.Errorf("a dropped credit was audited: %s", b)
 	}
 }
+
+// Codex review of #2524: every exit after a successful credit-bearing
+// write-ahead that keeps the record leaves exactly one audit entry carrying
+// the credit; here the exits after the rollback itself succeeded.
+func TestBudget_EveryKeptExitAuditsItsDurableCredit(t *testing.T) {
+	lastRead := 0 // the ps read that verifies the finished rollback
+	probe := newReconRig(t, true)
+	seedArmedTP(t, probe, cutAt(2, 0, tpBasis()))
+	probe.world.onPS = func(n int) { lastRead = n }
+	if got := probe.run(t); got.Outcome != OutcomeConverged {
+		t.Fatalf("baseline = %+v, want converged", got)
+	}
+	for reason, arrange := range map[string]func(*reconRig){
+		"not_ready_at_retirement": func(r *reconRig) { r.ready.Store(false) },
+		"settle_not_established": func(r *reconRig) {
+			r.srv.opts.Cfg.InterruptedSettle = time.Hour
+		},
+	} {
+		t.Run(reason, func(t *testing.T) {
+			r := newReconRig(t, true)
+			seedArmedTP(t, r, cutAt(2, 0, tpBasis()))
+			r.world.onPS = func(n int) {
+				if n == lastRead {
+					arrange(r)
+				}
+			}
+			got := r.run(t)
+			if got.Reason != reason || got.Outcome != OutcomeRecoveryRequired {
+				t.Fatalf("result = %+v, want %s", got, reason)
+			}
+			if rec := r.recordOnDisk(t); rec == nil || rec.ReconcileNoEffect != 1 {
+				t.Fatalf("record = %+v, want the credit durable", rec)
+			}
+			b, _ := os.ReadFile(r.al.Path())
+			if n := strings.Count(string(b), `"credited_no_effect":true`); n != 1 {
+				t.Errorf("%d audit entries carry the credit, want 1: %s", n, b)
+			}
+		})
+	}
+}

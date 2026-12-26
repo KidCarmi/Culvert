@@ -475,6 +475,10 @@ type reconcileCase struct {
 	// credit: this start credited the previous attempt as cut with no Docker
 	// change (noEffectCredit, ADR-0068 Phase 2).
 	credit bool
+	// creditUnaudited: act's write-ahead made that credit durable and no audit
+	// entry carries it yet. keepRecord, the exit of every kept record, then
+	// writes one, so no path can keep a silent credit.
+	creditUnaudited bool
 }
 
 func (c *reconcileCase) auditKind() string {
@@ -768,16 +772,14 @@ func (s *Server) act(ctx context.Context, c *reconcileCase, v reconcileVerdictV2
 		c.out.Reason = "journal_write_failed"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
+	c.creditUnaudited = c.credit
 	for i, st := range reconcilePlan(v) {
 		if st.op.mutates() && !s.stillDecides(ctx, c, st.expect) {
 			if i == 0 {
 				// Nothing was changed yet: no audit entry, like any report-only
-				// verdict, unless the write-ahead made a credit durable, which is
-				// always audited (ADR-0068 Phase 2).
+				// verdict, unless the write-ahead made a credit durable
+				// (keepRecord audits that).
 				c.out.Reason = "docker_changed_before_action"
-				if c.credit {
-					_ = s.auditReconciled(c, audit.OutcomeFailed) // best-effort: the record is kept either way
-				}
 				return s.keepRecord(c, OutcomeRecoveryRequired)
 			}
 			c.out.Reason = "docker_changed_before_" + st.op.String()
@@ -977,6 +979,9 @@ func (s *Server) reconciledAlreadyAudited(c *reconcileCase) bool {
 // in-memory report is authoritative for this process) and returns the result.
 func (s *Server) keepRecord(c *reconcileCase, outcome string) ReconcileRecord {
 	c.out.Outcome = outcome
+	if c.creditUnaudited {
+		_ = s.auditReconciled(c, audit.OutcomeFailed) // best-effort: the record is kept either way
+	}
 	if c.rec != nil {
 		// ADR-0068 Phase 2: the previous attempt has now been decided on (or
 		// this start's own attempt returned to a live process), so its marker
@@ -1049,6 +1054,7 @@ func (s *Server) auditReconciled(c *reconcileCase, outcome audit.Outcome) error 
 	if err := s.opts.Audit.Write(ev); err != nil {
 		return fmt.Errorf("audit: %w", err)
 	}
+	c.creditUnaudited = false // this entry carried it
 	return nil
 }
 
