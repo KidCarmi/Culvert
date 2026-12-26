@@ -169,6 +169,11 @@ type Record struct {
 	// by the credit cap. Effective attempts = ReconcileAttempts -
 	// ReconcileNoEffect. Every key lost by an older agent means "no credit".
 	ReconcileNoEffect int `json:"reconcile_noeffect,omitempty"`
+	// ReconcileNoEffectAudited is the ReconcileNoEffect value an audit entry
+	// already carries. While they differ the credit is unaudited (the process
+	// died before its entry), and the next start writes one. A crash between
+	// the entry and this field repeats the entry, never loses it.
+	ReconcileNoEffectAudited int `json:"reconcile_noeffect_audited,omitempty"`
 	// ReconcileOpen is the ReconcileAttempts value of the attempt whose
 	// write-ahead was never closed by a live process (0: none open). An
 	// attempt an older agent begins raises ReconcileAttempts past it.

@@ -366,3 +366,52 @@ func TestBudget_EveryKeptExitAuditsItsDurableCredit(t *testing.T) {
 		})
 	}
 }
+
+// Codex review of #2524: the agent dies after its credit-bearing write-ahead,
+// before any audit entry. The credit is in the record, so the next start (or
+// the operation that supersedes the record) audits it, whatever it decides.
+func TestBudget_ACreditCutBeforeItsAuditIsAuditedLater(t *testing.T) {
+	cut := cutAt(2, 1, tpBasis()) // attempt 2 credited attempt 1, then was cut
+	credits := func(r *reconRig) int {
+		b, _ := os.ReadFile(r.al.Path())
+		return strings.Count(string(b), `"credited_no_effect":true`)
+	}
+	t.Run("retired", func(t *testing.T) {
+		r := newReconRig(t, true)
+		seedArmedTP(t, r, cut)
+		// Its up had recreated the proxy on the prior: no new credit.
+		r.world.running, r.world.newIDOnRecreate, r.world.recreated = cfgOld, true, 1
+		if got := r.run(t); got.Outcome != OutcomeConverged || r.recordOnDisk(t) != nil {
+			t.Fatalf("result = %+v, want converged and retired", got)
+		}
+		if n := credits(r); n != 1 {
+			t.Errorf("%d audit entries carry the credit, want 1", n)
+		}
+	})
+	t.Run("kept, audited once", func(t *testing.T) {
+		r := newReconRig(t, true)
+		seedArmedTP(t, r, func(rec *journal.Record) {
+			cut(rec)
+			rec.PriorRef = repo + "-evil@sha256:" + digOld // report only
+		})
+		for start := 0; start < 2; start++ {
+			if got := r.run(t); got.Decision != "recovery_required" || len(r.world.calls()) != 0 {
+				t.Fatalf("result = %+v, want a report-only decision", got)
+			}
+			if n := credits(r); n != 1 {
+				t.Errorf("start %d: %d audit entries carry the credit, want 1", start, n)
+			}
+			r.restart(t)
+		}
+	})
+	t.Run("superseded", func(t *testing.T) {
+		r := newReconRig(t, true)
+		seedArmedTP(t, r, cut)
+		if ids := r.srv.retireSupersededRecords("01ARZ3NDEKTSV4RRFFQ69G5FAW", "cp"); len(ids) != 1 {
+			t.Fatalf("retired %v, want the record", ids)
+		}
+		if n := credits(r); n != 1 {
+			t.Errorf("%d audit entries carry the credit, want 1", n)
+		}
+	})
+}

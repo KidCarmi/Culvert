@@ -475,10 +475,6 @@ type reconcileCase struct {
 	// credit: this start credited the previous attempt as cut with no Docker
 	// change (noEffectCredit, ADR-0068 Phase 2).
 	credit bool
-	// creditUnaudited: act's write-ahead made that credit durable and no audit
-	// entry carries it yet. keepRecord, the exit of every kept record, then
-	// writes one, so no path can keep a silent credit.
-	creditUnaudited bool
 }
 
 func (c *reconcileCase) auditKind() string {
@@ -772,7 +768,6 @@ func (s *Server) act(ctx context.Context, c *reconcileCase, v reconcileVerdictV2
 		c.out.Reason = "journal_write_failed"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}
-	c.creditUnaudited = c.credit
 	for i, st := range reconcilePlan(v) {
 		if st.op.mutates() && !s.stillDecides(ctx, c, st.expect) {
 			if i == 0 {
@@ -979,10 +974,13 @@ func (s *Server) reconciledAlreadyAudited(c *reconcileCase) bool {
 // in-memory report is authoritative for this process) and returns the result.
 func (s *Server) keepRecord(c *reconcileCase, outcome string) ReconcileRecord {
 	c.out.Outcome = outcome
-	if c.creditUnaudited {
-		_ = s.auditReconciled(c, audit.OutcomeFailed) // best-effort: the record is kept either way
-	}
 	if c.rec != nil {
+		// A credit no audit entry carries yet, made durable by this start or by
+		// one that died first: no path keeps it silent. A deferral decided
+		// nothing and leaves it to the start that does.
+		if creditUnaudited(c.rec) && outcome != OutcomeDeferred {
+			_ = s.auditReconciled(c, audit.OutcomeFailed) // best-effort: a failure leaves it unaudited, for the next start
+		}
 		// ADR-0068 Phase 2: the previous attempt has now been decided on (or
 		// this start's own attempt returned to a live process), so its marker
 		// is closed. A credit becomes durable only through act's write-ahead,
@@ -1044,18 +1042,28 @@ func (s *Server) auditReconciled(c *reconcileCase, outcome audit.Outcome) error 
 	if outcome == audit.OutcomeFailed {
 		ev.FailureReason = string(ops.ReasonRecoveryRequired)
 	}
-	if c.credit {
-		// ADR-0068 Phase 2: the budget decision is part of the record of what
-		// the reconcile did, never silent.
-		ev.Params["credited_no_effect"] = true
-		ev.Params["attempts_begun"] = c.rec.ReconcileAttempts
-		ev.Params["attempts_credited"] = c.in.NoEffect
+	if c.credit || creditUnaudited(c.rec) {
+		creditAuditParams(ev.Params, c.rec.ReconcileAttempts, max(c.in.NoEffect, c.rec.ReconcileNoEffect))
 	}
 	if err := s.opts.Audit.Write(ev); err != nil {
 		return fmt.Errorf("audit: %w", err)
 	}
-	c.creditUnaudited = false // this entry carried it
+	c.rec.ReconcileNoEffectAudited = c.rec.ReconcileNoEffect // keepRecord makes it durable
 	return nil
+}
+
+// creditUnaudited reports a durable credit that no audit entry carries yet
+// (ADR-0068 Phase 2).
+func creditUnaudited(rec *journal.Record) bool {
+	return rec.ReconcileNoEffect > 0 && rec.ReconcileNoEffectAudited != rec.ReconcileNoEffect
+}
+
+// creditAuditParams adds the budget decision to an audit entry: it is part of
+// the record of what the reconcile did, never silent (ADR-0068 Phase 2).
+func creditAuditParams(params map[string]interface{}, begun, credited int) {
+	params["credited_no_effect"] = true
+	params["attempts_begun"] = begun
+	params["attempts_credited"] = credited
 }
 
 // classOf names an image id relative to the record: prior / target / other /
