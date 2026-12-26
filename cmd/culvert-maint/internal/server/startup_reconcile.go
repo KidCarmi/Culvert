@@ -754,6 +754,7 @@ func (s *Server) act(ctx context.Context, c *reconcileCase, v reconcileVerdictV2
 	// this same fail-closed write, together with the open marker (this
 	// attempt's number) and the basis it acts from (nil when the listing was
 	// not identifiable: such an attempt can never be credited).
+	durableNoEffect := c.rec.ReconcileNoEffect
 	c.rec.ReconcileAttempts++
 	c.rec.ReconcileNoEffect = c.in.NoEffect
 	c.rec.ReconcileOpen = c.rec.ReconcileAttempts
@@ -761,6 +762,9 @@ func (s *Server) act(ctx context.Context, c *reconcileCase, v reconcileVerdictV2
 	c.rec.LastReconcileAt = &now
 	c.rec.ReconcileDecision = v.Action.String() + "/" + v.Reason
 	if err := s.opts.Journal.Write(*c.rec); err != nil {
+		// Nothing is acted on or audited, so keepRecord's own write must not
+		// make this start's credit durable: it is dropped, the attempt charged.
+		c.rec.ReconcileNoEffect = durableNoEffect
 		c.out.Reason = "journal_write_failed"
 		return s.keepRecord(c, OutcomeRecoveryRequired)
 	}

@@ -2480,6 +2480,7 @@ contracts:
       - {file: "cmd/culvert-maint/internal/server/startup_reconcile_budget_test.go", name: TestBudget_UnidentifiableListingLeavesNoBasis}
       - {file: "cmd/culvert-maint/internal/server/startup_reconcile_budget_test.go", name: TestBudget_NoCreditWithoutTheFullSettleWindow}
       - {file: "cmd/culvert-maint/internal/server/startup_reconcile_budget_test.go", name: TestBudget_ACreditIsNeverDurableUnaudited}
+      - {file: "cmd/culvert-maint/internal/server/startup_reconcile_budget_test.go", name: TestBudget_AFailedWriteAheadDropsItsCredit}
       - {file: "cmd/culvert-maint/internal/server/startup_reconcile_budget_test.go", name: TestBudget_AReturnedAttemptClosesItsMarkerThroughATransientFailure}
       - {file: "cmd/culvert-maint/internal/server/recovery_visibility_test.go", name: TestObserveKept_ReportsReadinessAndChangesNothing}
       - {file: "cmd/culvert-maint/internal/server/recovery_visibility_test.go", name: TestRecordedTargetIDContradiction_ReportedNeverResumed}

@@ -298,3 +298,31 @@ func TestBudget_AReturnedAttemptClosesItsMarkerThroughATransientFailure(t *testi
 		t.Errorf("next start = %+v calls %v, want no credit and no third attempt", got, r.world.calls())
 	}
 }
+
+// Codex review of #2524: the write-ahead that would make a credit durable
+// fails once. Nothing is acted on or audited, so the outcome write that
+// follows (which succeeds) must not carry the credit either.
+func TestBudget_AFailedWriteAheadDropsItsCredit(t *testing.T) {
+	r := newReconRig(t, true)
+	seedArmedTP(t, r, cutAt(2, 0, tpBasis()))
+	failed := false
+	r.jnl.SetWriteHookForTest(func(rec journal.Record) error {
+		if rec.ReconcileNoEffect == 1 && !failed {
+			failed = true
+			return errors.New("transient")
+		}
+		return nil
+	})
+	got := r.run(t)
+	r.jnl.SetWriteHookForTest(nil)
+	if !failed || got.Reason != "journal_write_failed" || len(r.world.calls()) != 0 {
+		t.Fatalf("failed=%v result=%+v calls=%v, want a refused write-ahead and no Docker change", failed, got, r.world.calls())
+	}
+	rec := r.recordOnDisk(t)
+	if rec == nil || rec.ReconcileNoEffect != 0 || rec.ReconcileOpen != 0 {
+		t.Errorf("record = %+v, want the credit dropped and the marker closed", rec)
+	}
+	if b, _ := os.ReadFile(r.al.Path()); strings.Contains(string(b), `"credited_no_effect":true`) {
+		t.Errorf("a dropped credit was audited: %s", b)
+	}
+}
