@@ -761,6 +761,42 @@ version is `info.version` in `api/openapi/openapi.yaml` and follows
   cannot be written refuses the enable and leaves a clean, retryable node. A
   genuinely new deployment is unchanged: a fresh backend holds no previous
   grant, so nothing arms.
+- **A CDR instance's credential now survives a power loss, and a lost one is
+  refused instead of connecting anonymously (CHAOS-154).** Enrolling a Sluice
+  instance writes three files — the CA bundle, the client certificate and its
+  key — and they are the instance's whole mTLS identity. They were written with
+  a plain `os.WriteFile`: no `fsync` on the files, no rename, and no `fsync` on
+  the directory holding them. The registry entry that names them was then saved
+  through the durable chokepoint, so the enrollment itself was flushed to disk
+  and the credential was not. A power loss, kernel panic or node reboot inside
+  the filesystem's writeback window could therefore leave the instance listed as
+  enrolled — with the audit entry and the enrollment receipt, both already
+  durable, agreeing — while the credential was zero-length or absent. **And
+  that was silent.** Reading a zero-length file is not an error, and a client
+  certificate is deliberately optional during enrollment itself (the credential
+  does not exist yet), so an emptied credential looked exactly like one that had
+  not been issued: the instance was dialled **successfully**, joined the pool as
+  a healthy member with no client identity at all, and the failure was deferred
+  to the first document. Nothing repaired it and nothing reported it — automatic
+  renewal and the certificate-expiry contract check both read that same file and
+  treat an unreadable one as "no information", and the startup repair that
+  finishes an interrupted credential swap only inspects credentials mid-swap,
+  which an enrollment's is not. All three files now go through the same durable
+  chokepoint as every other persisted store, and the directory that holds them
+  is fsynced too, so the credential is on disk before the registry names it; an
+  enrollment that cannot be made durable fails instead of registering an
+  instance whose credential may not survive. Separately, a dial that is supposed
+  to carry an enrolled identity now **fails closed** when that identity is
+  missing, empty or unreadable, naming the credential in the log, rather than
+  connecting without one; this covers a credential lost by any means, not only
+  by a crash. Enrollment itself is unchanged — it legitimately has no credential
+  yet and still connects on the pinned server fingerprint alone. **Operators
+  should know:** an instance in this state was already not sanitizing anything,
+  but it reported itself as healthy; it will now be refused at connect, which
+  under `cdr.fail_mode: closed` means its downloads are blocked until the
+  instance is deleted and enrolled again. The credential issued to the lost
+  enrollment stays trusted by Sluice until revoked, and the fingerprint needed
+  to revoke it is in the registry.
 - **Turning CDR on now survives a power loss (CHAOS-151).** The admin toggle
   and the first-enrollment auto-enable record the decision in one empty file,
   `<dataDir>/cdr_enabled` — on a deployment enabled through the GUI that file is
