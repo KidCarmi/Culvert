@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KidCarmi/Culvert/internal/logcursor"
 	"github.com/KidCarmi/Culvert/internal/logstore"
 )
 
@@ -165,7 +166,7 @@ func TestApiLogsCursor_MalformedAndEscapeRejected(t *testing.T) {
 		base64.RawURLEncoding.EncodeToString([]byte("not json")),
 		base64.RawURLEncoding.EncodeToString([]byte(`{"v":9,"ts":1,"seq":0,"fp":"x"}`)),
 		base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"ts":-5,"seq":0,"fp":"x"}`)),
-		string(make([]byte, apiLogsCursorMaxLen+1)),
+		string(make([]byte, logcursor.MaxLen+1)),
 	}
 	for _, c := range bad {
 		_, code := getCursorPage(t, "source=store&cursor="+url.QueryEscape(c))
@@ -180,8 +181,8 @@ func TestApiLogsCursor_MalformedAndEscapeRejected(t *testing.T) {
 	q := url.Values{}
 	q.Set("from", fmt.Sprintf("%d", from))
 	q.Set("to", fmt.Sprintf("%d", to))
-	fp := logsQueryFingerprint(q)
-	escape := encodeLogsCursor(logsCursor{V: 1, TS: (from - 3600) * 1000, Seq: 0, FP: fp})
+	fp := logcursor.Fingerprint(q)
+	escape := logcursor.Encode(logcursor.Cursor{V: 1, TS: (from - 3600) * 1000, Seq: 0, FP: fp})
 	_, code := getCursorPage(t,
 		fmt.Sprintf("source=store&from=%d&to=%d&cursor=%s", from, to, url.QueryEscape(escape)))
 	if code != http.StatusBadRequest {

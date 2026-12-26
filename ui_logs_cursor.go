@@ -21,16 +21,12 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/KidCarmi/Culvert/internal/logcursor"
 )
 
 const (
@@ -39,16 +35,7 @@ const (
 	// apiLogsCursorMaxLimit is deliberately conservative — the legacy 5000
 	// offset ceiling is NOT the normal UI behavior.
 	apiLogsCursorMaxLimit = 500
-	// apiLogsCursorMaxLen bounds cursor decoding (CWE-770).
-	apiLogsCursorMaxLen = 256
 )
-
-type logsCursor struct {
-	V   int    `json:"v"`
-	TS  int64  `json:"ts"`
-	Seq uint32 `json:"seq"`
-	FP  string `json:"fp"`
-}
 
 // apiLogsCursorScanBudget overrides the raw-scan budget handed to
 // QueryPageWithBudget. 0 (the production value, never changed at runtime)
@@ -56,73 +43,6 @@ type logsCursor struct {
 // scan-limited continuation contract is provable through the real handler
 // without a 500k-entry fixture.
 var apiLogsCursorScanBudget = 0
-
-// logsCursorFingerprintParams: every parameter that defines the logical
-// query a cursor belongs to. limit/cursor are deliberately excluded (page
-// size may vary between pages; the cursor never fingerprints itself).
-var logsCursorFingerprintParams = []string{
-	"from", "to", "filter", "status", "level", "method", "identity",
-	"dec_outcome", "dec_decision_source", "dec_fail_category", "dec_profile_id",
-}
-
-// logsQueryFingerprint is a bounded, order-independent fingerprint of the
-// logical query (16 hex chars of SHA-256 over the length-framed canonical
-// parameter list).
-func logsQueryFingerprint(q url.Values) string {
-	h := sha256.New()
-	for _, p := range logsCursorFingerprintParams {
-		v := q.Get(p)
-		h.Write([]byte(strconv.Itoa(len(v))))
-		h.Write([]byte{0})
-		h.Write([]byte(v))
-		h.Write([]byte{0xff})
-	}
-	return hex.EncodeToString(h.Sum(nil))[:16]
-}
-
-func encodeLogsCursor(c logsCursor) string {
-	b, err := json.Marshal(c)
-	if err != nil {
-		return "" // unreachable for this struct; fail closed to "no cursor"
-	}
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-var (
-	errLogsCursorMalformed = errors.New("invalid cursor")
-	errLogsCursorMismatch  = errors.New("cursor does not match query")
-)
-
-// decodeLogsCursor validates an opaque cursor against the CURRENT query:
-// bounded decode, version check, query-fingerprint match, and the ts must
-// sit inside the request's effective time window — a cursor can never
-// escape the window/filter semantics it was issued under.
-func decodeLogsCursor(raw, wantFP string, fromMs, toMsEffective int64) (logsCursor, error) {
-	var c logsCursor
-	if len(raw) > apiLogsCursorMaxLen {
-		return c, errLogsCursorMalformed
-	}
-	b, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil {
-		return c, errLogsCursorMalformed
-	}
-	if err := json.Unmarshal(b, &c); err != nil {
-		return c, errLogsCursorMalformed
-	}
-	if c.V != 1 || c.TS <= 0 {
-		return c, errLogsCursorMalformed
-	}
-	if c.FP != wantFP {
-		return c, errLogsCursorMismatch
-	}
-	if fromMs > 0 && c.TS < fromMs {
-		return c, errLogsCursorMismatch
-	}
-	if toMsEffective > 0 && c.TS > toMsEffective {
-		return c, errLogsCursorMismatch
-	}
-	return c, nil
-}
 
 // apiLogsServeStoreCursor serves the cursor-mode history page (ADR-FE-002).
 // Response: {logs, next_cursor, has_more, history, snapshot_at, limit} —
@@ -156,11 +76,11 @@ func apiLogsServeStoreCursor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fp := logsQueryFingerprint(q)
+	fp := logcursor.Fingerprint(q)
 	var afterTS int64
 	var afterSeq uint32
 	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
-		c, err := decodeLogsCursor(raw, fp, fromMs, toMs)
+		c, err := logcursor.Decode(raw, fp, fromMs, toMs)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -188,9 +108,9 @@ func apiLogsServeStoreCursor(w http.ResponseWriter, r *http.Request) {
 	next := ""
 	switch {
 	case page.ScanLimited:
-		next = encodeLogsCursor(logsCursor{V: 1, TS: page.LastScanTS, Seq: page.LastScanSeq, FP: fp})
+		next = logcursor.Encode(logcursor.Cursor{V: 1, TS: page.LastScanTS, Seq: page.LastScanSeq, FP: fp})
 	case page.HasMore && len(page.Entries) > 0:
-		next = encodeLogsCursor(logsCursor{V: 1, TS: page.NextTS, Seq: page.NextSeq, FP: fp})
+		next = logcursor.Encode(logcursor.Cursor{V: 1, TS: page.NextTS, Seq: page.NextSeq, FP: fp})
 	}
 	jsonOK(w, map[string]any{
 		"logs": page.Entries, "next_cursor": next, "has_more": page.HasMore,
